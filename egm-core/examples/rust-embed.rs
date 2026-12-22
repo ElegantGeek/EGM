@@ -30,7 +30,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     // 2. 构造服务器：绑定本机回环，启用 Bearer 鉴权。
-    let mut builder = EgmServerBuilder::new("egm-embed", "0.1.0", "embedded EGM server")
+    let mut builder = EgmServerBuilder::new("egm-embed", "0.2.0", "embedded EGM server")
         .bind_addr("127.0.0.1:0")
         .bearer_token("egm_local_token");
     builder.register_tool(registration)?;

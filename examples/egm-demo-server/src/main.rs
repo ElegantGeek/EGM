@@ -11,9 +11,10 @@
 //! # stdio（交 Inspector / 客户端拉起）
 //! egm-demo-server --transport stdio
 //!
-//! # 自定义地址 / 关闭鉴权（仅本机调试）
+//! # 自定义地址 / token（v0.2.0 起强制 Bearer 鉴权，不再支持匿名）
 //! egm-demo-server --transport http --addr 127.0.0.1:7310 --token dev-token
-//! egm-demo-server --transport http --addr 127.0.0.1:7310 --no-token
+//! egm-demo-server --transport http --addr 127.0.0.1:7310   # 不传 --token 时由 SDK 自动生成 egm_…
+//! # --no-token 已移除：传入将直接报错（匿名访问被禁止）
 //! ```
 
 use std::sync::{Arc, Mutex};
@@ -202,7 +203,7 @@ async fn main() -> anyhow::Result<()> {
     let mut addr = "127.0.0.1:7310".to_string();
     let mut token: Option<String> = Some("dev-token".to_string());
     let mut name = "egm-demo-server".to_string();
-    let mut version = "0.1.0".to_string();
+    let mut version = "0.2.0".to_string();
     let mut config_path: Option<String> = None;
 
     let mut i = 1;
@@ -221,8 +222,9 @@ async fn main() -> anyhow::Result<()> {
                 i += 2;
             }
             "--no-token" => {
-                token = None;
-                i += 1;
+                anyhow::bail!(
+                    "--no-token 已移除（EGM 0.2.0 强制 Bearer 鉴权，不允许匿名）；请用 --token <token> 或省略以自动生成 egm_…"
+                );
             }
             "--name" => {
                 name = args[i + 1].clone();

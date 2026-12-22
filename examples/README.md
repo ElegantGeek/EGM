@@ -30,17 +30,19 @@ cargo run -p egm-demo-server -- --transport http
 # stdio（交 MCP Inspector / 标准客户端拉起）
 cargo run -p egm-demo-server -- --transport stdio
 
-# 自定义地址 / 关闭鉴权（仅本机调试）
+# 自定义地址 / token（v0.2.0 起强制 Bearer 鉴权，不允许匿名）
 cargo run -p egm-demo-server -- --transport http --addr 127.0.0.1:7310 --token dev-token
-cargo run -p egm-demo-server -- --transport http --no-token
+cargo run -p egm-demo-server -- --transport http --addr 127.0.0.1:7310   # 不传 --token 由 SDK 自动生成 egm_…
 
 # 从 JSON 配置启动（见 SPEC §10 配置项表）
 cargo run -p egm-demo-server -- --config ./config.json
 ```
 
+> `--no-token` 已移除：传入直接报错（匿名访问被禁止）。CLI 参数：`--transport stdio|http`、`--addr <host:port>`、`--token <token>`、`--name <name>`、`--version <ver>`、`--config <path>`。
+
 ### 预期输出
 
-- HTTP 模式：进程前台阻塞，监听 `127.0.0.1:7310`，端点 `/mcp`；带 `Authorization: Bearer dev-token` 握手后可 `tools/list`（含 4 个演示工具 + 2 个元工具）并逐工具调用。
+- HTTP 模式：进程前台阻塞，监听 `127.0.0.1:7310`，端点 `/mcp`；带 `Authorization: Bearer dev-token` 握手后可 `tools/list`（含 4 个演示工具 + 2 个元工具）并逐工具调用。不传 `--token` 时由 SDK 自动生成 `egm_…` 高熵 token；0.2.0 起强制 Bearer，不允许匿名。
 - stdio 模式：经子进程 stdio 收发 JSON-RPC；响应可能并发乱序，客户端按 `id` 关联。
 - 全部演示业务数据在进程内存，不落盘；退出即清空。
 
@@ -56,7 +58,8 @@ cargo run -p egm-demo-server -- --config ./config.json
 
 | 用例 | 路径 | 用途 | 证据 |
 | --- | --- | --- | --- |
-| Android demo App（Kotlin） | [`android/demo/`](../android/demo/) | 验证 JNI 桥接与门面：`demo_echo` / `demo_add` / `demo_failing`，界面三控件启停服务；真机复测 5/5 通过（最终版 APK `25ec9685…` 证据 `device-smoke-run4/`；旧构建 `d9a7c5ee…` 的 `device-smoke-run3/` 为历史对照）。 | JVM 冒烟 [`docs/evidence/m3/jvm-smoke/`](../docs/evidence/m3/jvm-smoke/)；真机复测 [`docs/evidence/m3/device-smoke-run4/`](../docs/evidence/m3/device-smoke-run4/)（历史 `device-smoke-run3/`）；修复前缺陷记录 `device-smoke-run/`、`device-smoke-run2/` |
+| Android demo App（Kotlin） | [`android/demo/`](../android/demo/) | 验证 JNI 桥接与门面：`demo_echo` / `demo_add` / `demo_failing`，界面三控件启停服务。 | JVM 冒烟 [`docs/evidence/m3/jvm-smoke/`](../docs/evidence/m3/jvm-smoke/)；真机复测 5/5 为 **v0.1.0 历史记录**（最终版 APK `25ec9685…` 证据 `device-smoke-run4/`；旧构建 `d9a7c5ee…` 的 `device-smoke-run3/` 为历史对照；修复前缺陷记录 `device-smoke-run/`、`device-smoke-run2/`）。0.2.0 未做真机实测。 |
+| LSPosed 模块接入模板 | [`examples/lsposed/`](lsposed/) | LSPosed 模块注入目标应用主进程的集成模板（`EgmLsposedEntry.kt`），不随 AAR 编译；进程模型 / 生命周期 / Token 安全见 [`docs/LSPOSED.md`](../docs/LSPOSED.md)。本轮未在真机 LSPosed 环境实测。 | — |
 | 互操作对照探针（Python 标准库客户端） | [`interop/mcp_client.py`](../interop/mcp_client.py)、[`interop/run_compare.py`](../interop/run_compare.py)、[`interop/probe_mt.py`](../interop/probe_mt.py) | 零第三方依赖严格客户端，对 MT MCP 与 EGM demo 各跑 19 场景对照。 | [`docs/evidence/interop/`](../docs/evidence/interop/) |
 | 独立 Rust rmcp 客户端 | [`interop/egm-client/`](../interop/egm-client/) | rmcp 3.16 标准客户端，双端握手 / 列表 / 调用对照；用法见其目录 README。 | [`docs/evidence/interop/egm-client/`](../docs/evidence/interop/egm-client/) |
 

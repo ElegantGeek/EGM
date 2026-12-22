@@ -63,12 +63,16 @@ pub async fn auth_layer(State(state): State<AuthState>, request: Request, next: 
     }
 }
 
-/// 访问策略层（路径白名单 + Origin 白名单）。
+/// 访问策略层（Host 白名单 + 路径白名单 + Origin 白名单；在鉴权层之前执行）。
 pub async fn policy_layer(
     State(policy): State<AccessPolicy>,
     request: Request,
     next: Next,
 ) -> Result<Response, Response> {
+    let host = request.headers().get(header::HOST).and_then(|v| v.to_str().ok());
+    if let Err(deny) = policy.evaluate_host(host) {
+        return Err(policy_deny_response(deny));
+    }
     let path = request.uri().path().to_string();
     if let Err(deny) = policy.evaluate_path(&path) {
         return Err(policy_deny_response(deny));

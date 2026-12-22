@@ -6,6 +6,7 @@
 //! 3. 运行期回调线程安全；
 //! 4. `shutdown` 优雅关闭并释放端口。
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::middleware;
@@ -17,9 +18,12 @@ use rmcp::ServiceExt;
 use serde_json::Value;
 
 use crate::audit::AuditLog;
-use crate::config::{EgmConfig, EgmServerConfig};
+use crate::config::{EgmConfig, EgmServerConfig, NetworkConfig, NetworkMode};
 use crate::handler::EgmHandler;
-use crate::host::{AccessPolicy, AccessPolicyConfig, ConcurrencyGate, TokenVault};
+use crate::host::{
+    AccessPolicy, AccessPolicyConfig, ConcurrencyGate, TokenVault, bind_http_listeners,
+    bind_unspecified_listeners,
+};
 use crate::layers::{AuthState, concurrency_layer, policy_layer, auth_layer};
 use crate::registry::{
     CompletionRegistration, PromptRegistration, ResourceRegistration, SharedRegistry,
@@ -73,7 +77,7 @@ impl EgmServerBuilder {
         }
     }
 
-    /// 设置 Bearer token（启用 HTTP 鉴权）。
+    /// 设置 Bearer token（启用 HTTP 鉴权；v0.2.0 起鉴权恒开启，留空由启动流程自动生成 `egm_…`）。
     pub fn bearer_token(mut self, token: impl Into<String>) -> Self {
         self.config.auth.token = Some(token.into());
         self.config.auth.enabled = true;
@@ -82,6 +86,7 @@ impl EgmServerBuilder {
 
     /// 设置 HTTP 绑定地址（`host:port`，支持 `[::1]:7310` 形式的 IPv6）。
     /// 无法解析时保留 host 原值、port=0，不对裸 IPv6 / `[::1]` 误拆端口。
+    /// 同时按旧地址推导网络模式：`127.0.0.1` → loopback，`0.0.0.0`/`::` → all，其余具体 IP → selected。
     pub fn bind_addr(mut self, addr: impl Into<String>) -> Self {
         let addr = addr.into();
         // 优先按完整 SocketAddr 解析（兼容带方括号的 IPv6 与标准 host:port）。
@@ -95,6 +100,38 @@ impl EgmServerBuilder {
             self.config.bind_address = addr;
             self.config.bind_port = 0;
         }
+        self.config.network = NetworkConfig::from_legacy_address(&self.config.bind_address);
+        self
+    }
+
+    /// 设置网络接入配置（v0.2.0）：`loopback` / `selected` / `all` 三选一互斥。
+    pub fn network(mut self, network: NetworkConfig) -> Self {
+        self.config.network = network;
+        self
+    }
+
+    /// 仅监听本机回环（默认；安全默认值）。
+    pub fn listen_loopback(mut self) -> Self {
+        self.config.network = NetworkConfig::default();
+        self
+    }
+
+    /// 允许全部网卡：绑定 `0.0.0.0` + `[::]`（显式调用才会开启）。
+    pub fn listen_all(mut self) -> Self {
+        self.config.network = NetworkConfig { mode: NetworkMode::All, selected_ips: Vec::new() };
+        self
+    }
+
+    /// 按网卡勾选：只监听指定 IP + 本机回环（未勾选 IP 端口不开）。
+    pub fn listen_selected<I, S>(mut self, ips: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.config.network = NetworkConfig {
+            mode: NetworkMode::Selected,
+            selected_ips: ips.into_iter().map(Into::into).collect(),
+        };
         self
     }
 
@@ -148,20 +185,30 @@ pub struct EgmServer {
     vault: Arc<TokenVault>,
     gate: Arc<ConcurrencyGate>,
     handler: Arc<EgmHandler>,
+    /// 实际生效的 Bearer token：显式配置，或留空时启动前自动生成 `egm_…`。
+    token: String,
 }
 
 impl EgmServer {
     /// 从全量配置构造服务器（内部使用）。
+    ///
+    /// v0.2.0 强制鉴权：`auth.token` 缺省/空白时自动生成 `egm_…` 高熵 token；
+    /// 匿名（`auth.enabled=false` 或 `allowAnonymous=true`）由 [`EgmServer::start_http`] 直接拒绝。
     fn from_config_inner(config: EgmConfig, registry: SharedRegistry) -> Self {
         let audit = AuditLog::with_enabled(
             config.audit.ring_size,
             config.audit.persist_path.clone(),
             config.audit.enabled,
         );
-        let vault = match &config.auth.token {
-            Some(token) if config.auth.token_ttl_ms.is_none() => TokenVault::from_static(token.clone()),
-            _ => TokenVault::new(config.auth.token_ttl_ms, config.auth.grace_period_ms),
-        };
+        let token = config
+            .auth
+            .token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(TokenVault::generate);
+        let vault = TokenVault::from_static(token.clone());
         let gate = Arc::new(ConcurrencyGate::new(config.session.max_concurrent));
         let registry = Arc::new(registry);
         let handler = Arc::new(EgmHandler::new(
@@ -176,7 +223,13 @@ impl EgmServer {
             vault: Arc::new(vault),
             gate,
             handler,
+            token,
         }
+    }
+
+    /// 当前生效的 Bearer token（显式配置或自动生成；不在 status JSON 中回显）。
+    pub fn token(&self) -> &str {
+        &self.token
     }
 
     /// 从旧版配置构造（兼容 M1/M2 调用）。
@@ -220,74 +273,151 @@ impl EgmServer {
     }
 
     /// 启动 HTTP 服务并返回运行句柄（端口 `0` 由系统分配并回读）。
+    ///
+    /// - 强制 Bearer 鉴权：`auth.enabled=false` 或 `auth.allowAnonymous=true` 直接报错，不允许匿名启动。
+    /// - 按网络模式（`loopback`/`selected`/`all`）一次性绑定全部候选地址到统一端口；
+    ///   任一地址失败即回滚已绑监听并返回带 `ip:port` 的错误。
+    /// - `selected`/`loopback` 的 Host 白名单由实际绑定 IP 推导（防 DNS rebinding）；
+    ///   `all` 模式显式关闭 Host 白名单（需用户显式开启，依赖强制 token + 可选 Origin 白名单缓解）。
     pub async fn start_http(self) -> anyhow::Result<RunningServer> {
-        let (listener, addr) = crate::host::bind_http_listener(
-            &self.config.bind_address,
-            self.config.bind_port,
-            5,
-        )
-        .await?;
-        self.handler.set_actual_addr(addr);
+        if !self.config.auth.enabled || self.config.auth.allow_anonymous {
+            anyhow::bail!(
+                "anonymous access is not allowed since EGM 0.2.0: auth.enabled must be true and auth.allowAnonymous must be false (omit auth.token to auto-generate one)"
+            );
+        }
+        let mode = self.config.network.mode;
+        let bound = match mode {
+            NetworkMode::All => bind_unspecified_listeners(self.config.bind_port, 5).await?,
+            NetworkMode::Loopback | NetworkMode::Selected => {
+                let ips = self.config.resolve_listen_ips()?;
+                bind_http_listeners(&ips, self.config.bind_port, 5).await?
+            }
+        };
 
+        let mut addrs: Vec<SocketAddr> = Vec::with_capacity(bound.listeners.len());
+        for (ip, listener) in &bound.listeners {
+            let local = listener.local_addr()?;
+            addrs.push(SocketAddr::new(*ip, local.port()));
+        }
+        if let Some(first) = addrs.first() {
+            if addrs.iter().any(|a| a.port() != first.port()) {
+                anyhow::bail!("internal bind error: listeners got inconsistent ports");
+            }
+        }
+        self.handler.set_actual_addrs(addrs.clone());
+
+        // Host 白名单：loopback/selected 由实际绑定 IP + localhost 推导（防 DNS rebinding）；
+        // all 模式客户端可经任意本机地址访问 → 留空（rmcp 侧显式关闭），
+        // 风险由强制 Bearer token、可选 Origin 白名单与用户显式开启共同缓解。
+        let allowed_hosts: Vec<String> = match mode {
+            NetworkMode::All => Vec::new(),
+            NetworkMode::Loopback | NetworkMode::Selected => {
+                let mut hosts: Vec<String> = addrs.iter().map(|a| a.ip().to_string()).collect();
+                hosts.push("localhost".to_string());
+                hosts.sort();
+                hosts.dedup();
+                hosts
+            }
+        };
         let session_manager = Arc::new(LocalSessionManager::default());
-        let config = StreamableHttpServerConfig::default()
+        let mut rmcp_config = StreamableHttpServerConfig::default()
             .with_allowed_origins(self.config.access.allowed_origins.clone());
+        rmcp_config = match mode {
+            NetworkMode::All => rmcp_config.disable_allowed_hosts(),
+            NetworkMode::Loopback | NetworkMode::Selected => {
+                rmcp_config.with_allowed_hosts(allowed_hosts.clone())
+            }
+        };
         let handler = self.handler.clone();
         let service = StreamableHttpService::new(
             move || Ok(handler.clone()),
             session_manager,
-            config,
+            rmcp_config,
         );
 
         let auth_state = AuthState {
             vault: self.vault.clone(),
-            enabled: self.config.auth.enabled,
-            allow_anonymous: self.config.auth.allow_anonymous,
+            enabled: true,
+            // 服务器装配路径永不开启匿名；字段保留仅为内部鉴权层单测。
+            allow_anonymous: false,
         };
         let policy_state = AccessPolicy::new(AccessPolicyConfig {
             whitelist_paths: self.config.access.whitelist_paths.clone(),
             allowed_origins: self.config.access.allowed_origins.clone(),
+            allowed_hosts,
         });
         let gate_state = self.gate.as_ref().clone();
 
+        // 层序（外 → 内）：访问策略（Host/路径/Origin）→ 鉴权 → 并发闸口 → rmcp 服务。
+        // Host/Origin/路径校验先于鉴权，未通过者不消耗鉴权与并发配额。
         let app = Router::new()
             .fallback_service(service)
             .layer(middleware::from_fn_with_state(gate_state, concurrency_layer))
-            .layer(middleware::from_fn_with_state(policy_state, policy_layer))
-            .layer(middleware::from_fn_with_state(auth_state, auth_layer));
+            .layer(middleware::from_fn_with_state(auth_state, auth_layer))
+            .layer(middleware::from_fn_with_state(policy_state, policy_layer));
 
-        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-        let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
-            let _ = shutdown_rx.await;
-        });
-        let task = tokio::spawn(async move {
-            let _ = serve.await;
-        });
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let mut tasks = Vec::with_capacity(bound.listeners.len());
+        for (_, listener) in bound.listeners {
+            let app = app.clone();
+            let mut rx = shutdown_rx.clone();
+            let task = tokio::spawn(async move {
+                let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
+                    while !*rx.borrow() {
+                        if rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let _ = serve.await;
+            });
+            tasks.push(task);
+        }
 
         Ok(RunningServer {
             handler: self.handler.clone(),
+            token: self.token.clone(),
             shutdown_tx: Some(shutdown_tx),
-            task: Some(task),
+            tasks,
         })
     }
 }
 
-/// 运行中的 HTTP 服务句柄。
+/// 运行中的 HTTP 服务句柄（v0.2.0：支持多 listener 统一端口）。
 pub struct RunningServer {
     handler: Arc<EgmHandler>,
-    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
-    task: Option<tokio::task::JoinHandle<()>>,
+    token: String,
+    shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl RunningServer {
-    /// 实际监听地址（`host:port`）。
+    /// 主监听地址（第一个绑定 IP，`host` 字符串；IPv6 不带方括号）。
     pub fn addr(&self) -> String {
         self.handler.status_json()["addr"].as_str().unwrap_or_default().to_string()
     }
 
-    /// 实际监听端口（回读值）。
+    /// 统一实际监听端口（回读值）。
     pub fn port(&self) -> u16 {
         self.handler.status_json()["port"].as_u64().unwrap_or(0) as u16
+    }
+
+    /// 实际绑定的全部监听地址（`ip:port` / `[ipv6]:port`）。
+    pub fn addrs(&self) -> Vec<String> {
+        self.handler.status_json()["addrs"]
+            .as_array()
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default()
+    }
+
+    /// 当前网络模式名（`loopback` / `selected` / `all`）。
+    pub fn mode(&self) -> String {
+        self.handler.status_json()["mode"].as_str().unwrap_or_default().to_string()
+    }
+
+    /// 实际生效的 Bearer token（显式配置或自动生成；不写入 status JSON）。
+    pub fn token(&self) -> &str {
+        &self.token
     }
 
     /// 状态快照 JSON。
@@ -295,19 +425,22 @@ impl RunningServer {
         self.handler.status_json()
     }
 
-    /// 优雅关闭：取消在途会话并等待端口释放。
+    /// 优雅关闭：通知全部 listener 停止接收并等待端口释放。
     pub async fn shutdown(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
+            let _ = tx.send(true);
         }
-        if let Some(task) = self.task.take() {
+        for task in self.tasks.drain(..) {
             let _ = task.await;
         }
     }
 
     /// 阻塞等待服务结束（旧版 `serve_http` 内部使用）。
     pub async fn wait(self) {
-        if let Some(task) = self.task {
+        let RunningServer { mut tasks, shutdown_tx, .. } = self;
+        // 丢弃 watch 发送端 → 所有 listener 的 graceful shutdown 触发。
+        drop(shutdown_tx);
+        for task in tasks.drain(..) {
             let _ = task.await;
         }
     }
@@ -348,5 +481,185 @@ mod tests {
         let b = EgmServerBuilder::new("t", "0.1.0", "d").bind_addr("127.0.0.1:abc");
         assert_eq!(b.config.bind_address, "127.0.0.1");
         assert_eq!(b.config.bind_port, 0);
+    }
+
+    #[test]
+    fn bind_addr_derives_network_mode() {
+        let b = EgmServerBuilder::new("t", "0.2.0", "d").bind_addr("127.0.0.1:0");
+        assert_eq!(b.config.network.mode, NetworkMode::Loopback);
+        let b = EgmServerBuilder::new("t", "0.2.0", "d").bind_addr("0.0.0.0:7310");
+        assert_eq!(b.config.network.mode, NetworkMode::All);
+        let b = EgmServerBuilder::new("t", "0.2.0", "d").bind_addr("192.168.1.5:7310");
+        assert_eq!(b.config.network.mode, NetworkMode::Selected);
+        assert_eq!(b.config.network.selected_ips, vec!["192.168.1.5".to_string()]);
+    }
+
+    /// 最小 HTTP/1.1 POST 探针（仅测试用）：返回完整响应文本。
+    fn http_post(connect: &str, host: &str, path: &str, token: Option<&str>) -> String {
+        use std::io::{Read, Write};
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#;
+        let mut req = format!(
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nConnection: close\r\n"
+        );
+        if let Some(t) = token {
+            req.push_str(&format!("Authorization: Bearer {t}\r\n"));
+        }
+        req.push_str(&format!("Content-Length: {}\r\n\r\n{}", body.len(), body));
+        let mut stream = std::net::TcpStream::connect(connect).expect("connect");
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        let _ = stream.read_to_string(&mut resp);
+        resp
+    }
+
+    fn status_line(resp: &str) -> &str {
+        resp.lines().next().unwrap_or_default()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn start_http_loopback_exposes_addrs_and_enforces_token_and_host() {
+        let server = EgmServerBuilder::new("t", "0.2.0", "d")
+            .bearer_token("test-token")
+            .listen_loopback()
+            .build();
+        let mut running = server.start_http().await.unwrap();
+        let port = running.port();
+        assert_ne!(port, 0);
+        assert_eq!(running.mode(), "loopback");
+        assert_eq!(running.addr(), "127.0.0.1");
+        let addrs = running.addrs();
+        assert!(addrs.contains(&format!("127.0.0.1:{port}")), "addrs={addrs:?}");
+        let status = running.status_json();
+        assert_eq!(status["mode"], "loopback");
+        assert_eq!(status["path"], "/mcp");
+        assert_eq!(status["addrs"][0], format!("127.0.0.1:{port}"));
+
+        // 带 token + 正确 Host → 200
+        let ok = http_post(&format!("127.0.0.1:{port}"), &format!("127.0.0.1:{port}"), "/mcp", Some("test-token"));
+        assert!(status_line(&ok).contains(" 200"), "请求失败: {ok}");
+        // 缺 token → 401
+        let no_auth = http_post(&format!("127.0.0.1:{port}"), &format!("127.0.0.1:{port}"), "/mcp", None);
+        assert!(status_line(&no_auth).contains(" 401"), "未返回 401: {no_auth}");
+        // 错误 token → 401
+        let bad_auth = http_post(&format!("127.0.0.1:{port}"), &format!("127.0.0.1:{port}"), "/mcp", Some("wrong"));
+        assert!(status_line(&bad_auth).contains(" 401"), "错 token 未 401: {bad_auth}");
+        // 伪造 Host（DNS rebinding 场景）→ rmcp 400
+        let bad_host = http_post(&format!("127.0.0.1:{port}"), "evil.example", "/mcp", Some("test-token"));
+        assert!(status_line(&bad_host).contains(" 403"), "坏 Host 未 403: {bad_host}");
+        // Host 校验先于鉴权：无 token + 坏 Host 也应是 403 而非 401
+        let bad_host_no_auth = http_post(&format!("127.0.0.1:{port}"), "evil.example", "/mcp", None);
+        assert!(status_line(&bad_host_no_auth).contains(" 403"), "坏 Host 无 token 未 403: {bad_host_no_auth}");
+
+        running.shutdown().await;
+        // 关闭后端口释放
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn start_http_selected_binds_only_selected_ips_plus_loopback_on_one_port() {
+        let server = EgmServerBuilder::new("t", "0.2.0", "d")
+            .bearer_token("test-token")
+            .listen_selected(["127.0.0.2"])
+            .build();
+        let mut running = server.start_http().await.unwrap();
+        let port = running.port();
+        assert_eq!(running.mode(), "selected");
+        let addrs = running.addrs();
+        assert!(addrs.contains(&format!("127.0.0.1:{port}")), "缺 loopback: {addrs:?}");
+        assert!(addrs.contains(&format!("127.0.0.2:{port}")), "缺 selected: {addrs:?}");
+        assert!(addrs.iter().all(|a| a.ends_with(&format!(":{port}"))), "端口不统一: {addrs:?}");
+        // 选中 IP 可达且 Host 白名单允许
+        let ok = http_post(&format!("127.0.0.2:{port}"), &format!("127.0.0.2:{port}"), "/mcp", Some("test-token"));
+        assert!(status_line(&ok).contains(" 200"), "选中 IP 请求失败: {ok}");
+        // 未勾选 IP（127.0.0.3）端口未开
+        assert!(std::net::TcpStream::connect(("127.0.0.3", port)).is_err(), "未勾选 IP 不应可连");
+        running.shutdown().await;
+
+        // 空 selected 退化为仅回环
+        let server = EgmServerBuilder::new("t", "0.2.0", "d")
+            .bearer_token("test-token")
+            .listen_selected(Vec::<String>::new())
+            .build();
+        let mut running = server.start_http().await.unwrap();
+        let addrs = running.addrs();
+        assert!(addrs.iter().all(|a| a.starts_with("127.0.0.1:") || a.starts_with("[::1]:")), "addrs={addrs:?}");
+        running.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn start_http_all_mode_binds_unspecified_and_serves() {
+        let server = EgmServerBuilder::new("t", "0.2.0", "d")
+            .bearer_token("test-token")
+            .listen_all()
+            .build();
+        let mut running = server.start_http().await.unwrap();
+        let port = running.port();
+        assert_eq!(running.mode(), "all");
+        let addrs = running.addrs();
+        assert!(addrs.contains(&format!("0.0.0.0:{port}")), "addrs={addrs:?}");
+        if crate::host::ipv6_loopback_available() {
+            assert!(addrs.contains(&format!("[::]:{port}")), "缺 IPv6 监听: {addrs:?}");
+        }
+        let ok = http_post(&format!("127.0.0.1:{port}"), &format!("192.168.1.99:{port}"), "/mcp", Some("test-token"));
+        assert!(status_line(&ok).contains(" 200"), "all 模式请求失败: {ok}");
+        running.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn start_http_rejects_anonymous_or_disabled_auth() {
+        let server = EgmServerBuilder::from_config_json(r#"{"auth":{"enabled":false}}"#)
+            .unwrap()
+            .build();
+        let err = server.start_http().await.err().expect("应拒绝 enabled=false");
+        assert!(err.to_string().contains("anonymous"), "err={err}");
+
+        let server = EgmServerBuilder::from_config_json(r#"{"auth":{"allowAnonymous":true}}"#)
+            .unwrap()
+            .build();
+        let err = server.start_http().await.err().expect("应拒绝 allowAnonymous=true");
+        assert!(err.to_string().contains("anonymous"), "err={err}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn start_http_auto_generates_token_when_missing_or_blank() {
+        for blank in [None, Some("   ")] {
+            let mut builder = EgmServerBuilder::new("t", "0.2.0", "d");
+            if let Some(t) = blank {
+                builder = builder.bearer_token(t);
+            }
+            let server = builder.build();
+            let token = server.token().to_string();
+            assert!(token.starts_with("egm_"), "token={token}");
+            assert!(token.len() > 40);
+            let mut running = server.start_http().await.unwrap();
+            let port = running.port();
+            assert_eq!(running.token(), token);
+            // status JSON 不回显 token
+            let status = running.status_json().to_string();
+            assert!(!status.contains(&token), "status 不应包含明文 token");
+            let no_auth = http_post(&format!("127.0.0.1:{port}"), &format!("127.0.0.1:{port}"), "/mcp", None);
+            assert!(status_line(&no_auth).contains(" 401"), "缺 token 应 401: {no_auth}");
+            let ok = http_post(&format!("127.0.0.1:{port}"), &format!("127.0.0.1:{port}"), "/mcp", Some(&token));
+            assert!(status_line(&ok).contains(" 200"), "自动 token 应可鉴权: {ok}");
+            running.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn start_http_rejects_invalid_or_unbindable_selected_ip() {
+        let server = EgmServerBuilder::new("t", "0.2.0", "d")
+            .bearer_token("t")
+            .listen_selected(["0.0.0.0"])
+            .build();
+        let err = server.start_http().await.err().expect("应拒绝 0.0.0.0");
+        assert!(err.to_string().contains("unspecified"), "err={err}");
+
+        let server = EgmServerBuilder::new("t", "0.2.0", "d")
+            .bearer_token("t")
+            .listen_selected(["192.0.2.1"])
+            .build();
+        let err = server.start_http().await.err().expect("应拒绝非本机 IP");
+        assert!(err.to_string().contains("192.0.2.1"), "err={err}");
     }
 }

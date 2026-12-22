@@ -21,5 +21,5 @@ anyhow.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 
 # 并行工作包（契约见 docs/INTERFACES.md §1/§2）：Core 内部模块薄转发这两个 crate。
-egm-middleware = { path = "../egm-middleware", version = "0.1.0" }
-egm-host = { path = "../egm-host", version = "0.1.0" }
+egm-middleware = { path = "../egm-middleware", version = "0.2.0" }
+egm-host = { path = "../egm-host", version = "0.2.0" }

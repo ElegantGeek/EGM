@@ -1,5 +1,85 @@
 # EGM M4 独立验收报告
 
+---
+
+## v0.2.0 验收快照（2026-12-22，Asia/Shanghai, UTC+8）
+
+> 本章节为当前版本口径；其后的「v0.1.0 验收报告」章节保留为历史快照，数字与产物哈希均对应 v0.1.0，不作为 0.2.0 结论。
+
+| 项 | 值 |
+| --- | --- |
+| 版本 | Rust workspace **0.2.0**；Android AAR `com.elegantgeek.egm:egm:0.2.0`；demo versionName `0.2.0` / versionCode `2`；egm skill **V1.1.0** |
+| 验收方式 | `scripts/verify.sh`（全量）+ 人工核对产物 / 证据；0.2.0 本轮**未使用 adb、未做真机复测** |
+| 环境 | 云端 Linux x86_64；cargo / rustc 1.100.1；离线（`--offline`） |
+| 复跑命令 | `bash scripts/verify.sh`（全量，含 Android 产物核对）；`bash scripts/verify.sh --skip-android`（仅 Rust 侧） |
+| 汇总 | **PASS=47，FAIL=0，WARN=3**（WARN 为已知发布约束，不计入失败）；`--skip-android`：**PASS=17，FAIL=0，WARN=3** |
+
+### A. Rust 侧结果
+
+| # | 检查项 | 结果 | 数字 / 说明 |
+| --- | --- | --- | --- |
+| 1 | `cargo build --workspace --offline` | ✅ PASS | 全工作区编译成功，无错误。 |
+| 2 | `cargo test --workspace --offline` | ✅ PASS | 单测 **65**：`egm-core` 22 + `egm-host` 21 + `egm-middleware` 22；doctest 3；**0 failed**。 |
+| 3 | `cargo doc --workspace --no-deps --offline` | ✅ PASS | 文档生成通过。 |
+| 4 | `cargo clippy --workspace --offline` | ✅ PASS | 0 error（仅既有风格类 lint 警告，保留不 churn）。 |
+
+### B. JVM 单测结果
+
+- **30 例全绿，0 failures / 0 errors**：`JvmSmokeTest` 1、`RegistryReflectionTest` 13、`EgmNetworksTest` 5、`EgmClientPromptTest` 5、`EgmTargetProcessTest` 3、`EgmTokenTest` 3。
+- `JvmSmokeTest` 实测：loopback 启动后 `status.mode=="loopback"`、`addrs` 含 `127.0.0.1:<port>`；`EgmClientPrompt.build(server)` 含固定头 `请帮我配置这个 MCP 服务（Streamable HTTP）：`、回环端点 `http://127.0.0.1:<port>/mcp`、Bearer token；5 场景 HTTP 200；stop 后端口释放。
+- 证据：`docs/evidence/m3/jvm-smoke/`（`TEST-*.xml` + 15 个请求/响应文件被 0.2.0 覆盖重写，文件集合与计数不变）；无 token 落盘（STDOUT 不再打印 token，证据负载不含 token）。
+
+### C. 0.2.0 产物（2026-12-22 构建）
+
+| 产物 | 路径 | 大小（B） | sha256 |
+| --- | --- | --- | --- |
+| Release AAR | `android/egm/build/outputs/aar/egm-release.aar` | 2,710,430 | `1d199762588d5fe7db9c5f50da0ec6924e62b0dcb7131d07ecb07956443b59f5` |
+| 本地 maven AAR | `android/maven/com/elegantgeek/egm/egm/0.2.0/egm-0.2.0.aar` | 2,710,430 | 与 release AAR 同摘要（`1d199762…`） |
+| maven POM | `android/maven/.../egm-0.2.0.pom` | 1,087 | `2e3deeb6522799d22a0f2902097d94edee7a00769a30be69d620ed23bea14fda` |
+| Demo debug APK | `android/demo/build/outputs/apk/debug/demo-debug.apk` | 13,708,246 | `671c224ed4f804454ebe3bec0040d11b0cc1d10b9ff057f495c25c838c42a9ac` |
+| 原生库（AAR `jni/arm64-v8a/` 与 APK `lib/arm64-v8a/`） | `libegm_jni.so` | 9,076,960 | `b32b778397b09f5fa54ad12cbfbdf8716cf522c5f930c98eaa17d3a46a5cf406`；ELF64 / AArch64 / DYN，6 个 JNI 符号 |
+
+- AAR 内：`classes.jar` 61,479 B；`proguard.txt` 2,283 B；`jni/arm64-v8a/libegm_jni.so` 9,076,960 B。
+- POM：坐标 `com.elegantgeek.egm:egm:0.2.0`，packaging `aar`，Apache-2.0；依赖 `kotlin-stdlib:2.4.20` + `kotlin-reflect:2.4.20`（均 api scope）；AAR/POM 的 md5 / sha1 / sha256 / sha512 共 8 个校验和复算一致。
+- `maven-metadata.xml`：latest / release = `0.2.0`，versions 含 `0.1.0` + `0.2.0`。
+- APK：含 `uses-permission INTERNET`；`native-code: 'arm64-v8a'`（仅 arm64）。
+
+### D. 证据计数（0.2.0 不变）
+
+| 证据目录 | 文件数 | 覆盖范围 |
+| --- | --- | --- |
+| `docs/evidence/egm-proto/` | 31 | 早期握手 / discover / 鉴权 / stdio 快照（01–12）。 |
+| `docs/evidence/m2-core/` | 110 | M2 内核 e2e 场景 01–34 + 审计 / 配置 / 探针脚本。 |
+| `docs/evidence/m2-libs/` | 7 | 中间件 / 宿主层单测产物。 |
+| `docs/evidence/interop/` | 192 | MT MCP vs EGM 19 场景对照。 |
+| `docs/evidence/m3/` | 85 | JVM 冒烟 + 历史真机证据轮次（见 §F 历史口径）。 |
+| `docs/evidence/mt-mcp/` | 179 | MT MCP 只读解剖与 live 探针快照（对照基线，非 EGM 产物）。 |
+| **合计** | **604** | 与 v0.1.0 快照计数一致。 |
+
+### E. 已实测项 / 未实测项
+
+**已实测（本轮自动化核对覆盖）**：
+
+- Rust 工作区编译 / 单测 / doctest / 文档 / clippy（0.2.0 网络模式、强制 token、Host 防护、绑定回滚等改动经 Rust 单测覆盖）。
+- JVM 30 例单测全绿；JVM 冒烟 5 场景 HTTP 200 + stop 端口释放 + mode/addrs/prompt 断言。
+- AAR / APK / `.so` 打包、ELF / AArch64 / 6 JNI 符号、INTERNET 权限、ABI 收敛、POM 双依赖 + 坐标 + license、maven 8 校验和、metadata 版本。
+
+**未实测（如实标注，不宣称通过）**：
+
+- 0.2.0 真机安装 / UI / HTTP 探测：本轮未用 adb；selected / all 模式真机网络可达性、demo 新 UI 装机表现、LSPosed 注入目标应用主进程、强制 token 真机行为均待新 APK 装机后另行复测。
+
+### F. 历史口径（v0.1.0 快照，保留未重生成）
+
+- `docs/evidence/m2-core/22-no-token` / `23-bad-token` / `24-bad-origin` / `25-concurrency-0` 等旧鉴权 / Origin / 并发场景为 **v0.1.0 历史快照**，未随 0.2.0 重生成；0.2.0 会拒绝 `allowAnonymous` 配置（匿名启动直接报错）。
+- `docs/evidence/m3/device-smoke-run4/` 5/5 HTTP 200 证据对应 **v0.1.0** 最终版 APK `25ec96856c57fc7e7669ffe3da6343f92832606ae02e7bd11fc68ede146b9edd`（22,660,209 B）；更早轮次 `device-smoke-run/`、`device-smoke-run2/`、`device-smoke-run3/` 一并保留为历史对照。
+- 历史 v0.1.0 产物：AAR 2,662,674 B（sha256 `c6dc0ee29b5091e99f29cc1804b07f64f6aae17693a155a2010d8ce89bc6b369`）；内嵌 `.so` 9,032,464 B（sha256 `9766ec0643ddb757b38ee10d6dce4b85e5a1222bb461e761499eb36d7c4b4f9a`）。
+
+---
+
+## v0.1.0 验收报告（历史保留，2026-12-20）
+
+> 以下章节为 v0.1.0 验收快照，数字、产物哈希与真机结论均对应 0.1.0 构建，仅作历史追溯；0.2.0 口径见上文 v0.2.0 验收快照。
+
 | 项 | 值 |
 | --- | --- |
 | 验收日期 | 2026-12-20 23:07 第二轮重建（Asia/Shanghai, UTC+8）；**23:53 真机复测 `device-smoke-run4`（被测包即本快照最终版 APK `25ec9685…`，5/5 HTTP 200）**；21:34 旧构建留作 `device-smoke-run3` 历史真机证据，第一轮重建包已被取代（见 §3 历史关系） |

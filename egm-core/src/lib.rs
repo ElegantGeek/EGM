@@ -24,7 +24,7 @@
 //!     middleware: None,
 //!     handler,
 //! };
-//! let mut builder = EgmServerBuilder::new("egm-demo", "0.1.0", "demo server")
+//! let mut builder = EgmServerBuilder::new("egm-demo", "0.2.0", "demo server")
 //!     .bearer_token("egm_local_token");
 //! builder.register_tool(reg).unwrap();
 //! let _server = builder.build();
@@ -58,7 +58,8 @@ pub mod server;
 pub use audit::{AuditEventKind, AuditLog};
 pub use config::{
     AccessConfig, AuditConfig, AuthConfig, EgmConfig, EgmServerConfig, MiddlewareConfig,
-    MetaToolsConfig, QuotaConfig, SessionConfig, Transport,
+    MetaToolsConfig, NetworkConfig, NetworkMode, QuotaConfig, SessionConfig, Transport,
+    validate_selected_ip,
 };
 pub use handler::EgmHandler;
 pub use host::{

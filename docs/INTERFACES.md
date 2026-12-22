@@ -1,6 +1,6 @@
 # EGM 内部接口契约（多代理并行开发用）
 
-> 版本：v1（2026-12-20）。所有跨 crate 公共 API 以本文件为准；实现方可**追加**方法/字段，但**不得破坏**本文件已列签名与语义。发现设计缺陷时在文档中注明偏差并保持旧签名兼容。
+> 版本：v2（2026-12-22，0.2.0 回填）。所有跨 crate 公共 API 以本文件为准；实现方可**追加**方法/字段，但**不得破坏**本文件已列签名与语义。发现设计缺陷时在文档中注明偏差并保持旧签名兼容。
 > 目录根：`/home/user/Doubao/chats/38460822811982338/EGM/`。
 >
 > 所有权（不要写别人的文件）：
@@ -188,14 +188,28 @@ pub fn pick_free_port(host: &str) -> std::io::Result<u16>; // bind :0 读端口�
 /// preferred_port==0 => 临时端口(0)；否则尝试 preferred..preferred+max_tries 直到成功。
 /// 返回 listener 及真实 local_addr（端口 MUST 回读，不能假设等于配置值）。
 pub async fn bind_http_listener(host: &str, preferred_port: u16, max_tries: u16) -> std::io::Result<(tokio::net::TcpListener, std::net::SocketAddr)>;
+
+/// 多地址统一端口绑定：候选 IP 列表为空直接 Err；先绑首地址 :0 回读端口再绑其余；
+/// 任一地址失败整组回滚（已绑 listener drop），返回带 `ip:port` 的 `BindError`。
+pub async fn bind_http_listeners(ips: &[std::net::IpAddr], preferred_port: u16, max_tries: u16) -> Result<BoundHttpListeners, BindError>;
+/// 绑定全部网卡（`0.0.0.0` + `[::]`，IPV6_V6ONLY；主机 IPv6 不可用时降级仅 IPv4）。
+pub async fn bind_unspecified_listeners(preferred_port: u16, max_tries: u16) -> Result<BoundHttpListeners, BindError>;
+pub fn ipv6_loopback_available() -> bool;
+
+pub struct BoundHttpListeners { pub listeners: Vec<(std::net::IpAddr, tokio::net::TcpListener)>, pub port: u16 }
+pub struct BindError { pub addr: String, pub source: std::io::Error }
 ```
 
 ### 2.2 policy（SPEC §7.3）
 
 ```rust
 #[derive(Debug, Clone)]
-pub struct AccessPolicyConfig { pub whitelist_paths: Vec<String>, pub allowed_origins: Vec<String> }
-impl Default for AccessPolicyConfig { /* whitelist_paths=["/mcp"], allowed_origins=[] */ }
+pub struct AccessPolicyConfig {
+    pub whitelist_paths: Vec<String>,
+    pub allowed_origins: Vec<String>,
+    pub allowed_hosts: Vec<String>,
+}
+impl Default for AccessPolicyConfig { /* whitelist_paths=["/mcp"], allowed_origins=[], allowed_hosts=[] */ }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyDeny { pub status: u16, pub egm_code: String, pub reason: String }
@@ -205,6 +219,9 @@ impl AccessPolicy {
     pub fn new(cfg: AccessPolicyConfig) -> Self;
     /// 命中规则：path == p 或 path 以 p + "/" 开头（如 /mcp 允许 /mcp/files/x）。未命中 → status=403, egm_code="PERMISSION_DENIED"。
     pub fn evaluate_path(&self, path: &str) -> Result<(), PolicyDeny>;
+    /// Host 白名单：allowed_hosts 为空 => 放行（all 模式关闭 Host 校验）；非空时 Host 缺失或不匹配 → 403。
+    /// 在鉴权层之前执行（防 DNS rebinding）。
+    pub fn evaluate_host(&self, host: Option<&str>) -> Result<(), PolicyDeny>;
     /// allowed_origins 为空 => 放行；Origin 头缺失（None）视为非浏览器客户端 => 放行；
     /// Origin 存在且不在白名单 => 403 PERMISSION_DENIED。
     pub fn evaluate_origin(&self, origin: Option<&str>) -> Result<(), PolicyDeny>;
@@ -264,6 +281,7 @@ pub struct TokenRecord {
 }
 
 /// 内部 Mutex，可跨线程共享（&self 方法）。时间基准毫秒 Unix epoch（测试可注入时钟：`with_clock` 可选）。
+/// 0.2.0 起静态 token 不轮换：`issue` / `rotate` / 宽限轮换路径未参与生产装配（`auth.tokenTtlMs` 预留）。
 pub struct TokenVault { /* ... */ }
 impl TokenVault {
     pub fn new(token_ttl_ms: Option<u64>, grace_period_ms: u64) -> Self;
@@ -312,7 +330,8 @@ pub struct ToolRegistration {
 
 impl EgmServerBuilder {
     /// 从 SPEC §10 JSON 配置构造（缺省字段取默认值；未知字段忽略）。
-    /// 键：server{name,version,instructions}, bind{address,port,path}, auth{enabled,token,tokenTtlMs,gracePeriodMs,allowAnonymous},
+    /// 键：server{name,version,instructions}, bind{address,port,path}, network{mode,selectedIps},
+    /// auth{enabled,token,tokenTtlMs,gracePeriodMs,allowAnonymous},
     /// access{whitelistPaths,allowedOrigins}, audit{enabled,ringSize,persistPath}, session{maxConcurrent,idleTimeoutMs,shutdownTimeoutMs},
     /// middleware{paginationDefaultLimit,optimisticLock,previewDefault,schemaValidation}, metaTools{statusEnabled,auditTailEnabled},
     /// tasks{enabled}, elicitation{enabled}。
@@ -323,21 +342,25 @@ impl EgmServerBuilder {
 
 pub struct RunningServer { /* ... */ }
 impl RunningServer {
-    pub fn addr(&self) -> String;                 // 实际监听主机（回读值，不含端口）；端口见 port()
+    pub fn addr(&self) -> String;                 // 实际监听首地址主 IP（回读值，不含端口）；端口见 port()
     pub fn port(&self) -> u16;
+    pub fn addrs(&self) -> Vec<String>;           // 全部实际绑定地址串（IPv4 ip:port、IPv6 [ip]:port）
+    pub fn mode(&self) -> String;                 // loopback / selected / all
+    pub fn token(&self) -> &str;                  // 当前 Bearer token（不回显进状态 JSON）
     pub fn status_json(&self) -> serde_json::Value;
     pub async fn shutdown(&mut self);             // 优雅关闭并等待端口释放（无返回值）
-    pub async fn wait(self);                      // 阻塞等待服务结束（消费句柄）
+    pub async fn wait(self);                       // 阻塞等待服务结束（消费句柄）
 }
 impl EgmServer {
     /// 非阻塞启动 HTTP：消费 self 返回 RunningServer（shutdown 可停）；实际监听端口回读。
     pub async fn start_http(self) -> anyhow::Result<RunningServer>;
-    pub fn status_json(&self) -> serde_json::Value; // {name,version,running,addr,port,tools[],audit:{...},...}
+    pub fn status_json(&self) -> serde_json::Value; // {name,version,running,addr,port,addrs,mode,path,tools[],audit:{...},...}
+    pub fn token(&self) -> &str;                   // 当前 Bearer token
     // 兼容保留：serve_http(self)、serve_stdio(self) 继续可用。
 }
 ```
 
-> 现有 `EgmServerBuilder::new(name, version, description)`、`.bearer_token(token)`、`.bind_addr(addr)`、`.instructions(s)`、`.build()`、`EgmServer::serve_http(self)`、`serve_stdio(self)` 必须保持可用（既有演示与证据 01–12 不回归）。
+> 现有 `EgmServerBuilder::new(name, version, description)`、`.bearer_token(token)`、`.bind_addr(addr)`、`.instructions(s)`、`.build()`、`EgmServer::serve_http(self)`、`serve_stdio(self)` 必须保持可用（既有演示与证据 01–12 不回归）。0.2.0 新增 `.network(NetworkConfig)` / `.listen_loopback()` / `.listen_all()` / `.listen_selected(ips)`。
 
 ## 4. Android / JNI 契约（Android 代理负责实现；Core 不感知 Kotlin）
 
@@ -359,4 +382,5 @@ impl EgmServer {
 - `descriptorJson`：`{name,title?,description,inputSchema,outputSchema?,annotations?,middleware?}`（即 `ToolRegistration` 去掉 handler）。
 - `onToolCall` 返回 JSON 字符串：成功时返回 `data` 载荷（任意 JSON 值，Core 包 `Envelope::success`）；Kotlin 抛异常由 Rust 捕获（pending exception clear）→ `Err(msg)` → Core L2 `INTERNAL` 信封；不得 JNI crash。
 - 跨边界仅 UTF-8 JSON 字符串 + 不透明 `jlong` 句柄；无对象引用泄漏。
-- Kotlin 宿主 API（AAR）：`@EgmTool` 注解、`EgmServer.Builder`（config/token/port/tools）、`EgmServer.start()/stop()/status()` 等方法，`port` / `addr` / `bearerToken` 等只读属性，详见 Android 代理文档 [`android/egm/README.md`](../android/egm/README.md)。
+- Kotlin 宿主 API（AAR）：`@EgmTool` 注解、`EgmServer.Builder`（`name` / `version`（默认 `0.2.0`）/ `instructions` / `token` / `networkMode`（默认 `Loopback`）/ `port` / `path` / 审计 / 并发 / 超时 / `addTool`）、`EgmServer.start()/stop()/status()` 等方法；只读属性 `port` / `addr` / `addrs` / `path` / `networkMode` / `bearerToken`。配套类型：`EgmNetworkMode`、`EgmNetworks`（`EgmIpFamily` / `EgmNetworkAddress` / `EgmNetworkInterface`）、`EgmClientPrompt`、`EgmToken`、`EgmTargetProcess`、`EgmStatus`、`EgmException`。详见 Android 代理文档 [`android/egm/README.md`](../android/egm/README.md)。
+- 接入场景：普通应用直接嵌入自身进程；LSPosed 模块必须注入目标应用主进程（`EgmTargetProcess`），两种场景分开说明，见 [`docs/LSPOSED.md`](../docs/LSPOSED.md) 与 [`examples/lsposed/`](../examples/lsposed/)。

@@ -1,17 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.elegantgeek.egm.RegistryReflectionTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-20T15:04:53.557Z" hostname="vefaas-8qg1lv1p-anp6pgrd95-dcjqhjo5rj4gi21h84hg-sandbox" time="2.212">
+<testsuite name="com.elegantgeek.egm.RegistryReflectionTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-22T14:43:37.173Z" hostname="vefaas-y76cswiu-4vfrs5sn4x-dcl8auo3que76sioop80-sandbox" time="0.07">
   <properties/>
-  <testcase name="rejectVarargParameter" classname="com.elegantgeek.egm.RegistryReflectionTest" time="2.063"/>
-  <testcase name="typeMismatchIsWrappedAsEgmException" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.08"/>
-  <testcase name="builderValidationRejectsInvalidConfig" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.008"/>
-  <testcase name="booleanMismatchIsWrapped" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.028"/>
+  <testcase name="selectedEmptyListAndBlankTokenStillBuild" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.001"/>
+  <testcase name="selectedModeRejectsInvalidIps" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.001"/>
+  <testcase name="rejectVarargParameter" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.02"/>
+  <testcase name="typeMismatchIsWrappedAsEgmException" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.013"/>
+  <testcase name="builderValidationRejectsInvalidConfig" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.002"/>
+  <testcase name="booleanMismatchIsWrapped" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.014"/>
   <testcase name="unknownToolThrowsEgmException" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.001"/>
-  <testcase name="nullableAndOptionalParamsNotRequired" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.004"/>
-  <testcase name="rejectSuspendFunction" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.008"/>
-  <testcase name="scanAndInvoke" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.005"/>
-  <testcase name="mapMismatchIsWrapped" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.002"/>
-  <testcase name="duplicateToolNameRejected" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.007"/>
-  <testcase name="listMismatchIsWrapped" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.002"/>
+  <testcase name="nullableAndOptionalParamsNotRequired" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.003"/>
+  <testcase name="rejectSuspendFunction" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.006"/>
+  <testcase name="scanAndInvoke" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.001"/>
+  <testcase name="mapMismatchIsWrapped" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.001"/>
+  <testcase name="duplicateToolNameRejected" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.005"/>
+  <testcase name="listMismatchIsWrapped" classname="com.elegantgeek.egm.RegistryReflectionTest" time="0.001"/>
   <system-out><![CDATA[echo -> {"echo":"hello-egm"}
 add -> 3
 ]]></system-out>

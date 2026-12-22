@@ -180,13 +180,30 @@ class RegistryReflectionTest {
     @Test
     fun builderValidationRejectsInvalidConfig() {
         assertThrows(EgmException::class.java) { EgmServer.Builder().apply { port = 70000 }.build() }
-        assertThrows(EgmException::class.java) { EgmServer.Builder().apply { host = "" }.build() }
         assertThrows(EgmException::class.java) { EgmServer.Builder().apply { path = "mcp" }.build() }
-        assertThrows(EgmException::class.java) {
-            EgmServer.Builder().apply { token = "dev-token"; allowAnonymous = true }.build()
-        }
         assertThrows(EgmException::class.java) { EgmServer.Builder().apply { maxConcurrent = 0 }.build() }
         assertThrows(EgmException::class.java) { EgmServer.Builder().apply { shutdownTimeoutMs = -1 }.build() }
         assertThrows(EgmException::class.java) { EgmServer.Builder().apply { auditRingSize = 0 }.build() }
+    }
+
+    @Test
+    fun selectedModeRejectsInvalidIps() {
+        assertThrows(EgmException::class.java) {
+            EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("0.0.0.0")) }.build()
+        }
+        assertThrows(EgmException::class.java) {
+            EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("fe80::1")) }.build()
+        }
+        assertThrows(EgmException::class.java) {
+            EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("not-an-ip")) }.build()
+        }
+    }
+
+    @Test
+    fun selectedEmptyListAndBlankTokenStillBuild() {
+        EgmServer.Builder().apply {
+            networkMode = EgmNetworkMode.Selected(emptyList())
+            token = "   "
+        }.build()
     }
 }

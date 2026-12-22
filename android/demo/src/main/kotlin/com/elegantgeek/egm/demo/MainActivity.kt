@@ -1,13 +1,25 @@
 package com.elegantgeek.egm.demo
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Bundle
+import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.LinearLayout
+import android.widget.RadioGroup
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import com.elegantgeek.egm.EgmClientPrompt
+import com.elegantgeek.egm.EgmNetworkAddress
+import com.elegantgeek.egm.EgmNetworkMode
+import com.elegantgeek.egm.EgmNetworks
 import com.elegantgeek.egm.EgmServer
+import com.elegantgeek.egm.EgmToken
 
 /**
- * EGM SDK 验证用例：拉起本地 MCP 服务并展示监听地址 / 端口 / Token。
+ * EGM SDK 验证用例：拉起本地 MCP 服务并展示监听地址 / 端口 / 脱敏 Token。
  * 界面仅用于真机联调，非产品主体。
  *
  * 注意：[EgmServer.start]/[EgmServer.stop]/[EgmServer.destroy] 为阻塞调用，
@@ -28,16 +40,67 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusView: TextView
     private lateinit var startBtn: Button
     private lateinit var stopBtn: Button
+    private lateinit var copyPromptBtn: Button
+    private lateinit var copyTokenBtn: Button
+    private lateinit var modeGroup: RadioGroup
+    private lateinit var checkboxContainer: LinearLayout
+    private lateinit var riskNote: TextView
+
+    private val checkboxes = mutableListOf<CheckBox>()
+    private var networkAddresses: List<EgmNetworkAddress> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
         statusView = findViewById(R.id.status_view)
         startBtn = findViewById(R.id.start_btn)
         stopBtn = findViewById(R.id.stop_btn)
+        copyPromptBtn = findViewById(R.id.copy_prompt_btn)
+        copyTokenBtn = findViewById(R.id.copy_token_btn)
+        modeGroup = findViewById(R.id.mode_group)
+        checkboxContainer = findViewById(R.id.checkbox_container)
+        riskNote = findViewById(R.id.risk_note)
+
+        networkAddresses = EgmNetworks.list().flatMap { it.addresses }
+        buildCheckboxes()
+
+        modeGroup.setOnCheckedChangeListener { _, _ -> refreshModeUi() }
+        refreshModeUi()
 
         startBtn.setOnClickListener { startServer() }
         stopBtn.setOnClickListener { stopServer() }
+        copyPromptBtn.setOnClickListener { copyPrompt() }
+        copyTokenBtn.setOnClickListener { copyToken() }
+    }
+
+    private fun buildCheckboxes() {
+        checkboxContainer.removeAllViews()
+        checkboxes.clear()
+        networkAddresses.forEach { addr ->
+            val cb = CheckBox(this).apply {
+                text = "${addr.interfaceName} · ${addr.address} (${addr.family.label})"
+                tag = addr.address
+            }
+            checkboxes.add(cb)
+            checkboxContainer.addView(cb)
+        }
+    }
+
+    private fun currentMode(): EgmNetworkMode = when (modeGroup.checkedRadioButtonId) {
+        R.id.rb_selected -> EgmNetworkMode.Selected(
+            checkboxes.filter { it.isChecked }.map { it.tag as String },
+        )
+        R.id.rb_all -> EgmNetworkMode.All
+        else -> EgmNetworkMode.Loopback
+    }
+
+    private fun refreshModeUi() {
+        val selected = modeGroup.checkedRadioButtonId == R.id.rb_selected
+        val all = modeGroup.checkedRadioButtonId == R.id.rb_all
+        checkboxes.forEach { it.isEnabled = selected }
+        checkboxContainer.alpha = if (selected) 1f else 0.4f
+        riskNote.visibility = if (all) View.VISIBLE else View.GONE
     }
 
     private fun startServer() {
@@ -45,7 +108,11 @@ class MainActivity : AppCompatActivity() {
         if (server != null) return
         starting = true
         startBtn.isEnabled = false
+        stopBtn.isEnabled = false
+        copyPromptBtn.isEnabled = false
+        copyTokenBtn.isEnabled = false
         statusView.text = "starting…"
+        val mode = currentMode()
         // start() 阻塞当前线程，放后台执行；结果回主线程更新状态。
         Thread {
             var built: EgmServer? = null
@@ -53,8 +120,9 @@ class MainActivity : AppCompatActivity() {
             try {
                 val srv = EgmServer.Builder().apply {
                     name = "egm-demo-app"
-                    version = "0.1.0"
+                    version = "0.2.0"
                     instructions = "EGM SDK 桥接验证 demo"
+                    networkMode = mode
                     addTool(DemoTools())
                 }.build()
                 srv.start()
@@ -66,14 +134,7 @@ class MainActivity : AppCompatActivity() {
                     return@Thread
                 }
                 server = srv
-                val st = srv.status()
-                message = buildString {
-                    append("running: true\n")
-                    append("addr: ").append(srv.addr).append('\n')
-                    append("port: ").append(srv.port).append('\n')
-                    append("token: ").append(srv.bearerToken).append('\n')
-                    append("tools: ").append(st?.tools)
-                }
+                message = renderStatus(srv)
             } catch (t: Throwable) {
                 // 启动失败兜底：已创建但未挂到字段的实例需释放。
                 built?.destroy()
@@ -84,6 +145,9 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (destroyed) return@runOnUiThread
                 startBtn.isEnabled = true
+                stopBtn.isEnabled = server != null
+                copyPromptBtn.isEnabled = server != null
+                copyTokenBtn.isEnabled = server != null
                 message?.let { statusView.text = it }
             }
         }.start()
@@ -99,8 +163,44 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (destroyed) return@runOnUiThread
                 statusView.text = "running: false"
+                stopBtn.isEnabled = false
+                copyPromptBtn.isEnabled = false
+                copyTokenBtn.isEnabled = false
             }
         }.start()
+    }
+
+    private fun copyPrompt() {
+        val srv = server ?: return
+        // 只调 SDK API，不在 demo 拼字符串 / 模板。
+        val prompt = EgmClientPrompt.build(srv)
+        copyToClipboard("EGM MCP 配置", prompt)
+        Toast.makeText(this, "已复制 AI 配置提示词", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun copyToken() {
+        val srv = server ?: return
+        copyToClipboard("EGM Token", srv.bearerToken)
+        Toast.makeText(this, "已复制 Token", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun copyToClipboard(label: String, text: String) {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
+    private fun renderStatus(srv: EgmServer): String {
+        val st = srv.status()
+        val addrs = srv.addrs ?: st?.addrs.orEmpty()
+        return buildString {
+            append("running: true\n")
+            append("mode: ").append(srv.networkMode.wireName).append('\n')
+            append("addrs: ").append(addrs).append('\n')
+            append("port: ").append(srv.port).append('\n')
+            append("token: ").append(EgmToken.mask(srv.bearerToken))
+            append("（已脱敏，复制 Token 获取完整值）\n")
+            append("tools: ").append(st?.tools)
+        }
     }
 
     override fun onDestroy() {

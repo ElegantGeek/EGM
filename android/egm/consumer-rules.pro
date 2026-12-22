@@ -19,6 +19,16 @@
 -keep class com.elegantgeek.egm.EgmServer$Builder { public *; }
 -keep class com.elegantgeek.egm.EgmStatus { *; }
 -keep class com.elegantgeek.egm.EgmException { *; }
+-keep class com.elegantgeek.egm.EgmNetworkMode { *; }
+-keep class com.elegantgeek.egm.EgmNetworkMode$* { *; }
+-keep class com.elegantgeek.egm.EgmNetworks { public *; }
+-keep class com.elegantgeek.egm.EgmNetworkAddress { *; }
+-keep class com.elegantgeek.egm.EgmNetworkInterface { *; }
+-keep class com.elegantgeek.egm.EgmIpFamily { *; }
+-keep class com.elegantgeek.egm.EgmClientPrompt { public *; }
+-keep class com.elegantgeek.egm.EgmToken { public *; }
+-keep class com.elegantgeek.egm.EgmTargetProcess { public *; }
+-keep class com.elegantgeek.egm.EgmTargetProcess$Holder { public *; }
 
 # JNI 桥面对象：native 符号按类名 + 方法名绑定，禁止剥离/混淆
 -keep class com.elegantgeek.egm.EgmNative { *; }

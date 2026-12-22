@@ -58,7 +58,7 @@ pub struct EgmHandler {
     audit: Arc<AuditLog>,
     gate: Arc<ConcurrencyGate>,
     started_at: Instant,
-    actual_addr: Arc<Mutex<Option<SocketAddr>>>,
+    actual_addrs: Arc<Mutex<Vec<SocketAddr>>>,
     logger_level: Arc<Mutex<Option<rmcp::model::LoggingLevel>>>,
     tasks: Arc<Mutex<BTreeMap<String, TaskEntry>>>,
 }
@@ -78,23 +78,35 @@ impl EgmHandler {
             audit,
             gate,
             started_at: Instant::now(),
-            actual_addr: Arc::new(Mutex::new(None)),
+            actual_addrs: Arc::new(Mutex::new(Vec::new())),
             logger_level: Arc::new(Mutex::new(None)),
             tasks: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
-    /// 回写实际监听地址（端口 MUST 回读，SPEC §7.2）。
-    pub fn set_actual_addr(&self, addr: SocketAddr) {
-        *self.actual_addr.lock().expect("addr lock poisoned") = Some(addr);
+    /// 回写实际监听地址列表（端口 MUST 回读，SPEC §7.2；v0.2.0 支持多地址统一端口）。
+    pub fn set_actual_addrs(&self, addrs: Vec<SocketAddr>) {
+        *self.actual_addrs.lock().expect("addr lock poisoned") = addrs;
     }
 
     /// 供 `egm_server_status` 与 JNI 状态查询使用的快照 JSON。
+    ///
+    /// v0.2.0 新增 `mode`（`loopback`|`selected`|`all`）、`addrs`（实际绑定的全部
+    /// `ip:port` / `[ipv6]:port`，统一端口）与 `path`；`addr`/`port` 保留为主地址兼容字段。
     pub fn status_json(&self) -> Value {
-        let addr = self.actual_addr.lock().expect("addr lock poisoned").clone();
-        let (host, port) = addr
+        let addrs = self.actual_addrs.lock().expect("addr lock poisoned").clone();
+        let (host, port) = addrs
+            .first()
             .map(|a| (a.ip().to_string(), a.port()))
             .unwrap_or((self.config.bind_address.clone(), self.config.bind_port));
+        let addr_list: Vec<String> = if addrs.is_empty() {
+            match host.parse::<std::net::IpAddr>() {
+                Ok(ip) => vec![host::format_socket(ip, port)],
+                Err(_) => vec![format!("{host}:{port}")],
+            }
+        } else {
+            addrs.iter().map(|a| host::format_socket(a.ip(), a.port())).collect()
+        };
         let mut tools = self.registry.tool_names();
         tools.extend(
             Self::meta_descriptors(&self.config)
@@ -108,8 +120,11 @@ impl EgmHandler {
             "name": self.config.name,
             "version": self.config.version,
             "transport": self.config.transport.as_str(),
+            "mode": self.config.network.mode.as_str(),
             "addr": host,
             "port": port,
+            "addrs": addr_list,
+            "path": self.config.bind_path,
             "endpoint": format!("{}{}", host, self.config.bind_path),
             "tools": tools,
             "toolCount": tools.len(),

@@ -284,6 +284,12 @@ pub struct NextAction {
   - `preferred_port==0`：直接绑定临时端口（0）；
   - 否则依次尝试 `preferred..preferred+max_tries`，直到成功；
   - 返回 listener 与**真实** `local_addr`（端口回读，不假设等于配置值）；全部失败返回最后一个 `io::Error`。
+- `bind_http_listeners(ips: &[IpAddr], preferred_port, max_tries) -> Result<BoundHttpListeners, BindError>`：
+  多地址统一端口绑定；空列表直接 `Err`；先绑首地址 `:0` 回读端口再绑其余；任一失败整组回滚，错误带 `ip:port`。
+- `bind_unspecified_listeners(preferred_port, max_tries) -> Result<BoundHttpListeners, BindError>`：
+  绑定全部网卡（`0.0.0.0` + `[::]`，`IPV6_V6ONLY`；主机 IPv6 不可用时降级仅 IPv4）。
+- `ipv6_loopback_available() -> bool`：本机 IPv6 回环（`::1`）是否可用。
+- `BoundHttpListeners { listeners: Vec<(IpAddr, TcpListener)>, port: u16 }`；`BindError { addr: String, source: io::Error }`。
 
 ## 2.2 策略 `policy`
 
@@ -292,7 +298,8 @@ pub struct NextAction {
 ```rust
 pub struct AccessPolicyConfig {
     pub whitelist_paths: Vec<String>,   // 默认 ["/mcp"]
-    pub allowed_origins: Vec<String>,   // 默认 []（不校验）
+    pub allowed_origins: Vec<String>,  // 默认 []（不校验）
+    pub allowed_hosts: Vec<String>,     // 默认 []（不校验）；loopback/selected 填绑定 IP + localhost
 }
 ```
 
@@ -309,6 +316,8 @@ pub struct PolicyDeny { pub status: u16, pub egm_code: String, pub reason: Strin
 - `new(cfg)`。
 - `evaluate_path(path) -> Result<(), PolicyDeny>`：命中规则 = `path == p` 或
   `path` 以 `p + "/"` 开头（如 `/mcp` 放行 `/mcp/files/x`）；未命中拒绝。
+- `evaluate_host(host: Option<&str>) -> Result<(), PolicyDeny>`：`allowed_hosts` 为空 → 放行（`all` 模式关闭 Host 校验）；
+  非空时 Host 缺失或不匹配 → 403。在鉴权层之前执行（防 DNS rebinding）。
 - `evaluate_origin(origin: Option<&str>) -> Result<(), PolicyDeny>`：白名单为空 → 放行；
   `Origin` 头缺失（`None`，视为非浏览器客户端）→ 放行；Origin 存在且不在白名单 → 拒绝。
 
@@ -385,6 +394,8 @@ pub struct TokenRecord {
 
 内部 `Mutex`，`&self` 方法可跨线程共享。时间基准为毫秒 Unix epoch。
 
+> 0.2.0 起静态 token 不轮换：`issue` / `rotate` / 宽限轮换路径未参与生产装配（`auth.tokenTtlMs` 预留）；下列轮换相关 API 保留供后续启用。
+
 - `new(token_ttl_ms: Option<u64>, grace_period_ms: u64)`：`None` 不轮换；宽限为旧令牌有效期。
 - `from_static(token)`：静态令牌，不轮换，`verify` 走明文常量时间比对。
 - `generate() -> String`：`"egm_" + base64url(32B 随机，无 padding)`。随机源 `/dev/urandom`，
@@ -450,8 +461,8 @@ cargo test -p egm-middleware -p egm-host
 
 - `egm-middleware`：22 passed（信封字段/双份携带、分页首页→末页/非法游标/指纹变化/limit 变化、
   版本匹配/不匹配/缺省拒绝、preview 模式与计划信封、Schema 嵌套聚合/枚举/范围/截断/不回显值）。
-- `egm-host`：14 passed（端口回读/递增尝试、路径与 Origin 策略拒绝、环形覆盖+落盘回载+脱敏、
-  令牌生成/校验/轮换宽限/过期/只存摘要/落盘回载、并发上限与在途计数）。
-- 文档测试：2 passed（两 crate 快速上手示例）。
+- `egm-host`：21 passed（端口回读/递增尝试、多 listener 统一端口与失败回滚、路径 / Host / Origin 策略拒绝、环形覆盖+落盘回载+脱敏、
+  令牌生成/校验/只存摘要/落盘回载、并发上限与在途计数）。
+- 文档测试：3 passed（workspace doctest）。
 
-完整输出见 `docs/evidence/m2-libs/test-output.txt`。
+完整输出见 `docs/evidence/m2-libs/test-output.txt`（v0.1.0 快照；0.2.0 单测计数以 `cargo test --workspace` 为准：core 22 + host 21 + middleware 22，failed=0）。

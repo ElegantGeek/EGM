@@ -48,7 +48,7 @@ class JvmSmokeTest {
         Files.createDirectories(outDir)
         val builder: EgmServer.Builder = EgmServer.Builder()
         builder.name = "egm-jvm-smoke"
-        builder.version = "0.1.0"
+        builder.version = "0.2.0"
         builder.instructions = "JVM 冒烟验证"
         builder.token = "dev-token"
         builder.addTool(TestTools())
@@ -58,7 +58,16 @@ class JvmSmokeTest {
         try {
             server.start()
             port = server.port ?: error("status 无实际端口")
-            println("[smoke] server up port=$port token=${server.bearerToken}")
+            println("[smoke] server up port=$port mode=${server.networkMode.wireName} addrs=${server.addrs}")
+
+            val st = server.status()
+            check(st?.mode == "loopback") { "status.mode 应为 loopback，实际 ${st?.mode}" }
+            check(!st.addrs.isEmpty()) { "status.addrs 不能为空" }
+            check(st.addrs.any { it == "127.0.0.1:$port" }) { "status.addrs 缺 127.0.0.1:$port: ${st.addrs}" }
+            val prompt = EgmClientPrompt.build(server)
+            check(prompt.contains(EgmClientPrompt.HEADER)) { "提示词缺固定头" }
+            check(prompt.contains("http://127.0.0.1:$port/mcp")) { "提示词缺回环端点" }
+            check(prompt.contains(server.bearerToken)) { "提示词缺 Bearer token" }
 
             val base = "http://127.0.0.1:$port/mcp"
 

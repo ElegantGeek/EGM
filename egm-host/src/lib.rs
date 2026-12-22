@@ -31,5 +31,8 @@ pub mod token;
 pub use audit::{AuditEntry, AuditEventKind, AuditStore};
 pub use concurrency::ConcurrencyGate;
 pub use policy::{AccessPolicy, AccessPolicyConfig, PolicyDeny};
-pub use port::{bind_http_listener, now_ms, pick_free_port};
+pub use port::{
+    BindError, BoundHttpListeners, bind_http_listener, bind_http_listeners,
+    bind_unspecified_listeners, format_socket, ipv6_loopback_available, now_ms, pick_free_port,
+};
 pub use token::{TokenRecord, TokenVault};

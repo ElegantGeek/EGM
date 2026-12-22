@@ -16,8 +16,9 @@ stdio / Streamable HTTP 传输。
 - 分页：游标（base64url JSON）、查询指纹、limit 变更检测、三页演示；
 - 乐观锁：目标版本比对，冲突返回 `TARGET_VERSION_MISMATCH` 信封与重试 nextAction；
 - preview → apply：预览不落盘，提交才写入；
-- 宿主能力：Bearer 金库（静态 / TTL 轮换）、访问策略（路径 / Origin）、并发闸口、
+- 宿主能力：强制 Bearer 金库（token 缺省自动生成；轮换预留）、访问策略（Host / 路径 / Origin）、并发闸口、
   环形审计 + JSONL 落盘 + 递归脱敏；
+- 网络三模式：loopback / selected / all，多地址统一端口绑定，失败整组回滚；
 - 双传输：stdio、Streamable HTTP（端口 `0` 由系统分配并回读）。
 
 ## 快速上手（Rust 嵌入，10 行内）
@@ -35,7 +36,7 @@ let reg = ToolRegistration {
     input_schema: json!({ "type": "object" }), output_schema: None,
     annotations: None, middleware: None, handler,
 };
-let mut builder = EgmServerBuilder::new("egm-embed", "0.1.0", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.2.0", "embedded server")
     .bind_addr("127.0.0.1:0")
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
@@ -57,16 +58,18 @@ cargo run -p egm-core --example rust-embed
 | `server` | `name` | string | `egm-server` | 服务名 |
 | `server` | `version` | string | crate 版本 | 服务版本 |
 | `server` | `instructions` | string | 无 | 服务说明 |
-| `bind` | `address` | string | `127.0.0.1` | 绑定地址 |
-| `bind` | `port` | number | `0` | `0` 表示系统分配并回读 |
+| `bind` | `address` | string | `127.0.0.1` | 绑定地址（兼容旧配置；未提供 `network` 时推导模式） |
+| `bind` | `port` | number | `0` | `0` 表示系统分配并回读；多地址统一端口 |
 | `bind` | `path` | string | `/mcp` | HTTP 路径 |
-| `auth` | `enabled` | bool | `true` | 是否启用鉴权 |
-| `auth` | `token` | string | 无 | 静态 Bearer token |
-| `auth` | `tokenTtlMs` | number | 无 | 轮换 TTL（缺省不轮换） |
-| `auth` | `gracePeriodMs` | number | `60000` | 旧 token 宽限 |
-| `auth` | `allowAnonymous` | bool | `false` | 无 token 放行 |
+| `network` | `mode` | string | `loopback` | `loopback` / `selected` / `all` |
+| `network` | `selectedIps` | string[] | `[]` | 仅 `selected` 允许；勾选 IP 字面量，空列表退化为回环 |
+| `auth` | `enabled` | bool | `true` | 鉴权开关；0.2.0 起 `false` 启动即报错 |
+| `auth` | `token` | string | 无 | 静态 Bearer token；缺省 / 空白自动生成 `egm_`+base64url(32B) |
+| `auth` | `tokenTtlMs` | number | 无 | **预留未生效**：当前静态 token 不轮换 |
+| `auth` | `gracePeriodMs` | number | `60000` | 旧 token 宽限（预留未生效） |
+| `auth` | `allowAnonymous` | bool | `false` | 0.2.0 起 `true` 启动即报错：匿名访问被禁止 |
 | `access` | `whitelistPaths` | string[] | `["/mcp"]` | 路径白名单 |
-| `access` | `allowedOrigins` | string[] | `[]` | Origin 白名单 |
+| `access` | `allowedOrigins` | string[] | `[]` | Origin 白名单；空=不校验 |
 | `audit` | `enabled` | bool | `true` | 审计开关 |
 | `audit` | `ringSize` | number | `1024` | 环形容量 |
 | `audit` | `persistPath` | string | 无 | JSONL 落盘路径 |
@@ -91,6 +94,7 @@ cargo run -p egm-core --example rust-embed
 
 - `EgmServerBuilder::new(name, version, description)`
 - `.bearer_token(token)` / `.bind_addr(addr)` / `.instructions(text)`
+- `.network(NetworkConfig)` / `.listen_loopback()` / `.listen_all()` / `.listen_selected(ips)`
 - `.from_config_json(json)`
 - `.register_tool(ToolRegistration)` / `.register_resource(ResourceRegistration)`
 - `.register_template(ResourceTemplateRegistration)` / `.register_prompt(PromptRegistration)`
@@ -98,9 +102,9 @@ cargo run -p egm-core --example rust-embed
 - `.build() -> EgmServer`
 - `EgmServer::from_config(EgmServerConfig)` / `EgmServer::from_config_json(json)`
 - `EgmServer::handler() -> Arc<EgmHandler>` / `EgmServer::registry() -> Arc<SharedRegistry>`
-- `EgmServer::status_json() -> Value`
+- `EgmServer::status_json() -> Value` / `EgmServer::token() -> &str`
 - `EgmServer::serve_stdio()` / `EgmServer::serve_http()` / `EgmServer::start_http() -> RunningServer`
-- `RunningServer::{addr, port, status_json, shutdown, wait}`
+- `RunningServer::{addr, port, addrs, mode, token, status_json, shutdown, wait}`
 
 ### 注册表描述符
 
@@ -131,8 +135,8 @@ cargo run -p egm-core --example rust-embed
 
 ### 配置类型
 
-`EgmConfig`、`AuthConfig`、`AccessConfig`、`AuditConfig`、`SessionConfig`、
-`MiddlewareConfig`、`QuotaConfig`、`MetaToolsConfig`、`Transport`、`EgmServerConfig`。
+`EgmConfig`、`NetworkMode`、`NetworkConfig`、`AuthConfig`、`AccessConfig`、`AuditConfig`、
+`SessionConfig`、`MiddlewareConfig`、`QuotaConfig`、`MetaToolsConfig`、`Transport`、`EgmServerConfig`。
 
 ## 线程规则
 
@@ -143,12 +147,12 @@ cargo run -p egm-core --example rust-embed
 
 - **`logging/setLevel` 运行时改级不可用**：该扩展已被 SEP-2577 标记 deprecated；rmcp 3.16 仅对 legacy 生命周期版本路由该方法，现代版本（`2025-11-25`/`2026-07-28`）下调用回 `-32601`/404。日志级别仅内存留存、不落盘；替代方案是在启动配置中固定所需级别，本版本不提供经 MCP 运行时改级。
 - **Tasks 无 `list` 入口**：rmcp 3.16 只暴露 `tasks/get`/`update`/`cancel`，未提供 `tasks/list` 钩子；任务状态保存在进程内存，进程退出即清空。
-- **解析但预留未生效**：`session.idleTimeoutMs` / `session.shutdownTimeoutMs` 已解析但本版本未接入空闲回收与关闭超时；`transport=worker` 可解析为枚举但无独立 Worker 分支。
+- **解析但预留未生效**：`session.idleTimeoutMs` / `session.shutdownTimeoutMs` 已解析但本版本未接入空闲回收与关闭超时；`auth.tokenTtlMs` / `auth.gracePeriodMs` 已解析但静态 token 不轮换；`transport=worker` 可解析为枚举但无独立 Worker 分支。
 - **审计覆盖缺口**：401/403 拒绝路径当前不写审计；`AuditEventKind::{Auth, Policy, ServerStart, Shutdown}` 为预留变体、生产路径零发射；审计落盘 IO 失败当前被忽略（内存缓冲保留）；脱敏按键名子串匹配，值内夹带密钥不识别。
-- **其他边界**：HTTP 层无应用层请求体大小上限；`pick_free_port` 存在探测-绑定窄竞态。
+- **其他边界**：请求体大小由 rmcp 3.16 默认 `max_request_body_bytes = 4 MiB` 决定（超限 413），EGM 侧暂不可配；`pick_free_port` 存在探测-绑定窄竞态。
 - stdio 响应可能并发乱序，接入方 MUST 按 JSON-RPC `id` 关联请求/响应。
 
 ## 版本与许可证
 
-- 语义化版本：`0.1.0`；
+- 语义化版本：`0.2.0`；
 - 许可证：Apache-2.0。

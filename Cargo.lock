@@ -298,7 +298,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "egm-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "egm-demo-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "egm-core",
@@ -322,13 +322,14 @@ dependencies = [
 
 [[package]]
 name = "egm-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "socket2",
  "subtle",
  "tokio",
  "uuid",
@@ -336,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "egm-jni"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "egm-core",
  "jni",
@@ -346,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "egm-middleware"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "rmcp",

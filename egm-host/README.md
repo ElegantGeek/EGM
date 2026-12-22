@@ -1,28 +1,32 @@
 # egm-host
 
-EGM 宿主层 SDK：端口探测绑定、访问策略、审计环形日志（JSONL 持久化 + 脱敏）、
-Bearer 令牌保险库（只存摘要、常量时间比对、TTL 轮换与宽限）、并发在途闸门。
+EGM 宿主层 SDK：多地址统一端口绑定（loopback / selected / all，失败整组回滚）、访问策略（Host / 路径 / Origin）、
+审计环形日志（JSONL 持久化 + 脱敏）、Bearer 令牌保险库（只存摘要、常量时间比对；轮换预留）、并发在途闸门。
 契约见 `docs/INTERFACES.md` §2、`docs/SPEC.md` §7。
 
 ## 模块一览
 
 | 模块 | 职责 |
 | --- | --- |
-| `port` | 空闲端口探测、HTTP 监听绑定（端口回读，不假设等于配置值） |
-| `policy` | 路径白名单 / Origin 白名单评估，拒绝映射 403 `PERMISSION_DENIED` |
+| `port` | 空闲端口探测、单/多地址 HTTP 监听绑定（统一端口、失败回滚；端口回读，不假设等于配置值） |
+| `policy` | Host / 路径 / Origin 白名单评估；Host 校验在鉴权层之前，拒绝映射 403 `PERMISSION_DENIED` |
 | `audit` | 环形缓冲审计日志、JSONL 追加持久化与回载、递归脱敏 |
-| `token` | 高熵令牌生成、摘要存储、常量时间校验、TTL 轮换与宽限期 |
+| `token` | 高熵令牌生成、摘要存储、常量时间校验；TTL 轮换与宽限预留未生效 |
 | `concurrency` | tokio `Semaphore` 并发上限包装 |
 
 ## 公共 API 摘要
 
 - `pick_free_port(host) -> io::Result<u16>`
 - `bind_http_listener(host, preferred_port, max_tries) -> io::Result<(TcpListener, SocketAddr)>`
-- `AccessPolicy::new(cfg)`；`evaluate_path(path)`、`evaluate_origin(origin)`
+- `bind_http_listeners(ips, preferred_port, max_tries) -> Result<BoundHttpListeners, BindError>`
+- `bind_unspecified_listeners(preferred_port, max_tries) -> Result<BoundHttpListeners, BindError>`
+- `ipv6_loopback_available() -> bool`
+- `AccessPolicy::new(cfg)`；`evaluate_path(path)`、`evaluate_host(host)`、`evaluate_origin(origin)`
 - `AuditStore::new(ring_size, persist_path)`；`record(kind, method, detail)`、`record_entry(entry)`、
   `tail(limit)`、`len()`、`capacity()`、`flush()`、`redact_json(v)`
 - `TokenVault::new(ttl_ms, grace_ms)`、`from_static(token)`、`generate()`、`digest_of(token)`、
   `issue(client_name)`、`verify(token)`、`rotate()`、`records()`、`save(path)`、`load(path)`
+  （`issue` / `rotate` / 宽限轮换为预留路径，0.2.0 静态 token 不轮换）
 - `ConcurrencyGate::new(max)`；`try_acquire()`、`max()`、`in_flight()`
 
 ## 快速上手
@@ -46,7 +50,7 @@ assert!(policy.evaluate_path("/mcp/files/x").is_ok());
 let gate = ConcurrencyGate::new(16);
 let _permit = gate.try_acquire().unwrap();
 
-// 令牌保险库（只落摘要）
+// 令牌保险库（只落摘要；issue/rotate 轮换为预留路径，0.2.0 静态 token 不轮换）
 let vault = TokenVault::new(None, 60_000);
 let token = vault.issue("demo-client");
 assert!(vault.verify(&token));
@@ -91,3 +95,5 @@ let _seq = audit.record(AuditEventKind::ToolCall, "demo", serde_json::json!({"n"
 ```bash
 cargo test -p egm-host
 ```
+
+0.2.0 单测 21 passed（端口回读/递增尝试、多 listener 统一端口与失败回滚、路径 / Host / Origin 策略、环形覆盖+落盘回载+脱敏、令牌生成/校验/只存摘要、并发上限与在途计数），failed=0。

@@ -1,12 +1,88 @@
-# EGM v0.1.0 独立复核报告（REVIEW）
+# EGM 独立复核报告（REVIEW）
 
-- 复核日期：2026-12-20（UTC+8）
-- 复核对象：EGM v0.1.0（`/home/user/Doubao/chats/38460822811982338/EGM/`，Rust 4 crate + Kotlin AAR + demo + 文档 + 验收脚本）
+> 文档口径：v0.2.0 自检与安全复核见下文「v0.2.0 章节」；其后的 v0.1.0 复核报告（B/M/S 分级、修复记录、产物快照）保留为历史章节，数字与结论对应 0.1.0 构建。
+
+- 复核日期：v0.2.0 复核 2026-12-22（UTC+8）；v0.1.0 复核 2026-12-20（UTC+8）
+- 复核对象：EGM（`/home/user/Doubao/chats/38460822811982338/EGM/`，Rust workspace 0.2.0 + Kotlin AAR 0.2.0 + demo + 文档 + 验收脚本）
 - 复核约束：**全程不使用 adb、不触碰手机**；所有结论以落盘证据/源码/复跑输出为依据，未实测者一律不写成通过。
 - 分级口径：**B 阻塞**（发布前必须处理）/ **M 应修**（本轮应修）/ **S 建议**（可选优化）/ **L 已知限制**（保留并如实记录）。
 - 文档结构：每个问题按 **问题 → 方案 → 状态** 记录；分报告原文见 `docs/review/part-{docs,rust,android,evidence}.md`。
 
+
 ---
+
+## v0.2.0 自检与安全复核（2026-12-22）
+
+- 复核对象：EGM 0.2.0（Rust workspace 0.2.0；AAR `com.elegantgeek.egm:egm:0.2.0`；demo versionName `0.2.0` / versionCode `2`；egm skill V1.1.0）。
+- 复核方法：源码静态核对 + 离线复跑 `cargo build/test/doc/clippy --workspace --offline` + JVM 单测 + 产物/证据复算；本轮未用 adb、未做真机复测。
+- 测试基线：Rust 单测 65（core 22 + host 21 + middleware 22）+ doctest 3，failed=0；JVM 30 例全绿（0 failures / 0 errors）；`verify.sh` PASS=47 / FAIL=0 / WARN=3，`--skip-android` 17 / 0 / 3；证据 604（31/110/7/192/85/179）。
+
+### 1. 功能核对
+
+| 功能项 | 落地情况 | 依据 |
+| --- | --- | --- |
+| 网络模式三选一互斥（默认 loopback） | ✅ 已落地 | `NetworkMode::Loopback/Selected/All`（`egm-core/src/config.rs`）；Kotlin `EgmNetworkMode`；loopback 只绑回环，selected 只绑勾选 IP + 回环，all 绑 `0.0.0.0` + `[::]` |
+| 统一端口 + 绑定失败整组回滚 | ✅ 已落地 | `egm-host/src/port.rs`：`port=0` 首绑 `:0` 回读、其余同端口；`port>0` 在 `preferred..preferred+4` 递增重试；任一失败已绑监听器随作用域 drop 回滚，错误带 `ip:port` |
+| 多 listener 共享 Router + 优雅关闭 | ✅ 已落地 | 同一 axum Router clone 给全部 listener；watch 通道（`shutdown_tx`）驱动 `with_graceful_shutdown` 关闭全部 listener（`egm-core/src/server.rs`） |
+| IPv6 `IPV6_V6ONLY` | ✅ 已落地 | `socket2` `set_only_v6(true)` 对 IPv6 监听恒开启；主机不支持 IPv6 时降级仅 IPv4 |
+| 强制 Bearer token | ✅ 已落地 | `auth.enabled=false` 或 `allowAnonymous=true` 时 `start_http` 直接报错；缺省/空白自动生成 `egm_` + base64url(32B)（`TokenVault::generate`）；status JSON 不含 token |
+| Host / DNS-rebinding 防护 | ✅ 已落地 | loopback/selected Host 白名单 = 实际绑定 IP + `localhost`，`evaluate_host` 在 policy 层先于鉴权执行，坏 Host 403；并传 rmcp `with_allowed_hosts`；all 模式 `disable_allowed_hosts()` |
+| Origin 白名单 | ✅ 已落地 | `access.allowedOrigins`；空列表 = 不校验 Origin（沿用 rmcp 默认语义） |
+| status JSON 新字段 | ✅ 已落地 | 新增 `mode` / `addrs` / `path`；保留 `addr` / `port` / `endpoint`（`egm-core/src/handler.rs`） |
+| Kotlin 新 API | ✅ 已落地 | `EgmNetworkMode` / `EgmNetworks`（`EgmIpFamily` / `EgmNetworkAddress` / `EgmNetworkInterface`）/ `EgmClientPrompt` / `EgmToken` / `EgmTargetProcess`；Builder 删 `host` / `allowAnonymous`，加 `networkMode`（默认 Loopback），`version` 默认 `0.2.0`；`EgmStatus` 加 `addrs` / `mode` / `path` |
+| Demo 新 UI | ✅ 已落地（JVM 层外未实测） | 模式单选、按网卡勾选 CheckBox（非 selected 置灰）、All 风险提示、Start/Stop/复制提示词/复制 Token；后台线程与 `destroyed` / `starting` 并发保护保留 |
+| LSPosed 模板 | ✅ 已落地（未真机实测） | `docs/LSPOSED.md` 两套场景说明 + `examples/lsposed/` 模板（compileOnly xposed api，不进 AAR）；`EgmTargetProcess` 提供主进程判断与 Holder 防重复 |
+| 调研文档落地对照 | ✅ 已核对 | `docs/NETWORK-ACCESS.md` §6.x 补「0.2.0 落地对照（已核对源码）」；前 5 节 rmcp 3.16 源码事实未改 |
+
+### 2. 安全自查清单
+
+| # | 自查项 | 结论 | 依据 / 缓解 |
+| --- | --- | --- | --- |
+| S-01 | 强制 token、拒绝匿名 | ✅ | `auth.enabled=false` 或 `auth.allowAnonymous=true` 启动直接报错；不允许匿名访问；token 缺省自动生成高熵 `egm_…` |
+| S-02 | 默认仅回环监听 | ✅ | 默认 `networkMode = Loopback`，只绑 `127.0.0.1` + `::1`（可用时）；不默认绑 `0.0.0.0`，无越权默认监听面 |
+| S-03 | All 模式显式开启 + 风险提示 | ✅ | `All` 需用户显式选择；demo 在 All 模式显示风险提示；`docs/LSPOSED.md` / `docs/M3-ANDROID.md` 标注暴露面与可信网络前提 |
+| S-04 | IPv6 双栈端口抢占 | ✅ | IPv6 监听恒 `IPV6_V6ONLY`，避免与 IPv4 监听抢占同一端口；`0.0.0.0` 与 `[::]` 可绑同一端口 |
+| S-05 | 绑定失败不留半开监听 | ✅ | 任一候选地址绑定失败整组回滚（已绑 listener 释放）；错误信息带具体 `ip:port` 与底层原因；端口一致性在装配层校验，不一致即报错 |
+| S-06 | 勾选 IP 非法地址过滤 | ✅ | `selected` 模式 IP 经 `validate_selected_ip` / `EgmNetworks.validateIpLiteral` 校验，跳过未指定、链路本地（`169.254/16`、`fe80::/10`）、多播、广播地址 |
+| S-07 | Host 白名单先于鉴权执行 | ✅ | 中间件层序 policy → auth → concurrency → rmcp；`evaluate_host` / `evaluate_path` / `evaluate_origin` 在 `policy_layer` 先于 `auth_layer`；Host 白名单同时传给 rmcp `with_allowed_hosts` |
+| S-08 | All 关闭 Host 白名单的权衡 | ✅ 已记录权衡 | All 模式显式 `disable_allowed_hosts()`（policy `allowed_hosts` 留空）；缓解依赖：强制 Bearer token + 可选 Origin 白名单 + 用户显式开启 / UI 与文档风险提示。该权衡属显式放宽，不作为默认行为 |
+| S-09 | Origin 校验语义 | ✅ | `allowedOrigins` 空 = 不校验；需要跨域限制时显式配置白名单；不默认拒绝每一个出现的 Origin |
+| S-10 | token 不泄漏到日志 / 证据 / 状态 / UI | ✅ | status JSON 不含 token；`EgmServer.token()` / `RunningServer::token()` 仅进程内可读；Kotlin 侧 `EgmToken.mask()` 脱敏，demo 只展示脱敏值、完整值由用户主动复制；JVM smoke stdout 不再打印 token；证据负载无 token 落盘 |
+| S-11 | 凭据 / 默认监听无越权 | ✅ | 无硬编码默认 token 对外可用；默认回环；自动生成 token 熵源 `/dev/urandom`（失败退化时间+哈希兜底，见 L-16） |
+
+### 3. 破坏性变更（0.2.0 vs 0.1.0）
+
+- **Builder 删除 `host` 与 `allowAnonymous`**：0.1.0 装配参数在 0.2.0 不可用；`host` 由网络模式与绑定 IP 推导，`allowAnonymous` 不再支持。
+- **匿名启动被拒绝**：`auth.enabled=false` / `allowAnonymous=true` 配置在启动期直接报错；0.1.0 旧客户端若依赖匿名接入需改为显式 token。
+- **旧证据口径**：`m2-core` 中旧匿名 / 401 / 403 / 503 场景为 v0.1.0 历史快照，未在 0.2.0 重生成（0.2.0 会拒绝 `allowAnonymous` 配置）；`device-smoke-run4` 真机证据对应 v0.1.0 APK。
+
+### 4. 测试覆盖与产物核对
+
+- Rust：`cargo test --workspace --offline` 65 单测 + 3 doctest，failed=0；`build` / `doc` 通过；clippy 0 error（既有风格 lint 保留）。
+- JVM：30 例全绿（`JvmSmokeTest` 1 / `RegistryReflectionTest` 13 / `EgmNetworksTest` 5 / `EgmClientPromptTest` 5 / `EgmTargetProcessTest` 3 / `EgmTokenTest` 3）。
+- 产物：AAR 2,710,430 B（sha256 `1d199762…43b59f5`）；maven AAR 同摘要；POM 1,087 B（sha256 `2e3deeb6…14fda`）；APK 13,708,246 B（sha256 `671c224e…42a9ac`）；`.so` 9,076,960 B（sha256 `b32b7783…5cf406`，ELF64/AArch64/DYN，6 JNI 符号）；8 个 maven 校验和一致；metadata latest/release `0.2.0`。
+- 证据：604 文件计数不变；jvm-smoke 15 个请求/响应文件被 0.2.0 覆盖重写，集合与计数不变。
+
+### 5. 已知限制 / 未实测项（0.2.0）
+
+| # | 项 | 状态 |
+| --- | --- | --- |
+| L-01 | 0.2.0 真机未复测：selected / all 真机网络可达性、demo 新 UI 装机表现、强制 token 真机行为 | 未实测，待新 APK 装机后复测 |
+| L-02 | LSPosed 注入目标应用主进程未真机实测；`EgmTargetProcess` 进程判断 / 防重复有 JVM 单测覆盖，模板需在实际模块工程验证 | 未实测 |
+| L-03 | `tokenTtlMs`（`auth.tokenTtlMs`）为预留配置项，0.2.0 尚未生效 | 预留未接线 |
+| L-04 | 请求体上限沿用 rmcp 3.16 默认 `max_request_body_bytes = 4 MiB`（超限 413）；未提供应用层可调开关。旧 v0.1.0 复核记录 L-12「无应用层请求体大小上限」已据此更新 | 继承默认值 |
+| L-05 | v0.1.0 既有限制沿用：Schema 子集、仅 arm64-v8a、stdio 乱序、无 `tasks/list`、`logging/setLevel` 不派发、批量 JSON-RPC 400、严格头校验、无 `.module`、结构化工输入受限、suspend/vararg 拒绝、脱敏键名子串匹配、审计关闭时拒绝不落审计等 | 见下文 v0.1.0 §5 已知限制 |
+
+### 6. 复核结论
+
+- **B=0 / M=0**：0.2.0 新增网络模式、强制 token、Host/Origin 防护与绑定回滚均已落地并经自动化测试覆盖；未发现新的阻塞级或应修级问题。
+- 残留项均为已文档化的已知限制（L-01 ~ L-05）与不影响发布的 S/N 级观察项；真机 / LSPosed 端到端验证列入后续复测待办。
+
+---
+
+## v0.1.0 复核报告（历史保留，2026-12-20）
+
+> 以下 §0–§9 为 v0.1.0 复核报告，B/M/S 分级、修复记录与产物快照均对应 0.1.0 构建；0.2.0 口径见上文 v0.2.0 自检与安全复核章节。
 
 ## 0. 结论摘要
 

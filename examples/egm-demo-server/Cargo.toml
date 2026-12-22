@@ -10,7 +10,7 @@ name = "egm-demo-server"
 path = "src/main.rs"
 
 [dependencies]
-egm-core = { path = "../../egm-core", version = "0.1.0" }
+egm-core = { path = "../../egm-core", version = "0.2.0" }
 tokio.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true

@@ -22,13 +22,13 @@ for arg in "$@"; do
   esac
 done
 
-# ---------- 基线快照（2026-12-20 23:07 第二轮重建；Android 产物再次重建后须回填） ----------
-BASE_AAR_SIZE=2662674
-BASE_AAR_SHA="c6dc0ee29b5091e99f29cc1804b07f64f6aae17693a155a2010d8ce89bc6b369"
-BASE_APK_SIZE=22660209
-BASE_APK_SHA="25ec96856c57fc7e7669ffe3da6343f92832606ae02e7bd11fc68ede146b9edd"
-BASE_SO_SIZE=9032464
-BASE_TESTS_UNIT_MIN=48
+# ---------- 基线快照（v0.2.0，2026-12-22 重建；Android 产物再次重建后须回填） ----------
+BASE_AAR_SIZE=2710430
+BASE_AAR_SHA="1d199762588d5fe7db9c5f50da0ec6924e62b0dcb7131d07ecb07956443b59f5"
+BASE_APK_SIZE=13708246
+BASE_APK_SHA="671c224ed4f804454ebe3bec0040d11b0cc1d10b9ff057f495c25c838c42a9ac"
+BASE_SO_SIZE=9076960
+BASE_TESTS_UNIT_MIN=65
 BASE_DOCTEST_MIN=3
 BASE_EVIDENCE_TOTAL=604
 
@@ -124,8 +124,8 @@ rm -rf target/package
 # 叶子 crate（无内部 sibling 依赖）可离线出 .crate。
 for c in egm-middleware egm-host; do
   run cargo package -p "$c" --no-verify --allow-dirty --offline --registry crates-io
-  if [ "$RC" -eq 0 ] && ls target/package/${c}-0.1.0.crate >/dev/null 2>&1; then
-    ok "cargo package $c → target/package/${c}-0.1.0.crate"
+  if [ "$RC" -eq 0 ] && ls target/package/${c}-0.2.0.crate >/dev/null 2>&1; then
+    ok "cargo package $c → target/package/${c}-0.2.0.crate"
   else
     bad "cargo package $c"
   fi
@@ -134,8 +134,8 @@ done
 # 属 monorepo 发布期约束（先发布叶子与中间 crate 后再打包本 crate），记 WARN 而非失败。
 for c in egm-core egm-jni egm-demo-server; do
   run cargo package -p "$c" --no-verify --allow-dirty --offline --registry crates-io
-  if [ "$RC" -eq 0 ] && ls target/package/${c}-0.1.0.crate >/dev/null 2>&1; then
-    ok "cargo package $c → target/package/${c}-0.1.0.crate"
+  if [ "$RC" -eq 0 ] && ls target/package/${c}-0.2.0.crate >/dev/null 2>&1; then
+    ok "cargo package $c → target/package/${c}-0.2.0.crate"
   else
     warn "cargo package $c：sibling 未在注册索引，离线无法解析（发布期约束，非代码缺陷）"
   fi
@@ -149,9 +149,9 @@ else
   echo
   echo "== 6/6 Android 产物核对 =="
   AAR="android/egm/build/outputs/aar/egm-release.aar"
-  MVN_DIR="android/maven/com/elegantgeek/egm/egm/0.1.0"
-  MVN_AAR="$MVN_DIR/egm-0.1.0.aar"
-  MVN_POM="$MVN_DIR/egm-0.1.0.pom"
+  MVN_DIR="android/maven/com/elegantgeek/egm/egm/0.2.0"
+  MVN_AAR="$MVN_DIR/egm-0.2.0.aar"
+  MVN_POM="$MVN_DIR/egm-0.2.0.pom"
   APK="android/demo/build/outputs/apk/debug/demo-debug.apk"
 
   # 精确条目匹配（不用子串 grep，避免嵌套路径误命中）。
@@ -234,9 +234,9 @@ else
     ok "maven POM 存在: $MVN_POM"
     grep -q '<groupId>com.elegantgeek.egm</groupId>' "$MVN_POM" \
       && grep -q '<artifactId>egm</artifactId>' "$MVN_POM" \
-      && grep -q '<version>0.1.0</version>' "$MVN_POM" \
-      && ok "POM 坐标 com.elegantgeek.egm:egm:0.1.0" \
-      || bad "POM 坐标不符（期望 com.elegantgeek.egm:egm:0.1.0）"
+      && grep -q '<version>0.2.0</version>' "$MVN_POM" \
+      && ok "POM 坐标 com.elegantgeek.egm:egm:0.2.0" \
+      || bad "POM 坐标不符（期望 com.elegantgeek.egm:egm:0.2.0）"
     pom_dep_ok=0
     for dep in kotlin-stdlib kotlin-reflect; do
       blk="$(dep_block "$dep" "$MVN_POM")"
@@ -271,8 +271,8 @@ else
   }
   for art in aar pom; do
     case "$art" in
-      aar) src="$MVN_AAR"; base="egm-0.1.0.aar" ;;
-      pom) src="$MVN_POM"; base="egm-0.1.0.pom" ;;
+      aar) src="$MVN_AAR"; base="egm-0.2.0.aar" ;;
+      pom) src="$MVN_POM"; base="egm-0.2.0.pom" ;;
     esac
     [ -f "$src" ] || continue
     verify_checksum_file "$src" "$MVN_DIR/$base.md5"     md5     "$base"

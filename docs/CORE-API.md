@@ -1,6 +1,6 @@
 # egm-core 公共 API 参考
 
-> 面向接入方的 Rust SDK 文档。包名 `egm-core`（crate 名 `egm_core`），语义化版本 `0.1.0`，
+> 面向接入方的 Rust SDK 文档。包名 `egm-core`（crate 名 `egm_core`），语义化版本 `0.2.0`，
 > 许可证 Apache-2.0。本文只描述对外稳定面；内部实现细节以源码为准。
 
 ## 1. 定位与边界
@@ -29,7 +29,7 @@ let reg = ToolRegistration {
     input_schema: json!({ "type": "object" }), output_schema: None,
     annotations: None, middleware: None, handler,
 };
-let mut builder = EgmServerBuilder::new("egm-embed", "0.1.0", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.2.0", "embedded server")
     .bind_addr("127.0.0.1:0")
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
@@ -45,8 +45,12 @@ let _server = builder.build();
 | 方法 | 签名 | 说明 |
 | --- | --- | --- |
 | `new` | `(name: impl Into<String>, version: impl Into<String>, description: impl Into<String>) -> Self` | 起步构造器 |
-| `bearer_token` | `(mut self, token: impl Into<String>) -> Self` | 启用 Bearer 鉴权并设置静态 token |
-| `bind_addr` | `(mut self, addr: impl Into<String>) -> Self` | 解析 `host:port` 绑定地址 |
+| `bearer_token` | `(mut self, token: impl Into<String>) -> Self` | 启用 Bearer 鉴权并设置静态 token；0.2.0 起强制 Bearer，不允许匿名 |
+| `bind_addr` | `(mut self, addr: impl Into<String>) -> Self` | 解析 `host:port` 绑定地址；由地址推导网络模式（兼容旧配置） |
+| `network` | `(mut self, network: NetworkConfig) -> Self` | 显式设置网络模式与勾选 IP |
+| `listen_loopback` | `(mut self) -> Self` | 仅监听本机回环（`127.0.0.1` + `::1`，IPv6 回环可用时） |
+| `listen_all` | `(mut self) -> Self` | 监听全部网卡（`0.0.0.0` + `[::]`） |
+| `listen_selected` | `(mut self, ips: impl IntoIterator<Item: Into<String>>) -> Self` | 监听回环 + 勾选 IP；非法 / 特殊地址拒绝 |
 | `instructions` | `(mut self, instructions: impl Into<String>) -> Self` | 设置服务说明 |
 | `from_config_json` | `(json: &str) -> anyhow::Result<Self>` | 从 SPEC §10 JSON 构造 |
 | `register_tool` | `(&mut self, reg: ToolRegistration) -> anyhow::Result<()>` | 登记工具；重名/非法名返回 Err |
@@ -65,6 +69,7 @@ let _server = builder.build();
 | `handler` | `(&self) -> Arc<EgmHandler>` | 处理器句柄 |
 | `registry` | `(&self) -> Arc<SharedRegistry>` | 注册表句柄（运行期动态登记） |
 | `status_json` | `(&self) -> Value` | 运行态快照（地址/端口回读、工具清单、审计、并发、能力映射） |
+| `token` | `(&self) -> &str` | 当前 Bearer token（Rust-only 场景读取；状态 JSON 不回显 token） |
 | `serve_stdio` | `(self) -> impl Future<Output = anyhow::Result<()>>` | stdio 传输运行直到关闭 |
 | `serve_http` | `(self) -> impl Future<Output = anyhow::Result<()>>` | HTTP 传输运行直到关闭 |
 | `start_http` | `(self) -> impl Future<Output = anyhow::Result<RunningServer>>` | 启动 HTTP，返回运行句柄；端口 `0` 系统分配并回读 |
@@ -73,9 +78,12 @@ let _server = builder.build();
 
 | 方法 | 签名 | 说明 |
 | --- | --- | --- |
-| `addr` | `(&self) -> String` | 实际监听主机（回读值，不含端口）；端口见 `port` |
-| `port` | `(&self) -> u16` | 实际监听端口（回读值） |
-| `status_json` | `(&self) -> Value` | 运行态快照 JSON |
+| `addr` | `(&self) -> String` | 实际监听主机（首地址主 IP，回读值，不含端口）；端口见 `port` |
+| `port` | `(&self) -> u16` | 实际监听端口（统一回读值） |
+| `addrs` | `(&self) -> Vec<String>` | 全部实际绑定 socket 地址串（IPv4 `ip:port`、IPv6 `[ip]:port`） |
+| `mode` | `(&self) -> String` | 网络模式：`loopback` / `selected` / `all` |
+| `token` | `(&self) -> &str` | 当前 Bearer token（不回显进状态 JSON） |
+| `status_json` | `(&self) -> Value` | 运行态快照 JSON（含 `mode` / `addrs` / `path` / `addr` / `port` / `endpoint`） |
 | `shutdown` | `(&mut self) -> impl Future<Output = ()>` | 优雅关闭：取消在途会话并等待端口释放 |
 | `wait` | `(self) -> impl Future<Output = ()>` | 阻塞等待服务结束 |
 
@@ -84,7 +92,7 @@ let _server = builder.build();
 | 方法 | 签名 | 说明 |
 | --- | --- | --- |
 | `new` | `(config: Arc<EgmConfig>, registry: Arc<SharedRegistry>, audit: Arc<AuditLog>, gate: Arc<ConcurrencyGate>) -> Self` | 通常由 `EgmServerBuilder` 装配 |
-| `set_actual_addr` | `(&self, addr: SocketAddr)` | 回写实际监听地址（端口 MUST 回读） |
+| `set_actual_addrs` | `(&self, addrs: Vec<SocketAddr>)` | 回写实际监听地址集合（端口 MUST 回读） |
 | `status_json` | `(&self) -> Value` | 运行态快照 JSON |
 | `audit` | `(&self) -> Arc<AuditLog>` | 审计句柄 |
 | `logger_level` | `(&self) -> Option<LoggingLevel>` | 当前日志级别（logging 已被 SEP-2577 标记 deprecated，仅兼容旧客户端） |
@@ -133,9 +141,11 @@ let _server = builder.build();
 
 | 类型 | 说明 |
 | --- | --- |
-| `EgmConfig` | 全量运行配置；`from_json_str(&str) -> anyhow::Result<Self>`；`bind_socket() -> String` |
-| `AuthConfig` | 鉴权：`enabled`、`token`、`token_ttl_ms`、`grace_period_ms`、`allow_anonymous` |
-| `AccessConfig` | 访问：`whitelist_paths`、`allowed_origins` |
+| `EgmConfig` | 全量运行配置；`from_json_str(&str) -> anyhow::Result<Self>`；`bind_socket() -> String`；`resolve_listen_ips() -> anyhow::Result<Vec<IpAddr>>`；字段 `network: NetworkConfig` |
+| `NetworkMode` | 枚举 `Loopback` / `Selected` / `All`；`as_str()` / `parse(&str) -> Option<Self>` |
+| `NetworkConfig` | `mode: NetworkMode`、`selected_ips: Vec<String>`；`from_legacy_address(&str) -> Self`；`validate_selected_ip(&str) -> anyhow::Result<IpAddr>` |
+| `AuthConfig` | 鉴权：`enabled`、`token`、`token_ttl_ms`、`grace_period_ms`、`allow_anonymous`；0.2.0 起 `enabled=false` / `allow_anonymous=true` 启动即报错 |
+| `AccessConfig` | 访问：`whitelist_paths`、`allowed_origins`（Host 白名单由 host 层 `AccessPolicyConfig.allowed_hosts` 维护） |
 | `AuditConfig` | 审计：`enabled`、`ring_size`、`persist_path` |
 | `SessionConfig` | 会话：`max_concurrent`、`idle_timeout_ms`、`shutdown_timeout_ms` |
 | `MiddlewareConfig` | 中间件：`pagination_default_limit`、`optimistic_lock`、`preview_default`、`schema_validation` |
@@ -191,13 +201,13 @@ let _server = builder.build();
   `tail(limit) -> Vec<AuditEntry>`、`len() -> usize`、`capacity() -> usize`、`flush() -> io::Result<()>`、
   `redact_json(&Value) -> Value`（递归脱敏；超长字符串 >256 字符截断）。
 - `AccessPolicy`：`new(AccessPolicyConfig)`、`evaluate_path(&str) -> Result<(), PolicyDeny>`、
-  `evaluate_origin(Option<&str>) -> Result<(), PolicyDeny>`。
+  `evaluate_host(&str) -> Result<(), PolicyDeny>`（鉴权层之前校验，坏 Host 403）、
+  `evaluate_origin(Option<&str>) -> Result<(), PolicyDeny>`；`AccessPolicyConfig.allowed_hosts`。
 - `ConcurrencyGate`：`new(max: usize)`、`try_acquire() -> Result<OwnedSemaphorePermit, ()>`、
   `max() -> usize`、`in_flight() -> usize`。
 - `AuditLog`（兼容旧名，`pub use audit::AuditLog as Audit`）：`new` / `with_persist` / `with_enabled(capacity, persist_path, enabled)` / `record` / `tail` / `len` / `is_empty` / `store`；`enabled=false` 时丢弃记录且不回载既有 JSONL。
 - `AuditEventKind`：`ServerStart / ToolCall / Protocol / Auth / Policy / Shutdown / Other`；`as_str()`。
-- 绑定：`bind_http_listener(host, preferred_port, max_tries) -> io::Result<(TcpListener, SocketAddr)>`；
-  端口 `0` 由系统分配并回读真实 `SocketAddr`。
+- 绑定：`bind_http_listeners(mode, selected_ips, preferred_port, path) -> io::Result<BoundHttpListeners>`（多地址统一端口，失败整组回滚）；`bind_unspecified_listeners(preferred_port, path)`；`bind_http_listener(host, preferred_port, max_tries) -> io::Result<(TcpListener, SocketAddr)>`；`ipv6_loopback_available() -> bool`；端口 `0` 由系统分配并回读真实 `SocketAddr`。
 
 ## 4. 配置 JSON 字段（SPEC §10）
 
@@ -208,16 +218,18 @@ let _server = builder.build();
 | `server` | `name` | string | `egm-server` | 服务名 |
 | `server` | `version` | string | crate 版本 | 服务版本 |
 | `server` | `instructions` | string | 无 | 服务说明 |
-| `bind` | `address` | string | `127.0.0.1` | 绑定地址 |
-| `bind` | `port` | number | `0` | `0` 系统分配并回读 |
+| `bind` | `address` | string | `127.0.0.1` | 绑定地址（兼容旧配置；未提供 `network` 时推导模式） |
+| `bind` | `port` | number | `0` | `0` 系统分配并回读；多地址统一端口 |
 | `bind` | `path` | string | `/mcp` | HTTP 路径 |
-| `auth` | `enabled` | bool | `true` | 鉴权开关 |
-| `auth` | `token` | string | 无 | 静态 Bearer token |
-| `auth` | `tokenTtlMs` | number | 无 | 轮换 TTL（缺省不轮换） |
-| `auth` | `gracePeriodMs` | number | `60000` | 旧 token 宽限 |
-| `auth` | `allowAnonymous` | bool | `false` | 无 token 放行 |
+| `network` | `mode` | string | `loopback` | `loopback` / `selected` / `all` |
+| `network` | `selectedIps` | string[] | `[]` | 仅 `selected` 允许；勾选 IP 字面量，空列表退化为回环 |
+| `auth` | `enabled` | bool | `true` | 鉴权开关；0.2.0 起 `false` 启动即报错 |
+| `auth` | `token` | string | 无 | 静态 Bearer token；缺省 / 空白自动生成 `egm_`+base64url(32B) |
+| `auth` | `tokenTtlMs` | number | 无 | **预留未生效**：当前静态 token 不轮换 |
+| `auth` | `gracePeriodMs` | number | `60000` | 旧 token 宽限（预留未生效） |
+| `auth` | `allowAnonymous` | bool | `false` | 0.2.0 起 `true` 启动即报错：匿名访问被禁止 |
 | `access` | `whitelistPaths` | string[] | `["/mcp"]` | 路径白名单 |
-| `access` | `allowedOrigins` | string[] | `[]` | Origin 白名单 |
+| `access` | `allowedOrigins` | string[] | `[]` | Origin 白名单；空=不校验 |
 | `audit` | `enabled` | bool | `true` | 审计开关 |
 | `audit` | `ringSize` | number | `1024` | 环形容量 |
 | `audit` | `persistPath` | string | 无 | JSONL 落盘路径 |
@@ -350,16 +362,16 @@ egm-core = { path = "../egm-core" }
 
 ```toml
 [dependencies]
-egm-core = { git = "<repository-url>", branch = "main", tag = "v0.1.0" }
+egm-core = { git = "<repository-url>", branch = "main", tag = "v0.2.0" }
 ```
 
 ### 版本约束
 
-当前发布版本 `0.1.0`；接入方按语义化版本声明：
+当前发布版本 `0.2.0`；接入方按语义化版本声明：
 
 ```toml
 [dependencies]
-egm-core = "0.1.0"
+egm-core = "0.2.0"
 ```
 
 > 离线打包验证：`cargo package -p egm-core --no-verify --offline` 可列出完整打包清单；
@@ -387,6 +399,7 @@ egm-core = "0.1.0"
 ### 10.4 解析但预留未生效的配置
 
 - `session.idleTimeoutMs`（默认 300000）与 `session.shutdownTimeoutMs`（默认 10000）：JSON 已解析进 `SessionConfig`，但本版本未接入会话空闲回收与优雅关闭超时，行为由 tokio 默认调度；后续版本生效。
+- `auth.tokenTtlMs` / `auth.gracePeriodMs`：JSON 已解析进 `AuthConfig`，但当前静态 token 不轮换、无宽限轮换；`TokenVault` 的 `issue` / `rotate` 轮换路径未参与生产装配。
 - `transport=worker`（`Transport::Worker`）：可解析为枚举，但本版本无独立 Worker 传输分支，不会据此启动；传输实际由 `serve_stdio` / `serve_http` / `start_http` 决定。
 
 ### 10.5 审计覆盖缺口（本版本刻意保持现状）
@@ -398,5 +411,5 @@ egm-core = "0.1.0"
 
 ### 10.6 其他已知边界
 
-- **请求体上限**：HTTP 层当前未设置应用层请求体/参数大小上限，接入方需自行在前置网关或回调内约束大载荷。
+- **请求体上限**：当前请求体大小由 rmcp 3.16 默认 `max_request_body_bytes = 4 MiB` 决定（超限 413）；该上限 EGM 侧暂不可配，`quota.maxRequestBodyBytes` 仍为预留字段。
 - **端口探测-绑定竞态**：`pick_free_port` 先绑定 `:0` 读回端口再释放，存在探测与正式绑定之间端口被抢占的窄窗口；`bind_http_listener` 从首选端口起依次尝试递增（防 u16 饱和回绕），全部失败返回最后一个 `io::Error`。

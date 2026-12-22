@@ -12,7 +12,7 @@ EGM 协议内核（`egm-core`）到 Android / host JVM 的 JNI 单桥。跨边�
 | `registerTool` | `handle: Long`, `descriptorJson: String` | 无 | 登记宿主工具；须在 `start` 前调用 |
 | `start` | `handle: Long` | 无 | 起专用 tokio runtime 线程，阻塞至监听就绪；失败抛异常 |
 | `stop` | `handle: Long` | 无 | 优雅关闭、等待线程退出、释放端口 |
-| `status` | `handle: Long` | `String`（JSON） | 实际 addr/port/running/tools 等 |
+| `status` | `handle: Long` | `String`（JSON） | 实际 addr/port/addrs/mode/path/running/tools 等；状态 JSON 不回显 token |
 | `destroy` | `handle: Long` | 无 | 先 stop，再释放句柄与全局引用；幂等，防 double-destroy |
 
 ## 线程与错误规则
