@@ -1,0 +1,4 @@
+HTTP/1.1 -1
+error: ConnectionResetError(104, 'Connection reset by peer')
+
+[elapsed_ms=10004]

@@ -1,0 +1,2 @@
+data: {"jsonrpc":"2.0","id":30,"result":{"resultType":"complete","taskId":"demo-confirm","status":"input_required","createdAt":"1797771225550","lastUpdatedAt":"1797771225278","ttlMs":null,"inputRequests":{}}}
+

@@ -1,0 +1,14 @@
+{"seq":1,"ts":"2026-12-20T12:53:45.011Z","method":"demo_no_such_tool","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","meta":true,"ok":false}}
+{"seq":2,"ts":"2026-12-20T12:53:45.036Z","method":"demo_items_list","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","latencyMs":0,"ok":true}}
+{"seq":3,"ts":"2026-12-20T12:53:45.063Z","method":"demo_items_list","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","latencyMs":0,"ok":true}}
+{"seq":4,"ts":"2026-12-20T12:53:45.086Z","method":"demo_items_list","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","latencyMs":0,"ok":true}}
+{"seq":5,"ts":"2026-12-20T12:53:45.118Z","method":"demo_items_list","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","latencyMs":0,"ok":false}}
+{"seq":6,"ts":"2026-12-20T12:53:45.155Z","method":"demo_doc_read","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","latencyMs":0,"ok":true}}
+{"seq":7,"ts":"2026-12-20T12:53:45.189Z","method":"demo_doc_write","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","latencyMs":0,"ok":true}}
+{"seq":8,"ts":"2026-12-20T12:53:45.221Z","method":"demo_doc_write","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","latencyMs":0,"ok":true}}
+{"seq":9,"ts":"2026-12-20T12:53:45.252Z","method":"demo_doc_write","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","latencyMs":0,"ok":true}}
+{"seq":10,"ts":"2026-12-20T12:53:45.278Z","method":"demo_confirm_write","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","mrtr":"input_required","ok":true}}
+{"seq":11,"ts":"2026-12-20T12:53:45.314Z","method":"demo_confirm_write","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","latencyMs":0,"ok":true}}
+{"seq":12,"ts":"2026-12-20T12:53:45.413Z","method":"demo_items_list","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","latencyMs":0,"ok":true}}
+{"seq":13,"ts":"2026-12-20T12:53:45.498Z","method":"egm_server_status","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","meta":true,"ok":true}}
+{"seq":14,"ts":"2026-12-20T12:53:45.523Z","method":"egm_audit_tail","result":"ok","latencyMs":0,"detail":{"eventKind":"tool_call","meta":true,"ok":true}}

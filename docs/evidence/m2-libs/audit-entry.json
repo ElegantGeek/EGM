@@ -1,0 +1,12 @@
+{
+  "seq": 1,
+  "ts": "2026-12-20T12:00:00.000Z",
+  "sessionId": "sess-1",
+  "requestId": "req-1",
+  "method": "tools/call",
+  "clientInfo": "127.0.0.1:51234",
+  "result": "ok",
+  "egmCode": null,
+  "latencyMs": 12,
+  "detail": { "eventKind": "toolCall", "token": "***", "n": 1 }
+}

@@ -1,0 +1,2 @@
+data: {"jsonrpc":"2.0","id":22,"result":{"resultType":"complete","content":[{"type":"text","text":"{\"data\":{\"accepted\":true,\"note\":\"confirmed write accepted\"},\"error\":null,\"nextActions\":[],\"ok\":true}"}],"structuredContent":{"data":{"accepted":true,"note":"confirmed write accepted"},"error":null,"nextActions":[],"ok":true},"isError":false}}
+

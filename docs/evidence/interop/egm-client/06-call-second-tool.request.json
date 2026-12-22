@@ -1,0 +1,9 @@
+{
+ "jsonrpc": "2.0",
+ "method": "tools/call",
+ "id": 5,
+ "params": {
+  "name": "egm_audit_tail",
+  "arguments": {}
+ }
+}

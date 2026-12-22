@@ -1,0 +1,66 @@
+    Blocking waiting for file lock on build directory
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.60s
+     Running unittests src/lib.rs (target/debug/build/egm-host/7688c09c4835bc65/out/egm_host-7688c09c4835bc65)
+
+running 14 tests
+test audit::tests::redact_sensitive_keys_and_long_string ... ok
+test concurrency::tests::acquire_up_to_limit_and_reject ... ok
+test audit::tests::ring_overwrite_and_tail_order ... ok
+test policy::tests::origin_whitelist ... ok
+test audit::tests::persist_and_reload ... ok
+test policy::tests::path_whitelist ... ok
+test token::tests::digest_of_format ... ok
+test port::tests::preferred_port_increments_on_busy ... ok
+test token::tests::generate_and_verify ... ok
+test port::tests::bind_ephemeral_port_read_back ... ok
+test token::tests::rotate_old_valid_within_grace ... ok
+test token::tests::static_token_constant_time ... ok
+test token::tests::save_load_roundtrip ... ok
+test token::tests::expired_token_rejected ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/egm-middleware/6cc8a685984dd07a/out/egm_middleware-6cc8a685984dd07a)
+
+running 22 tests
+test envelope::tests::with_issues_cap_truncation ... ok
+test envelope::tests::success_envelope_fields ... ok
+test envelope::tests::call_tool_result_double_carry ... ok
+test envelope::tests::failure_envelope_fields ... ok
+test next_action::tests::serialize_action ... ok
+test optimistic::tests::match_ok ... ok
+test optimistic::tests::mismatch_and_none_rejected ... ok
+test optimistic::tests::mismatch_envelope_fields ... ok
+test pagination::tests::default_limit_and_clamp ... ok
+test pagination::tests::fingerprint_stable_key_order ... ok
+test pagination::tests::encode_decode_roundtrip ... ok
+test pagination::tests::limit_changed ... ok
+test pagination::tests::first_page_and_last_page_no_cursor ... ok
+test pagination::tests::malformed_cursor ... ok
+test preview::tests::from_args_default_and_invalid ... ok
+test preview::tests::plan_envelope_data ... ok
+test pagination::tests::query_changed ... ok
+test schema::tests::cap_issues_count_and_codepoints ... ok
+test schema::tests::enum_and_range ... ok
+test schema::tests::issues_do_not_echo_input_values ... ok
+test schema::tests::pattern_basic ... ok
+test schema::tests::nested_object_array_issues ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests egm_host
+
+running 1 test
+test egm-host/src/lib.rs - (line 6) - compile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 1.77s; merged doctests compilation took 1.74s
+   Doc-tests egm_middleware
+
+running 1 test
+test egm-middleware/src/lib.rs - (line 6) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+all doctests ran in 3.92s; merged doctests compilation took 3.85s

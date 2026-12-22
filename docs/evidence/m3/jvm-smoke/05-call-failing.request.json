@@ -1,0 +1,9 @@
+{
+  "method": "tools/call",
+  "id": 5,
+  "jsonrpc": "2.0",
+  "params": {
+    "name": "smoke_failing",
+    "arguments": {}
+  }
+}

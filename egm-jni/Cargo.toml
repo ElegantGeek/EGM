@@ -1,0 +1,19 @@
+[package]
+name = "egm-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "EGM JNI bridge: exposes egm-core to Android / host JVM over a JSON-string boundary"
+readme = "README.md"
+keywords = ["mcp", "egm", "jni", "android", "rmcp", "ffi"]
+categories = ["api-bindings", "development-tools::ffi"]
+
+[lib]
+name = "egm_jni"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+egm-core = { path = "../egm-core", version = "0.1.0" }
+jni = "0.21"
+serde_json.workspace = true
+tokio.workspace = true

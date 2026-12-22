@@ -1,0 +1,21 @@
+{
+ "jsonrpc": "2.0",
+ "method": "resources/read",
+ "id": 5,
+ "params": {
+  "uri": "resource://demo/hello",
+  "_meta": {
+   "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+   "io.modelcontextprotocol/clientInfo": {
+    "name": "egm-probe",
+    "version": "0.1.0"
+   },
+   "io.modelcontextprotocol/clientCapabilities": {
+    "tools": {},
+    "extensions": {
+     "io.modelcontextprotocol/tasks": {}
+    }
+   }
+  }
+ }
+}

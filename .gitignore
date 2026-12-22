@@ -1,0 +1,16 @@
+# Rust build
+/target
+
+# Android / Gradle build outputs & machine-specific files
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/*/build/
+/android/local.properties
+*.iml
+.idea/
+.DS_Store
+
+# Release manual: local only, never committed
+RELEASE.md
+.egr-cloud.json

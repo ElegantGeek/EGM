@@ -1,0 +1,7 @@
+{
+ "jsonrpc": "2.0",
+ "method": "notifications/cancelled",
+ "params": {
+  "requestId": "probe-token"
+ }
+}

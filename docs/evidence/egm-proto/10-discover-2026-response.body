@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":10,"result":{"resultType":"complete","supportedVersions":["2024-11-05","2025-03-26","2025-06-18","2025-11-25","2026-07-28"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private","_meta":{"io.modelcontextprotocol/serverInfo":{"description":"EGM demo MCP server over rmcp 3.16","name":"egm-demo-server","version":"0.1.0"}}}}

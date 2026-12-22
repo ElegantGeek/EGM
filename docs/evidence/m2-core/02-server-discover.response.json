@@ -1,0 +1,2 @@
+data: {"jsonrpc":"2.0","id":2,"result":{"resultType":"complete","supportedVersions":["2024-11-05","2025-03-26","2025-06-18","2025-11-25","2026-07-28"],"capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}},"logging":{},"completions":{},"prompts":{},"resources":{},"tools":{}},"ttlMs":0,"cacheScope":"private","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"egm-demo-server","version":"0.1.0"}}}}
+

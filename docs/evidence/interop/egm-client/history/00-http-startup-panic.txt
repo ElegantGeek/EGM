@@ -1,0 +1,10 @@
+命令: /home/user/Doubao/chats/38460822811982338/EGM/target/debug/egm-demo-server --transport http --addr 127.0.0.1:7310 --token dev-token
+时间: 2026-12-20T20:04:45+0800
+退出码: 101
+7310 监听: False
+--- stderr/stdout ---
+
+thread 'main' (33390) panicked at egm-core/src/server.rs:219:14:
+Adding a route_layer before any routes is a no-op. Add the routes you want the layer to apply to first.
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+

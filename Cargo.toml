@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "egm-core",
+    "egm-middleware",
+    "egm-host",
+    "egm-jni",
+    "examples/egm-demo-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+rmcp = { version = "3.16", features = ["server", "transport-streamable-http-server", "transport-io", "macros", "schemars", "tower"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal"] }
+anyhow = "1"

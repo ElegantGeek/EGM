@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.elegantgeek.egm.JvmSmokeTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-20T15:04:55.778Z" hostname="vefaas-8qg1lv1p-anp6pgrd95-dcjqhjo5rj4gi21h84hg-sandbox" time="0.385">
+  <properties/>
+  <testcase name="jvmSmoke" classname="com.elegantgeek.egm.JvmSmokeTest" time="0.385"/>
+  <system-out><![CDATA[[smoke] server up port=36631 token=dev-token
+[smoke] initialize -> HTTP 200 :: data: 
+id: 0
+retry: 3000
+
+data: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"logging":{},"completions":{},"prompts":{},"resources":{},"tools":{}},"serverInfo":{"na
+[smoke] tools/list -> HTTP 200 :: data: 
+id: 0/0
+retry: 3000
+
+data: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"smoke_add","title":"加法","description":"两整数求和。","inputSchema":{"properties":{"a":{"type":"integer"},"b":{"type":"in
+[smoke] tools/call -> HTTP 200 :: data: 
+id: 0/1
+retry: 3000
+
+data: {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\"data\":{\"echo\":\"hello-egm\"},\"error\":null,\"nextActions\":[],\"ok\":true}"}],"structuredCo
+[smoke] tools/call -> HTTP 200 :: data: 
+id: 0/2
+retry: 3000
+
+data: {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"{\"data\":3,\"error\":null,\"nextActions\":[],\"ok\":true}"}],"structuredContent":{"data":3,"error
+[smoke] tools/call -> HTTP 200 :: data: 
+id: 0/3
+retry: 3000
+
+data: {"jsonrpc":"2.0","id":5,"result":{"content":[{"type":"text","text":"{\"data\":null,\"error\":{\"code\":\"INTERNAL\",\"diagnostics\":null,\"issuesTruncated\":false,\"m
+[smoke] PASS: server stopped, port 36631 released
+]]></system-out>
+  <system-err><![CDATA[java.lang.IllegalStateException: smoke-boom
+	at com.elegantgeek.egm.JvmSmokeTest$TestTools.failing(JvmSmokeTest.kt:40)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke(NativeMethodAccessorImpl.java:77)
+	at java.base/jdk.internal.reflect.DelegatingMethodAccessorImpl.invoke(DelegatingMethodAccessorImpl.java:43)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:568)
+	at com.elegantgeek.egm.ToolRegistry.invoke(ToolRegistry.kt:80)
+	at com.elegantgeek.egm.RegistryCallback.onToolCall(RegistryCallback.kt:6)
+com.elegantgeek.egm.EgmException: tool 'smoke_failing' failed: java.lang.IllegalStateException: smoke-boom
+	at com.elegantgeek.egm.ToolRegistry.invoke(ToolRegistry.kt:84)
+	at com.elegantgeek.egm.RegistryCallback.onToolCall(RegistryCallback.kt:6)
+Caused by: java.lang.IllegalStateException: smoke-boom
+	at com.elegantgeek.egm.JvmSmokeTest$TestTools.failing(JvmSmokeTest.kt:40)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke(NativeMethodAccessorImpl.java:77)
+	at java.base/jdk.internal.reflect.DelegatingMethodAccessorImpl.invoke(DelegatingMethodAccessorImpl.java:43)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:568)
+	at com.elegantgeek.egm.ToolRegistry.invoke(ToolRegistry.kt:80)
+	... 1 more
+]]></system-err>
+</testsuite>

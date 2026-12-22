@@ -1,0 +1,6 @@
+tasks.register("printTestCp") {
+    doLast {
+        def p = project(':egm').configurations.findByName('debugUnitTestCompileClasspath')
+        p.files.each { println it }
+    }
+}

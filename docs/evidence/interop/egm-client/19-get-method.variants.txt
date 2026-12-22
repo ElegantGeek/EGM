@@ -1,0 +1,5 @@
+GET 变体（同一 demo server）:
+- GET 无 Mcp-Session-Id: HTTP 400 `Bad Request: Session ID is required`
+- GET + session + Accept: application/json（仅 json）: HTTP 406 `Not Acceptable: Client must accept text/event-stream`
+- GET + session + Accept: application/json, text/event-stream: HTTP 200，text/event-stream，连接保持为 SSE 长流（MCP Streamable HTTP 的 GET 流订阅语义）
+对照 MT: GET /mcp -> 405 Allow: POST（MT 不提供 SSE GET 流）。

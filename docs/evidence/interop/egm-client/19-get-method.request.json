@@ -1,0 +1,8 @@
+{
+ "method": "GET",
+ "url": "http://127.0.0.1:7310/mcp",
+ "headers": {
+  "Accept": "application/json, text/event-stream",
+  "Mcp-Session-Id": "<initialize 返回>"
+ }
+}

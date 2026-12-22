@@ -1,0 +1,195 @@
+{
+ "tag": "mt-live",
+ "case_count": 20,
+ "cases": [
+  {
+   "num": 1,
+   "name": "initialize",
+   "http_status": 200,
+   "elapsed_ms": 165,
+   "body_bytes": 143,
+   "note": "",
+   "serverInfo": {
+    "name": "MT MCP",
+    "version": "0.2.0"
+   },
+   "protocolVersion": "2025-03-26"
+  },
+  {
+   "num": 2,
+   "name": "tools-list",
+   "http_status": 200,
+   "elapsed_ms": 879,
+   "body_bytes": 845283,
+   "note": "",
+   "tool_count": 89
+  },
+  {
+   "num": 3,
+   "name": "notifications-initialized",
+   "http_status": 202,
+   "elapsed_ms": 200,
+   "body_bytes": 0,
+   "note": ""
+  },
+  {
+   "num": 4,
+   "name": "ping",
+   "http_status": 200,
+   "elapsed_ms": 134,
+   "body_bytes": 36,
+   "note": ""
+  },
+  {
+   "num": 5,
+   "name": "call-device-info",
+   "http_status": 200,
+   "elapsed_ms": 155,
+   "body_bytes": 1614,
+   "note": ""
+  },
+  {
+   "num": 6,
+   "name": "call-access-policy",
+   "http_status": 200,
+   "elapsed_ms": 143,
+   "body_bytes": 1176,
+   "note": ""
+  },
+  {
+   "num": 7,
+   "name": "call-installed-apps-min",
+   "http_status": 200,
+   "elapsed_ms": 234,
+   "body_bytes": 3588,
+   "note": ""
+  },
+  {
+   "num": 8,
+   "name": "unknown-method",
+   "http_status": 200,
+   "elapsed_ms": 137,
+   "body_bytes": 77,
+   "note": "",
+   "jsonrpc_error": {
+    "code": -32601,
+    "message": "Method not found"
+   }
+  },
+  {
+   "num": 9,
+   "name": "unknown-tool",
+   "http_status": 200,
+   "elapsed_ms": 142,
+   "body_bytes": 73,
+   "note": "",
+   "jsonrpc_error": {
+    "code": -32602,
+    "message": "Unknown tool"
+   }
+  },
+  {
+   "num": 10,
+   "name": "missing-arg",
+   "http_status": 200,
+   "elapsed_ms": 139,
+   "body_bytes": 885,
+   "note": ""
+  },
+  {
+   "num": 11,
+   "name": "no-token",
+   "http_status": 401,
+   "elapsed_ms": 134,
+   "body_bytes": 12,
+   "note": ""
+  },
+  {
+   "num": 12,
+   "name": "bad-token",
+   "http_status": 401,
+   "elapsed_ms": 136,
+   "body_bytes": 12,
+   "note": ""
+  },
+  {
+   "num": 13,
+   "name": "batch",
+   "http_status": 200,
+   "elapsed_ms": 174,
+   "body_bytes": 1617,
+   "note": ""
+  },
+  {
+   "num": 14,
+   "name": "accept-no-json",
+   "http_status": 406,
+   "elapsed_ms": 136,
+   "body_bytes": 34,
+   "note": ""
+  },
+  {
+   "num": 15,
+   "name": "origin-disallowed",
+   "http_status": 403,
+   "elapsed_ms": 142,
+   "body_bytes": 21,
+   "note": ""
+  },
+  {
+   "num": 16,
+   "name": "get-method",
+   "http_status": 405,
+   "elapsed_ms": 135,
+   "body_bytes": 174,
+   "note": ""
+  },
+  {
+   "num": 17,
+   "name": "malformed-json",
+   "http_status": 400,
+   "elapsed_ms": 138,
+   "body_bytes": 75,
+   "note": "",
+   "jsonrpc_error": {
+    "code": -32700,
+    "message": "Parse error"
+   }
+  },
+  {
+   "num": 18,
+   "name": "initialize-newer-ver",
+   "http_status": 200,
+   "elapsed_ms": 146,
+   "body_bytes": 144,
+   "note": "",
+   "serverInfo": {
+    "name": "MT MCP",
+    "version": "0.2.0"
+   },
+   "protocolVersion": "2025-11-25"
+  },
+  {
+   "num": 19,
+   "name": "initialize-unsupported-ver",
+   "http_status": 200,
+   "elapsed_ms": 137,
+   "body_bytes": 144,
+   "note": "",
+   "serverInfo": {
+    "name": "MT MCP",
+    "version": "0.2.0"
+   },
+   "protocolVersion": "2025-11-25"
+  },
+  {
+   "num": 20,
+   "name": "tools-list-version-header",
+   "http_status": 200,
+   "elapsed_ms": 846,
+   "body_bytes": 845284,
+   "note": "",
+   "tool_count": 89
+  }
+ ]
+}

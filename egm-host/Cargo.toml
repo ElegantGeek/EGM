@@ -1,0 +1,19 @@
+[package]
+name = "egm-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "EGM host layer: free-port binding, access policy, audit store with persistence, token vault, concurrency gate"
+readme = "README.md"
+keywords = ["mcp", "egm", "host", "auth", "audit", "concurrency"]
+categories = ["api-bindings", "web-programming"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+base64 = "0.22"
+sha2 = "0.10"
+subtle = "2"
+uuid = { version = "1", features = ["v4"] }
+chrono = "0.4"

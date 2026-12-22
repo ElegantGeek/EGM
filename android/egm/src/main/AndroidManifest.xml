@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 本地 MCP HTTP 服务需 INTERNET 权限才能创建/监听套接字（缺了 bind 报 EPERM os error 1）；前台服务/通知渠道由宿主 App 按需声明 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+</manifest>

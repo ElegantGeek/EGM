@@ -1,0 +1,7 @@
+data: 
+id: 0/7
+retry: 3000
+
+data: {"jsonrpc":"2.0","id":13,"result":{"resources":[{"uri":"resource://demo/hello","name":"demo-hello","title":"演示问候资源","description":"一条静态文本资源。","mimeType":"text/plain"}]}}
+id: 1/7
+

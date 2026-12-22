@@ -1,0 +1,13 @@
+{
+  "method": "initialize",
+  "id": 1,
+  "jsonrpc": "2.0",
+  "params": {
+    "capabilities": {},
+    "clientInfo": {
+      "name": "egm-jvm-smoke",
+      "version": "0.1.0"
+    },
+    "protocolVersion": "2025-11-25"
+  }
+}
