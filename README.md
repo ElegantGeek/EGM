@@ -124,6 +124,19 @@ dependencies {
 }
 ```
 
+## 构建与测试
+
+```bash
+bash scripts/verify.sh                # 一键验收：Rust build/test/doc + 打包核对 + Android 产物/AAR/APK 校验（基线 PASS=47 / FAIL=0 / WARN=3）
+bash scripts/verify.sh --skip-android # 仅 Rust 侧（17 / 0 / 3）
+cargo build --workspace --offline
+cargo test --workspace --offline      # 单测 48 + doctest 3
+
+# Android（JDK 17 + Android SDK；先交叉编译 .so 归位到 jniLibs）
+cd android && ./build-rust.sh
+./gradlew :egm:assembleDebug :demo:assembleDebug :egm:testDebugUnitTest
+```
+
 ## 快速开始
 
 ### Rust 最小 server
@@ -299,3 +312,9 @@ EGM/
     ├── INTEROP.md / INTERFACES.md / ENV-REPORT.md / MT-MCP-解剖.md / ACCEPTANCE.md
     └── evidence/{egm-proto,interop,m2-core,m2-libs,m3,mt-mcp}/
 ```
+
+## 版本与发布
+
+- 当前版本：SDK `0.1.0`（Rust workspace / Android AAR / demo APK）；`egm` skill `V1.0.2`（`skills/egm/SKILL.md`）
+- 仓库：<https://github.com/ElegantGeek/EGM>（main）
+- 发布与下载：<https://github.com/ElegantGeek/EGM/releases/tag/v0.1.0> — `EGM-0.1.0.aar`、`EGM-0.1.0-demo.apk`、`EGM-0.1.0-maven.zip`、`EGM-0.1.0-src.tar.gz`、`EGM-CHANGELOG-v0.1.0.md`、`EGM-SHA256SUMS-v0.1.0.txt`（6 件）
