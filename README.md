@@ -302,7 +302,7 @@ CLI 参数：`--transport stdio|http`、`--addr <host:port>`、`--token <token>`
 | [`docs/MT-MCP-解剖.md`](docs/MT-MCP-解剖.md) | MT MCP 客户端反编译解剖与增强字段来源。 |
 | [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md) | M4 独立验收结果（日期、通过/失败、摘要、证据索引、未实测项）。 |
 | [`docs/SKILL-DEV.md`](docs/SKILL-DEV.md) | EGM Skill 开发文档（交接版）：面向另一个对话的 `egm` skill 开发任务书与事实底座。 |
-| [`skills/egm/SKILL.md`](skills/egm/SKILL.md) | 执行 AI 用的 `egm` skill（EGS V3.7.0 规范，V1.1.0）：Android / Rust 接入、写工具、配置、构建、验证、排障。 |
+| [`skills/egm/SKILL.md`](skills/egm/SKILL.md) | 执行 AI 用的 `egm` skill（EGS V3.7.0 规范，V1.2.0）：装前 MCP 端口档案前置、Android / Rust 接入、写工具、配置、构建、验证、排障。 |
 | [`examples/README.md`](examples/README.md) | 验证用例索引（用途 / 命令 / 预期输出 / 证据）。 |
 | [`examples/lsposed/`](examples/lsposed/) | LSPosed 模块接入模板（`EgmLsposedEntry.kt`，不随 AAR 编译）；说明见 [`docs/LSPOSED.md`](docs/LSPOSED.md)。 |
 | [`docs/evidence/`](docs/evidence/) | 全部落盘证据（请求 / 响应 / 头 / 测试报告 / 对照 JSON）。 |
@@ -339,7 +339,7 @@ EGM/
 
 ## 版本与发布
 
-- 当前版本：SDK `0.2.0`（Rust workspace / Android AAR / demo APK；demo `versionName 0.2.0` / `versionCode 2`）；`egm` skill `V1.1.0`（`skills/egm/SKILL.md`）
+- 当前版本：SDK `0.2.0`（Rust workspace / Android AAR / demo APK；demo `versionName 0.2.0` / `versionCode 2`）；`egm` skill `V1.2.0`（`skills/egm/SKILL.md`）
 - 仓库：<https://github.com/ElegantGeek/EGM>（main）
 - 最新发布：[v0.2.0 · EGM 0.2.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.2.0)（资产：`EGM-0.2.0.aar`、`EGM-0.2.0-demo.apk`、`EGM-0.2.0-maven.zip`、`EGM-0.2.0-src.tar.gz`、`EGM-CHANGELOG-v0.2.0.md`、`EGM-SHA256SUMS-v0.2.0.txt`）
 - 历史发布：[v0.1.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.1.0)（资产 `EGM-0.1.0.aar`、`EGM-0.1.0-demo.apk`、`EGM-0.1.0-maven.zip`、`EGM-0.1.0-src.tar.gz`、`EGM-CHANGELOG-v0.1.0.md`、`EGM-SHA256SUMS-v0.1.0.txt`）

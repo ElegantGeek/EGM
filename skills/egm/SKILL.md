@@ -1,14 +1,14 @@
 ---
 name: egm
-description: "V1.1.0 · 仅处理 EGM 服务端 SDK（0.2.0）的接入、配置、构建与排障：Gradle/AAR 集成、@EgmTool 业务工具、Rust EgmServerBuilder、网络三模式与强制 Bearer token、AI 配置提示词生成、verify 验收与 HTTP 探针、排障。触发词：EGM、Elegant Geek MCP Server SDK、@EgmTool、EgmServer、egm-core、egm-jni、EgmNetworkMode、EgmNetworks、EgmToken、EgmClientPrompt、EgmTargetProcess、给 Android App 接 MCP 服务端、用 EGM 写 MCP 工具、EGM AAR、EGM demo 排障。仅当任务对接、开发或排查 EGM 服务端 SDK 时使用；通用 MCP 协议知识查底层 rmcp 与 MCP 规范文档。"
+description: "V1.2.0 · 仅处理 EGM 服务端 SDK（0.2.0）的接入、配置、构建与排障：装前 MCP 端口档案（扫当前账号所有项目 MCP 端口→建档→避开已占端口再定端口）、Gradle/AAR 集成、@EgmTool 业务工具、Rust EgmServerBuilder、网络三模式与强制 Bearer token、AI 配置提示词生成、verify 验收与 HTTP 探针、排障。触发词：EGM、Elegant Geek MCP Server SDK、@EgmTool、EgmServer、egm-core、egm-jni、EgmNetworkMode、EgmNetworks、EgmToken、EgmClientPrompt、EgmTargetProcess、给 Android App 接 MCP 服务端、用 EGM 写 MCP 工具、EGM AAR、EGM demo 排障、EGM 端口、MCP 端口档案。仅当任务对接、开发或排查 EGM 服务端 SDK 时使用；通用 MCP 协议知识查底层 rmcp 与 MCP 规范文档。"
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
   category: "workflow"
   tags: "egm, mcp, sdk, android, rust, server"
   owner: "ElegantGeek"
 ---
 
-# EGM — Elegant Geek MCP Server SDK v0.2.0（skill V1.1.0）
+# EGM — Elegant Geek MCP Server SDK v0.2.0（skill V1.2.0）
 
 职责边界：仅处理 EGM 服务端 SDK（Kotlin AAR + Rust crates + demo）的接入、配置、构建与排障；SDK 不内置业务工具。
 
@@ -17,6 +17,7 @@ metadata:
 - `R` = EGM 仓库根（`Cargo.toml` / `egm-core` / `android/egm` / `docs/`）；未指定先问，不猜。
 - `A` = 目标宿主工程根；未给且只贴代码 → 占位 / 相对路径，落盘改文件先问。
 - `V` = SDK 版本，基线 `0.2.0`；`R` 版本更高或事实冲突 → 以 `R` 源码/文档为准并先更新本 skill。
+- `P` = MCP 端口档案（当前账号共用，默认 `~/.doubao/mcp-ports.md`）：每条记 `项目 / 端口 / 协议 / 地址 / 来源 / 日期`；已存在先读后增量合并，不删他项目记录。
 
 ## 事实快照（0.2.0）
 
@@ -36,19 +37,20 @@ metadata:
 
 ## 流程
 
-1. **准入与定场景**：读懂 `R/README.md` 与对应文档（Android `docs/M3-ANDROID.md`，Rust `docs/CORE-API.md` + `docs/MIDDLEWARE-HOST.md`，协议 `docs/SPEC.md`，网络 `docs/NETWORK-ACCESS.md`，LSPosed `docs/LSPOSED.md`），核对 `V`。场景分普通应用（步 2A）与 LSPosed 模块（步 2B）。出口：`R`、`A`、场景与事实对齐。
-2. **Android 接入**：`A` 仓库源加 `maven { url = uri("<R>/android/maven") }`，依赖 `com.elegantgeek.egm:egm:$V`（或 `files("libs/egm-0.2.0.aar")`）；核对 minSdk ≥ 24、compileSdk 35、JDK 17、`abiFilters += "arm64-v8a"`、merged manifest 含 `INTERNET`。出口：工程可编译。
-3. **进程场景分支**：
+1. **准入与定场景**：读懂 `R/README.md` 与对应文档（Android `docs/M3-ANDROID.md`，Rust `docs/CORE-API.md` + `docs/MIDDLEWARE-HOST.md`，协议 `docs/SPEC.md`，网络 `docs/NETWORK-ACCESS.md`，LSPosed `docs/LSPOSED.md`），核对 `V`。场景分普通应用（步 3A）与 LSPosed 模块（步 3B）。出口：`R`、`A`、场景与事实对齐。
+2. **MCP 端口档案前置（装 EGM 必做）**：扫描当前账号下所有项目（`~/Doubao/chats/*`、`~/EGProjects`、workspace 及其他可访问项目根中的文档 / README / `RELEASE.md` / 配置 / skill / 端口分配记录）里所有 MCP 相关端口，按 `P` 格式写入并合并去重（已存在先读，已知项不重扫）。为 EGM 从档案外选一个新端口（避开档案内端口与系统常见端口），记入 `P` 并作为 Builder 的 `port`；若用 `port=0`，启动后把 `server.port` 实际端口登记回 `P`；换端口先更新 `P`。出口：`P` 已更新，EGM 端口与档案内其他项目不冲突。
+3. **Android 接入**：`A` 仓库源加 `maven { url = uri("<R>/android/maven") }`，依赖 `com.elegantgeek.egm:egm:$V`（或 `files("libs/egm-0.2.0.aar")`）；核对 minSdk ≥ 24、compileSdk 35、JDK 17、`abiFilters += "arm64-v8a"`、merged manifest 含 `INTERNET`。出口：工程可编译。
+4. **进程场景分支**：
    - **A 普通应用**：在应用自身进程（要暴露 MCP 的那个进程）装配并启动；多进程 App 只在目标进程拉一次。
    - **B LSPosed 模块**：把 `EgmServer` 注入目标应用主进程（`processName == targetPackage`，`EgmTargetProcess.isMainProcessOf` 判断、`Holder.start/stop` 持有）；hook `Application.attach(Context)` 后在后台线程 start；禁止在模块自身进程或目标子进程运行；目标进程死亡时 listener/线程/JNI 句柄随进程回收；token 由模块 UI `EgmToken.generate()` 生成、经模块私有配置传入目标进程，不 hardcode、不写日志。完整模板见 `R/examples/lsposed/` 与 `R/docs/LSPOSED.md`，本 skill 不展开整份模板。出口：服务跑在正确进程且防重复启动。
-4. **写业务工具**：宿主类写 `@EgmTool(name = domain_action, title, description, readOnly, …)` + `@EgmToolParam(description, required)`；形参/返回值类型映射以注解处理与源码为准；禁 `suspend`/`vararg`；工具名同服务唯一；回调在 tokio 工作线程，必须线程安全；改工具/描述须重启服务生效。出口：`tools/list` 可见且可调用。
-5. **装配与启停**：`EgmServer.Builder().apply { name; version; instructions; token; networkMode; port; path; auditRingSize; auditPersistPath; taskEnabled; maxConcurrent; shutdownTimeoutMs; addTool(...) }.build()`；`build()` 非法抛 `EgmException`（端口越界、path 空/非 `/` 开头、Selected IP 非法、并发/超时/审计非正）；`start()/stop()/destroy()` 阻塞，禁主线程 → 后台线程 / IO 协程，UI 刷新回主线程；退出调 `destroy()`；运行状态读 `server.status()`。出口：服务可起停且读到地址与 token。
-6. **Rust 侧**：`EgmServerBuilder::new(name, version, description)` → `register_tool/resource/template/prompt/completion` → `build()` → `serve_stdio` / `serve_http` / `start_http` → `RunningServer::{addr, port, addrs, status_json, wait, shutdown}`；配置项见 `R/egm-core/src/config.rs` 与源码；示例 `R/examples/egm-demo-server`；CLI 标志以源码/`--help` 为准。出口：编译并跑通。
-7. **配置与安全**：token 只从运行配置 / `server.bearerToken` 取，不写死、不写日志与证据；UI 只展示 `EgmToken.mask(...)` 脱敏值，复制为用户主动操作；`all` 模式必须在 UI/文档给风险提示并评估缓解；审计环 + 可选 JSONL 落盘 + 键名子串脱敏；`AccessPolicy` 配 path / Origin 白名单；`ConcurrencyGate` 限并发。出口：配置项逐项确认。
-8. **构建打包（改 EGM 仓库 / 出 SDK 产物时）**：Rust `cargo build --workspace --offline`、`cargo test --workspace --offline`、`cargo ndk -t arm64-v8a --release build -p egm-jni`、`cd R/android && ./build-rust.sh`；Gradle `:egm:assembleRelease`、`:demo:assembleDebug`、`:egm:testDebugUnitTest`、`publishReleasePublicationToMavenRepository`；产物路径以 `R/android/egm/build/outputs/`、`R/android/demo/build/outputs/` 为准；宿主接入只跑宿主自身 Gradle 构建；改 EGM 源码前先跑 `verify.sh` 拿基线，改后全量复跑并核对 sha256。出口：产物落盘并核对。
-9. **验证探测**：改仓库或验收 SDK → `bash R/scripts/verify.sh`（可 `--skip-android`）；接入探针：必须 `Content-Type: application/json`、`Accept` 同时含 `application/json` 与 `text/event-stream`、`Authorization: Bearer <token>`、initialize 后带 `Mcp-Session-Id`；顺序 initialize → `tools/list` → 成功调用（`Envelope{ok:true,data}`）→ 失败调用（`isError:true`）；stdio 响应可能乱序，按 JSON-RPC `id` 关联；真机复测须用户同意并守红线。出口：结果与预期一致，未实测项标注。
-10. **排障**：按下方坑表定位；未命中 → 查 `R/docs/` 与源码再验证；结论区分已确认 / 推测 / 未查完。出口：根因 + 修法 + 复验。
-11. **交付**：报改动文件、使用的 `V` 与产物、已跑命令与结果、未实测项；改过本 skill 一并说明。出口：用户可照单复现。
+5. **写业务工具**：宿主类写 `@EgmTool(name = domain_action, title, description, readOnly, …)` + `@EgmToolParam(description, required)`；形参/返回值类型映射以注解处理与源码为准；禁 `suspend`/`vararg`；工具名同服务唯一；回调在 tokio 工作线程，必须线程安全；改工具/描述须重启服务生效。出口：`tools/list` 可见且可调用。
+6. **装配与启停**：`EgmServer.Builder().apply { name; version; instructions; token; networkMode; port = P 里为 EGM 选定的端口; path; auditRingSize; auditPersistPath; taskEnabled; maxConcurrent; shutdownTimeoutMs; addTool(...) }.build()`；`build()` 非法抛 `EgmException`（端口越界、path 空/非 `/` 开头、Selected IP 非法、并发/超时/审计非正）；`start()/stop()/destroy()` 阻塞，禁主线程 → 后台线程 / IO 协程，UI 刷新回主线程；退出调 `destroy()`；运行状态读 `server.status()`。出口：服务可起停且读到地址与 token。
+7. **Rust 侧**：`EgmServerBuilder::new(name, version, description)` → `register_tool/resource/template/prompt/completion` → `build()` → `serve_stdio` / `serve_http` / `start_http` → `RunningServer::{addr, port, addrs, status_json, wait, shutdown}`；配置项见 `R/egm-core/src/config.rs` 与源码；示例 `R/examples/egm-demo-server`；CLI 标志以源码/`--help` 为准。出口：编译并跑通。
+8. **配置与安全**：token 只从运行配置 / `server.bearerToken` 取，不写死、不写日志与证据；UI 只展示 `EgmToken.mask(...)` 脱敏值，复制为用户主动操作；`all` 模式必须在 UI/文档给风险提示并评估缓解；审计环 + 可选 JSONL 落盘 + 键名子串脱敏；`AccessPolicy` 配 path / Origin 白名单；`ConcurrencyGate` 限并发。出口：配置项逐项确认。
+9. **构建打包（改 EGM 仓库 / 出 SDK 产物时）**：Rust `cargo build --workspace --offline`、`cargo test --workspace --offline`、`cargo ndk -t arm64-v8a --release build -p egm-jni`、`cd R/android && ./build-rust.sh`；Gradle `:egm:assembleRelease`、`:demo:assembleDebug`、`:egm:testDebugUnitTest`、`publishReleasePublicationToMavenRepository`；产物路径以 `R/android/egm/build/outputs/`、`R/android/demo/build/outputs/` 为准；宿主接入只跑宿主自身 Gradle 构建；改 EGM 源码前先跑 `verify.sh` 拿基线，改后全量复跑并核对 sha256。出口：产物落盘并核对。
+10. **验证探测**：改仓库或验收 SDK → `bash R/scripts/verify.sh`（可 `--skip-android`）；接入探针：必须 `Content-Type: application/json`、`Accept` 同时含 `application/json` 与 `text/event-stream`、`Authorization: Bearer <token>`、initialize 后带 `Mcp-Session-Id`；顺序 initialize → `tools/list` → 成功调用（`Envelope{ok:true,data}`）→ 失败调用（`isError:true`）；stdio 响应可能乱序，按 JSON-RPC `id` 关联；真机复测须用户同意并守红线。出口：结果与预期一致，未实测项标注。
+11. **排障**：按下方坑表定位；未命中 → 查 `R/docs/` 与源码再验证；结论区分已确认 / 推测 / 未查完。出口：根因 + 修法 + 复验。
+12. **交付**：报改动文件、使用的 `V` 与产物、端口档案 `P` 的变更、已跑命令与结果、未实测项；改过本 skill 一并说明。出口：用户可照单复现。
 
 ## 模板
 
@@ -61,6 +63,7 @@ class MyTools {
 val server = EgmServer.Builder().apply {
     name = "my-app-mcp"; version = "1.0.0"
     networkMode = EgmNetworkMode.Loopback   // 默认仅回环
+    port = <P 中为 EGM 选定的空闲端口>       // 先完成步 2 端口档案
     // token 留空 → 启动时自动生成 egm_…
     addTool(MyTools(applicationContext))
 }.build()
@@ -85,7 +88,7 @@ curl -sS -X POST "http://<addr>:<port>/mcp" \
 | 启动报 `anonymous access is not allowed` | 0.2.0 强制 Bearer，匿名被拒 | 配 token；或留空由 SDK 自动生成 `egm_…` |
 | Builder 编译找不到 `host` / `allowAnonymous` | 旧字段已删除 | 改用 `networkMode`；token 留空即自动生成 |
 | `all` 模式同网络设备可尝试连接 | 绑 `0.0.0.0` + `[::]`，Host 白名单关闭 | UI/文档必须风险提示；强制 token、配 Origin 白名单、仅可信网络 |
-| 绑定失败 / 端口占用报错带 `ip:port` | 任一地址绑定失败即回滚已绑监听 | 换端口或释放占用后重启 |
+| 绑定失败 / 端口占用报错带 `ip:port` | 任一地址绑定失败即回滚已绑监听 | 换端口（先查 `P` 选档案外空闲端口并更新档案）或释放占用后重启 |
 | 枚举不到 IPv6 / 回环地址 | 地址族与可用性随环境 | 以真机 `EgmNetworks` 枚举为准；URL 主机部分交 SDK 拼 |
 | LSPosed 服务起在模块进程或目标子进程 | 未按主进程过滤 | `isMainProcessOf` 过滤 + `Holder` 单例防重复；工具类注入目标 Context |
 | 点 Start/Stop 卡死或 ANR | 主线程调阻塞 `start/stop/destroy` | 后台线程 / IO 协程调用，结果回主线程刷 UI |
@@ -100,6 +103,7 @@ curl -sS -X POST "http://<addr>:<port>/mcp" \
 
 ## 红线
 
+- 端口前置：装 EGM 必先扫当前账号全项目 MCP 端口建 / 更新档案 `P`；EGM 端口不得与 `P` 内其他项目重复，端口变更同步回 `P`。
 - 只对接 EGM 服务端 SDK；不承诺限制清单之外的未实现能力，不编造未实测；未测标「待实测」。
 - 业务工具由宿主注册，不写进 SDK。
 - `start/stop/destroy` 禁止在 Android 主线程调用。
