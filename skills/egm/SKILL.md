@@ -1,14 +1,14 @@
 ---
 name: egm
-description: "V1.2.0 · 仅处理 EGM 服务端 SDK（0.2.0）的接入、配置、构建与排障：装前 MCP 端口档案（扫当前账号所有项目 MCP 端口→建档→避开已占端口再定端口）、Gradle/AAR 集成、@EgmTool 业务工具、Rust EgmServerBuilder、网络三模式与强制 Bearer token、AI 配置提示词生成、verify 验收与 HTTP 探针、排障。触发词：EGM、Elegant Geek MCP Server SDK、@EgmTool、EgmServer、egm-core、egm-jni、EgmNetworkMode、EgmNetworks、EgmToken、EgmClientPrompt、EgmTargetProcess、给 Android App 接 MCP 服务端、用 EGM 写 MCP 工具、EGM AAR、EGM demo 排障、EGM 端口、MCP 端口档案。仅当任务对接、开发或排查 EGM 服务端 SDK 时使用；通用 MCP 协议知识查底层 rmcp 与 MCP 规范文档。"
+description: "V1.2.1 · 仅处理 EGM 服务端 SDK（0.2.0）的接入、配置、构建与排障：装前 MCP 端口档案（扫当前账号所有项目 MCP 端口→建档→避开已占端口再定端口）、Gradle/AAR 集成、@EgmTool 业务工具、Rust EgmServerBuilder、网络三模式与强制 Bearer token、AI 配置提示词生成、verify 验收与 HTTP 探针、排障。触发词：EGM、Elegant Geek MCP Server SDK、@EgmTool、EgmServer、egm-core、egm-jni、EgmNetworkMode、EgmNetworks、EgmToken、EgmClientPrompt、EgmTargetProcess、给 Android App 接 MCP 服务端、用 EGM 写 MCP 工具、EGM AAR、EGM demo 排障、EGM 端口、MCP 端口档案。仅当任务对接、开发或排查 EGM 服务端 SDK 时使用；通用 MCP 协议知识查底层 rmcp 与 MCP 规范文档。"
 metadata:
-  version: "1.2.0"
+  version: "1.2.1"
   category: "workflow"
   tags: "egm, mcp, sdk, android, rust, server"
   owner: "ElegantGeek"
 ---
 
-# EGM — Elegant Geek MCP Server SDK v0.2.0（skill V1.2.0）
+# EGM — Elegant Geek MCP Server SDK v0.2.0（skill V1.2.1）
 
 职责边界：仅处理 EGM 服务端 SDK（Kotlin AAR + Rust crates + demo）的接入、配置、构建与排障；SDK 不内置业务工具。
 
@@ -37,7 +37,7 @@ metadata:
 
 ## 流程
 
-1. **准入与定场景**：读懂 `R/README.md` 与对应文档（Android `docs/M3-ANDROID.md`，Rust `docs/CORE-API.md` + `docs/MIDDLEWARE-HOST.md`，协议 `docs/SPEC.md`，网络 `docs/NETWORK-ACCESS.md`，LSPosed `docs/LSPOSED.md`），核对 `V`。场景分普通应用（步 3A）与 LSPosed 模块（步 3B）。出口：`R`、`A`、场景与事实对齐。
+1. **准入与定场景**：读懂 `R/README.md` 与对应文档（Android `docs/M3-ANDROID.md`，Rust `docs/CORE-API.md` + `docs/MIDDLEWARE-HOST.md`，协议 `docs/SPEC.md`，网络 `docs/NETWORK-ACCESS.md`，LSPosed `docs/LSPOSED.md`），核对 `V`。场景分普通应用（步 4A）与 LSPosed 模块（步 4B）。出口：`R`、`A`、场景与事实对齐。
 2. **MCP 端口档案前置（装 EGM 必做）**：扫描当前账号下所有项目（`~/Doubao/chats/*`、`~/EGProjects`、workspace 及其他可访问项目根中的文档 / README / `RELEASE.md` / 配置 / skill / 端口分配记录）里所有 MCP 相关端口，按 `P` 格式写入并合并去重（已存在先读，已知项不重扫）。为 EGM 从档案外选一个新端口（避开档案内端口与系统常见端口），记入 `P` 并作为 Builder 的 `port`；若用 `port=0`，启动后把 `server.port` 实际端口登记回 `P`；换端口先更新 `P`。出口：`P` 已更新，EGM 端口与档案内其他项目不冲突。
 3. **Android 接入**：`A` 仓库源加 `maven { url = uri("<R>/android/maven") }`，依赖 `com.elegantgeek.egm:egm:$V`（或 `files("libs/egm-0.2.0.aar")`）；核对 minSdk ≥ 24、compileSdk 35、JDK 17、`abiFilters += "arm64-v8a"`、merged manifest 含 `INTERNET`。出口：工程可编译。
 4. **进程场景分支**：
