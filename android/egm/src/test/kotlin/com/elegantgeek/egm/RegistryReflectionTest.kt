@@ -192,7 +192,10 @@ class RegistryReflectionTest {
             EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("0.0.0.0")) }.build()
         }
         assertThrows(EgmException::class.java) {
-            EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("fe80::1")) }.build()
+            EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("::1")) }.build()
+        }
+        assertThrows(EgmException::class.java) {
+            EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("2001:db8::1")) }.build()
         }
         assertThrows(EgmException::class.java) {
             EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("not-an-ip")) }.build()

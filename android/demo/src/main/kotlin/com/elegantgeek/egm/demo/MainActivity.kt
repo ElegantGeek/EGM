@@ -79,7 +79,7 @@ class MainActivity : AppCompatActivity() {
         checkboxes.clear()
         networkAddresses.forEach { addr ->
             val cb = CheckBox(this).apply {
-                text = "${addr.interfaceName} · ${addr.address} (${addr.family.label})"
+                text = "${addr.interfaceName} · ${addr.address}"
                 tag = addr.address
             }
             checkboxes.add(cb)
@@ -120,7 +120,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val srv = EgmServer.Builder().apply {
                     name = "egm-demo-app"
-                    version = "0.2.0"
+                    version = "0.3.0"
                     instructions = "EGM SDK 桥接验证 demo"
                     networkMode = mode
                     addTool(DemoTools())

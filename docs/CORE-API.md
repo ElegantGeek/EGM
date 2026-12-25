@@ -1,7 +1,8 @@
 # egm-core 公共 API 参考
 
-> 面向接入方的 Rust SDK 文档。包名 `egm-core`（crate 名 `egm_core`），语义化版本 `0.2.0`，
+> 面向接入方的 Rust SDK 文档。包名 `egm-core`（crate 名 `egm_core`），语义化版本 `0.3.0`，
 > 许可证 Apache-2.0。本文只描述对外稳定面；内部实现细节以源码为准。
+> 网络口径：**纯 IPv4**（0.3.0 破坏性变更，已移除 IPv6 / 双栈 / 方括号解析）。
 
 ## 1. 定位与边界
 
@@ -29,7 +30,7 @@ let reg = ToolRegistration {
     input_schema: json!({ "type": "object" }), output_schema: None,
     annotations: None, middleware: None, handler,
 };
-let mut builder = EgmServerBuilder::new("egm-embed", "0.2.0", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.3.0", "embedded server")
     .bind_addr("127.0.0.1:0")
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
@@ -46,11 +47,11 @@ let _server = builder.build();
 | --- | --- | --- |
 | `new` | `(name: impl Into<String>, version: impl Into<String>, description: impl Into<String>) -> Self` | 起步构造器 |
 | `bearer_token` | `(mut self, token: impl Into<String>) -> Self` | 启用 Bearer 鉴权并设置静态 token；0.2.0 起强制 Bearer，不允许匿名 |
-| `bind_addr` | `(mut self, addr: impl Into<String>) -> Self` | 解析 `host:port` 绑定地址；由地址推导网络模式（兼容旧配置） |
-| `network` | `(mut self, network: NetworkConfig) -> Self` | 显式设置网络模式与勾选 IP |
-| `listen_loopback` | `(mut self) -> Self` | 仅监听本机回环（`127.0.0.1` + `::1`，IPv6 回环可用时） |
-| `listen_all` | `(mut self) -> Self` | 监听全部网卡（`0.0.0.0` + `[::]`） |
-| `listen_selected` | `(mut self, ips: impl IntoIterator<Item: Into<String>>) -> Self` | 监听回环 + 勾选 IP；非法 / 特殊地址拒绝 |
+| `bind_addr` | `(mut self, addr: impl Into<String>) -> Self` | 解析单冒号 `host:port` 绑定地址（IPv4 / localhost）；由地址推导网络模式（兼容旧配置）；方括号 IPv6 / `SocketAddr` 不再解析，非法值保持原文、port=0，启动校验报错 |
+| `network` | `(mut self, network: NetworkConfig) -> Self` | 显式设置网络模式与勾选 IPv4 IP |
+| `listen_loopback` | `(mut self) -> Self` | 仅监听本机回环（`127.0.0.1`，纯 IPv4） |
+| `listen_all` | `(mut self) -> Self` | 监听全部网卡（仅 `0.0.0.0` 单个 listener，纯 IPv4） |
+| `listen_selected` | `(mut self, ips: impl IntoIterator<Item: Into<String>>) -> Self` | 监听回环 + 勾选 IPv4 IP；非法 / 特殊地址拒绝 |
 | `instructions` | `(mut self, instructions: impl Into<String>) -> Self` | 设置服务说明 |
 | `from_config_json` | `(json: &str) -> anyhow::Result<Self>` | 从 SPEC §10 JSON 构造 |
 | `register_tool` | `(&mut self, reg: ToolRegistration) -> anyhow::Result<()>` | 登记工具；重名/非法名返回 Err |
@@ -80,7 +81,7 @@ let _server = builder.build();
 | --- | --- | --- |
 | `addr` | `(&self) -> String` | 实际监听主机（首地址主 IP，回读值，不含端口）；端口见 `port` |
 | `port` | `(&self) -> u16` | 实际监听端口（统一回读值） |
-| `addrs` | `(&self) -> Vec<String>` | 全部实际绑定 socket 地址串（IPv4 `ip:port`、IPv6 `[ip]:port`） |
+| `addrs` | `(&self) -> Vec<String>` | 全部实际绑定 socket 地址串（仅 IPv4 `ip:port`） |
 | `mode` | `(&self) -> String` | 网络模式：`loopback` / `selected` / `all` |
 | `token` | `(&self) -> &str` | 当前 Bearer token（不回显进状态 JSON） |
 | `status_json` | `(&self) -> Value` | 运行态快照 JSON（含 `mode` / `addrs` / `path` / `addr` / `port` / `endpoint`） |
@@ -92,7 +93,7 @@ let _server = builder.build();
 | 方法 | 签名 | 说明 |
 | --- | --- | --- |
 | `new` | `(config: Arc<EgmConfig>, registry: Arc<SharedRegistry>, audit: Arc<AuditLog>, gate: Arc<ConcurrencyGate>) -> Self` | 通常由 `EgmServerBuilder` 装配 |
-| `set_actual_addrs` | `(&self, addrs: Vec<SocketAddr>)` | 回写实际监听地址集合（端口 MUST 回读） |
+| `set_actual_addrs` | `(&self, addrs: Vec<SocketAddrV4>)` | 回写实际监听地址集合（IPv4；端口 MUST 回读） |
 | `status_json` | `(&self) -> Value` | 运行态快照 JSON |
 | `audit` | `(&self) -> Arc<AuditLog>` | 审计句柄 |
 | `logger_level` | `(&self) -> Option<LoggingLevel>` | 当前日志级别（logging 已被 SEP-2577 标记 deprecated，仅兼容旧客户端） |
@@ -141,9 +142,9 @@ let _server = builder.build();
 
 | 类型 | 说明 |
 | --- | --- |
-| `EgmConfig` | 全量运行配置；`from_json_str(&str) -> anyhow::Result<Self>`；`bind_socket() -> String`；`resolve_listen_ips() -> anyhow::Result<Vec<IpAddr>>`；字段 `network: NetworkConfig` |
+| `EgmConfig` | 全量运行配置；`from_json_str(&str) -> anyhow::Result<Self>`；`bind_socket() -> String`；`resolve_listen_ips() -> anyhow::Result<Vec<Ipv4Addr>>`（纯 IPv4）；字段 `network: NetworkConfig` |
 | `NetworkMode` | 枚举 `Loopback` / `Selected` / `All`；`as_str()` / `parse(&str) -> Option<Self>` |
-| `NetworkConfig` | `mode: NetworkMode`、`selected_ips: Vec<String>`；`from_legacy_address(&str) -> Self`；`validate_selected_ip(&str) -> anyhow::Result<IpAddr>` |
+| `NetworkConfig` | `mode: NetworkMode`、`selected_ips: Vec<String>`；`from_legacy_address(&str) -> Self`；`validate_selected_ip(&str) -> anyhow::Result<Ipv4Addr>`（拒绝 IPv6 / 主机名 / 特殊地址） |
 | `AuthConfig` | 鉴权：`enabled`、`token`、`token_ttl_ms`、`grace_period_ms`、`allow_anonymous`；0.2.0 起 `enabled=false` / `allow_anonymous=true` 启动即报错 |
 | `AccessConfig` | 访问：`whitelist_paths`、`allowed_origins`（Host 白名单由 host 层 `AccessPolicyConfig.allowed_hosts` 维护） |
 | `AuditConfig` | 审计：`enabled`、`ring_size`、`persist_path` |
@@ -207,7 +208,7 @@ let _server = builder.build();
   `max() -> usize`、`in_flight() -> usize`。
 - `AuditLog`（兼容旧名，`pub use audit::AuditLog as Audit`）：`new` / `with_persist` / `with_enabled(capacity, persist_path, enabled)` / `record` / `tail` / `len` / `is_empty` / `store`；`enabled=false` 时丢弃记录且不回载既有 JSONL。
 - `AuditEventKind`：`ServerStart / ToolCall / Protocol / Auth / Policy / Shutdown / Other`；`as_str()`。
-- 绑定：`bind_http_listeners(mode, selected_ips, preferred_port, path) -> io::Result<BoundHttpListeners>`（多地址统一端口，失败整组回滚）；`bind_unspecified_listeners(preferred_port, path)`；`bind_http_listener(host, preferred_port, max_tries) -> io::Result<(TcpListener, SocketAddr)>`；`ipv6_loopback_available() -> bool`；端口 `0` 由系统分配并回读真实 `SocketAddr`。
+- 绑定（纯 IPv4）：`bind_http_listeners(&[Ipv4Addr], preferred_port, max_tries) -> Result<BoundHttpListeners, BindError>`（多地址统一端口，失败整组回滚）；`bind_http_listener(host, preferred_port, max_tries) -> io::Result<(TcpListener, SocketAddr)>`（`host` 仅接受 IPv4 字面量，IPv6 / 方括号 / 主机名 / 空串返回 `InvalidInput`）；`pick_free_port(host)` 同规则；`format_socket(ip: Ipv4Addr, port) -> String`（只输出 `ip:port`）；`BoundHttpListeners.listeners: Vec<(Ipv4Addr, TcpListener)>`。端口 `0` 由系统分配并回读真实 `SocketAddr`。0.3.0 已删除 `bind_unspecified_listeners` 与 `ipv6_loopback_available`，无 IPv6 降级 / 双栈分支。
 
 ## 4. 配置 JSON 字段（SPEC §10）
 
@@ -218,11 +219,11 @@ let _server = builder.build();
 | `server` | `name` | string | `egm-server` | 服务名 |
 | `server` | `version` | string | crate 版本 | 服务版本 |
 | `server` | `instructions` | string | 无 | 服务说明 |
-| `bind` | `address` | string | `127.0.0.1` | 绑定地址（兼容旧配置；未提供 `network` 时推导模式） |
+| `bind` | `address` | string | `127.0.0.1` | 绑定地址（兼容旧配置；未提供 `network` 时由该地址推导模式：`""` / `127.0.0.1` / `localhost` → loopback，`0.0.0.0` → all，其余 → selected 并回灌 IPv4 校验；IPv6 字面量 / `"::"` 直接报错） |
 | `bind` | `port` | number | `0` | `0` 系统分配并回读；多地址统一端口 |
 | `bind` | `path` | string | `/mcp` | HTTP 路径 |
-| `network` | `mode` | string | `loopback` | `loopback` / `selected` / `all` |
-| `network` | `selectedIps` | string[] | `[]` | 仅 `selected` 允许；勾选 IP 字面量，空列表退化为回环 |
+| `network` | `mode` | string | `loopback` | `loopback` / `selected` / `all`（纯 IPv4） |
+| `network` | `selectedIps` | string[] | `[]` | 仅 `selected` 允许；勾选 IPv4 字面量（去重），空列表退化为回环；拒绝 IPv6 字面量 / 方括号 / 主机名 / 未指定 / 链路本地 / 组播 / 广播 |
 | `auth` | `enabled` | bool | `true` | 鉴权开关；0.2.0 起 `false` 启动即报错 |
 | `auth` | `token` | string | 无 | 静态 Bearer token；缺省 / 空白自动生成 `egm_`+base64url(32B) |
 | `auth` | `tokenTtlMs` | number | 无 | **预留未生效**：当前静态 token 不轮换 |
@@ -362,16 +363,16 @@ egm-core = { path = "../egm-core" }
 
 ```toml
 [dependencies]
-egm-core = { git = "<repository-url>", branch = "main", tag = "v0.2.0" }
+egm-core = { git = "<repository-url>", branch = "main", tag = "v0.3.0" }
 ```
 
 ### 版本约束
 
-当前发布版本 `0.2.0`；接入方按语义化版本声明：
+当前发布版本 `0.3.0`；接入方按语义化版本声明：
 
 ```toml
 [dependencies]
-egm-core = "0.2.0"
+egm-core = "0.3.0"
 ```
 
 > 离线打包验证：`cargo package -p egm-core --no-verify --offline` 可列出完整打包清单；
@@ -412,4 +413,4 @@ egm-core = "0.2.0"
 ### 10.6 其他已知边界
 
 - **请求体上限**：当前请求体大小由 rmcp 3.16 默认 `max_request_body_bytes = 4 MiB` 决定（超限 413）；该上限 EGM 侧暂不可配，`quota.maxRequestBodyBytes` 仍为预留字段。
-- **端口探测-绑定竞态**：`pick_free_port` 先绑定 `:0` 读回端口再释放，存在探测与正式绑定之间端口被抢占的窄窗口；`bind_http_listener` 从首选端口起依次尝试递增（防 u16 饱和回绕），全部失败返回最后一个 `io::Error`。
+- **端口探测-绑定竞态**：`pick_free_port` 先绑定 `:0` 读回端口再释放，存在探测与正式绑定之间端口被抢占的窄窗口；`bind_http_listener` 从首选端口起依次尝试递增（防 u16 饱和回绕），全部失败返回最后一个 `io::Error`；两者只绑定 `Ipv4Addr`，不解析 IPv6 或主机名。

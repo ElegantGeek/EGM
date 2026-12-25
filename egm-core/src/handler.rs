@@ -8,7 +8,7 @@
 //! 可经 `metaTools` 配置关闭。
 
 use std::collections::{BTreeMap, HashSet};
-use std::net::SocketAddr;
+use std::net::SocketAddrV4;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -58,7 +58,7 @@ pub struct EgmHandler {
     audit: Arc<AuditLog>,
     gate: Arc<ConcurrencyGate>,
     started_at: Instant,
-    actual_addrs: Arc<Mutex<Vec<SocketAddr>>>,
+    actual_addrs: Arc<Mutex<Vec<SocketAddrV4>>>,
     logger_level: Arc<Mutex<Option<rmcp::model::LoggingLevel>>>,
     tasks: Arc<Mutex<BTreeMap<String, TaskEntry>>>,
 }
@@ -84,15 +84,15 @@ impl EgmHandler {
         }
     }
 
-    /// 回写实际监听地址列表（端口 MUST 回读，SPEC §7.2；v0.2.0 支持多地址统一端口）。
-    pub fn set_actual_addrs(&self, addrs: Vec<SocketAddr>) {
+    /// 回写实际监听地址列表（端口 MUST 回读，SPEC §7.2；支持多地址统一端口）。
+    pub fn set_actual_addrs(&self, addrs: Vec<SocketAddrV4>) {
         *self.actual_addrs.lock().expect("addr lock poisoned") = addrs;
     }
 
     /// 供 `egm_server_status` 与 JNI 状态查询使用的快照 JSON。
     ///
-    /// v0.2.0 新增 `mode`（`loopback`|`selected`|`all`）、`addrs`（实际绑定的全部
-    /// `ip:port` / `[ipv6]:port`，统一端口）与 `path`；`addr`/`port` 保留为主地址兼容字段。
+    /// `mode`（`loopback`|`selected`|`all`）、`addrs`（实际绑定的全部
+    /// `ip:port`，统一端口）与 `path`；`addr`/`port` 保留为主地址兼容字段。
     pub fn status_json(&self) -> Value {
         let addrs = self.actual_addrs.lock().expect("addr lock poisoned").clone();
         let (host, port) = addrs
@@ -100,12 +100,12 @@ impl EgmHandler {
             .map(|a| (a.ip().to_string(), a.port()))
             .unwrap_or((self.config.bind_address.clone(), self.config.bind_port));
         let addr_list: Vec<String> = if addrs.is_empty() {
-            match host.parse::<std::net::IpAddr>() {
+            match host.parse::<std::net::Ipv4Addr>() {
                 Ok(ip) => vec![host::format_socket(ip, port)],
                 Err(_) => vec![format!("{host}:{port}")],
             }
         } else {
-            addrs.iter().map(|a| host::format_socket(a.ip(), a.port())).collect()
+            addrs.iter().map(|a| host::format_socket(*a.ip(), a.port())).collect()
         };
         let mut tools = self.registry.tool_names();
         tools.extend(

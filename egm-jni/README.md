@@ -12,7 +12,7 @@ EGM 协议内核（`egm-core`）到 Android / host JVM 的 JNI 单桥。跨边�
 | `registerTool` | `handle: Long`, `descriptorJson: String` | 无 | 登记宿主工具；须在 `start` 前调用 |
 | `start` | `handle: Long` | 无 | 起专用 tokio runtime 线程，阻塞至监听就绪；失败抛异常 |
 | `stop` | `handle: Long` | 无 | 优雅关闭、等待线程退出、释放端口 |
-| `status` | `handle: Long` | `String`（JSON） | 实际 addr/port/addrs/mode/path/running/tools 等；状态 JSON 不回显 token |
+| `status` | `handle: Long` | `String`（JSON） | 实际 addr/port/addrs（仅 IPv4 `ip:port`）/mode/path/running/tools 等；状态 JSON 不回显 token |
 | `destroy` | `handle: Long` | 无 | 先 stop，再释放句柄与全局引用；幂等，防 double-destroy |
 
 ## 线程与错误规则
@@ -37,4 +37,4 @@ cargo ndk -t arm64-v8a --manifest-path egm-jni/Cargo.toml build --release
 
 ## 元数据
 
-`Cargo.toml` 已声明 `description / keywords / categories / license / readme`；crate 同时产出 `cdylib`（`libegm_jni.so`，JNI 加载）与 `rlib`（宿主侧复用）。
+`Cargo.toml` 已声明 `description / keywords / categories / license / readme`；crate 同时产出 `cdylib`（`libegm_jni.so`，JNI 加载）与 `rlib`（宿主侧复用）。版本 `0.3.0`（Apache-2.0，纯 IPv4 网络口径）；上层 JVM 单测 31 全绿（见 `android/egm/README.md`）。

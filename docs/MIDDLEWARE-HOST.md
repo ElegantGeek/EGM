@@ -2,7 +2,7 @@
 
 > 本文件是 `egm-middleware`（crate `egm_middleware`）与 `egm-host`（crate `egm_host`）
 > 的对外 API 参考。契约基线：`docs/INTERFACES.md` §1–§2、`docs/SPEC.md` §7–§8、§10、§13.3。
-> 实现可追加方法/字段，不破坏已列签名与语义。
+> 实现可追加方法/字段，不破坏已列签名与语义。当前版本 `0.3.0`（Apache-2.0）；网络层纯 IPv4。
 
 ## 引用方式
 
@@ -277,19 +277,18 @@ pub struct NextAction {
 
 # 二、egm-host
 
-## 2.1 端口 `port`
+## 2.1 端口 `port`（纯 IPv4）
 
-- `pick_free_port(host) -> io::Result<u16>`：绑定 `:0` 读回端口后释放（仅探测）。
-- `bind_http_listener(host, preferred_port, max_tries) -> io::Result<(TcpListener, SocketAddr)>`：
+- `pick_free_port(host) -> io::Result<u16>`：`host` 仅接受 IPv4 字面量；绑定 `:0` 读回端口后释放（仅探测）。
+- `bind_http_listener(host, preferred_port, max_tries) -> io::Result<(TcpListener, SocketAddr)>`（`host` 仅接受 IPv4 字面量；IPv6 / 方括号 / 主机名 / 空串返回 `InvalidInput`）：
   - `preferred_port==0`：直接绑定临时端口（0）；
   - 否则依次尝试 `preferred..preferred+max_tries`，直到成功；
   - 返回 listener 与**真实** `local_addr`（端口回读，不假设等于配置值）；全部失败返回最后一个 `io::Error`。
-- `bind_http_listeners(ips: &[IpAddr], preferred_port, max_tries) -> Result<BoundHttpListeners, BindError>`：
+- `bind_http_listeners(ips: &[Ipv4Addr], preferred_port, max_tries) -> Result<BoundHttpListeners, BindError>`：
   多地址统一端口绑定；空列表直接 `Err`；先绑首地址 `:0` 回读端口再绑其余；任一失败整组回滚，错误带 `ip:port`。
-- `bind_unspecified_listeners(preferred_port, max_tries) -> Result<BoundHttpListeners, BindError>`：
-  绑定全部网卡（`0.0.0.0` + `[::]`，`IPV6_V6ONLY`；主机 IPv6 不可用时降级仅 IPv4）。
-- `ipv6_loopback_available() -> bool`：本机 IPv6 回环（`::1`）是否可用。
-- `BoundHttpListeners { listeners: Vec<(IpAddr, TcpListener)>, port: u16 }`；`BindError { addr: String, source: io::Error }`。
+- `format_socket(ip: Ipv4Addr, port) -> String`：格式化 `ip:port`（仅 IPv4，无方括号）。
+- `BoundHttpListeners { listeners: Vec<(Ipv4Addr, TcpListener)>, port: u16 }`；`BindError { addr: String, source: io::Error }`。
+- 0.3.0 已删除 `bind_unspecified_listeners` 与 `ipv6_loopback_available`；无 `IPV6_V6ONLY` / 双栈 / IPv6 降级分支。
 
 ## 2.2 策略 `policy`
 
@@ -461,8 +460,9 @@ cargo test -p egm-middleware -p egm-host
 
 - `egm-middleware`：22 passed（信封字段/双份携带、分页首页→末页/非法游标/指纹变化/limit 变化、
   版本匹配/不匹配/缺省拒绝、preview 模式与计划信封、Schema 嵌套聚合/枚举/范围/截断/不回显值）。
-- `egm-host`：21 passed（端口回读/递增尝试、多 listener 统一端口与失败回滚、路径 / Host / Origin 策略拒绝、环形覆盖+落盘回载+脱敏、
+- `egm-host`：22 passed（端口回读/递增尝试、旧辅助函数 host 仅接受 IPv4 字面量（IPv6/主机名/空串 `InvalidInput`）、多 listener 统一端口与失败回滚、路径 / Host / Origin 策略拒绝、环形覆盖+落盘回载+脱敏、
   令牌生成/校验/只存摘要/落盘回载、并发上限与在途计数）。
 - 文档测试：3 passed（workspace doctest）。
 
-完整输出见 `docs/evidence/m2-libs/test-output.txt`（v0.1.0 快照；0.2.0 单测计数以 `cargo test --workspace` 为准：core 22 + host 21 + middleware 22，failed=0）。
+完整输出见 `docs/evidence/m2-libs/test-output.txt`（v0.1.0 快照；0.3.0 单测计数以 `cargo test --workspace` 为准：
+core 21 + host 22 + middleware 22 = 65 单测 + 3 doctest，failed=0）。

@@ -1,8 +1,9 @@
 # EGM 网络接入调研：rmcp 3.16.0 Streamable HTTP 服务端传输
 
 > 调研对象：本机离线 cargo registry 中的 `rmcp` **3.16.0** 源码。
-> 文档目的：梳理 rmcp Streamable HTTP 服务端在监听装配、会话模式、Host/Origin（DNS-rebinding）防护、协议头校验上的实现事实，作为 EGM 0.2.0 自有网络接入实现的设计对照参考。
-> 约定：下文 §1–§5 的源码路径、函数名、常量名均来自 rmcp 3.16.0 源码；§6 为设计对照，其中 6.8「0.2.0 落地对照（已核对源码）」已对照 EGM 0.2.0 源码核实落地情况，6.1–6.7 保留设计参考定位。
+> 文档目的：梳理 rmcp Streamable HTTP 服务端在监听装配、会话模式、Host/Origin（DNS-rebinding）防护、协议头校验上的实现事实，作为 EGM 自有网络接入实现的设计对照参考。
+> **上游事实说明**：§1–§5 的源码路径、函数名、常量名（含 rmcp 默认 `allowed_hosts` 中的 `::1`、IPv6 方括号归一化等）均为 **rmcp 3.16.0 上游事实**，原样保留；**EGM 0.3.0 自身仅 IPv4**，不监听、不接受、不解析任何 IPv6 地址。EGM 当前落地口径见 §6.9「0.3.0 纯 IPv4 落地（已核对源码）」；6.8 及 6.3 为 v0.2.0 历史设计 / 落地。
+> 约定：下文 §1–§5 来自 rmcp 3.16.0 源码；§6 为设计对照，6.9 为 0.3.0 已核实落地事实，6.1–6.7 保留设计参考定位。
 
 ---
 
@@ -230,9 +231,9 @@ let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listen
 
 ---
 
-## 6. 对 EGM 0.2.0 自有实现的设计对照 / 参考
+## 6. 对 EGM 自有实现的设计对照 / 参考
 
-> 本节为设计对照参考。6.8 小节为 EGM 0.2.0 落地对照（已核对源码）；6.1–6.7 保留设计参考定位，不代表各点在所有版本均已落地。EGM 相关源码位置：`egm-host/src/port.rs`（绑定层）、`egm-core/src/{config.rs,server.rs,handler.rs}`（配置/装配/状态层）、`egm-core/src/layers.rs`（鉴权/策略/并发中间件）。
+> 本节为设计对照参考。**6.9 为 EGM 0.3.0 落地对照（已核对源码，当前口径）**；6.3（IPv6 V6ONLY 设计）与 6.8（0.2.0 落地对照）为 v0.2.0 历史设计 / 落地；6.1–6.7 保留设计参考定位，不代表各点在所有版本均已落地。EGM 相关源码位置：`egm-host/src/port.rs`（绑定层）、`egm-core/src/{config.rs,server.rs,handler.rs}`（配置/装配/状态层）、`egm-core/src/layers.rs`（鉴权/策略/并发中间件）。
 
 ### 6.1 多 listener 共享同一 Router 与统一端口
 
@@ -244,16 +245,18 @@ let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listen
 
 - **rmcp 事实**：`allowed_hosts` 默认只含三个 loopback 条目（`localhost`、`127.0.0.1`、`::1`）；要对外暴露需显式扩充列表或关闭校验。
 - **EGM 设计对照**：
-  - `loopback`：仅监听本机回环，对应 rmcp 默认 Host 集合。
-  - `selected`：监听勾选 IP + 本机回环；Host 白名单由**实际绑定 IP 推导**（绑定 IP 列表 + `localhost`，排序去重），避免手工枚举漏项。
-  - `all`：绑定 `0.0.0.0` + `[::]`，对任意网卡暴露；此时 rmcp 默认 Host 白名单不再适用，装配路径显式关闭 Host 白名单（`disable_allowed_hosts()` 等价路径）。
+  - `loopback`：仅监听本机回环（0.3.0 仅 `127.0.0.1`），对应 rmcp 默认 Host 集合。
+  - `selected`：监听勾选 IPv4 + 本机回环；Host 白名单由**实际绑定 IP 推导**（绑定 IP 列表 + `localhost`，排序去重），避免手工枚举漏项。
+  - `all`：0.3.0 仅绑定 `0.0.0.0`（不再绑 `[::]`），对任意 IPv4 网卡暴露；此时 rmcp 默认 Host 白名单不再适用，装配路径显式关闭 Host 白名单（`disable_allowed_hosts()` 等价路径）。
 - **参考结论**：loopback/selected 模式优先用绑定 IP 推导白名单；all 模式属于显式放宽，必须配套 6.4 的缓解措施，不能沿用默认 loopback 白名单静默对外。
 
-### 6.3 IPv6 `[::]` 与 IPV6_V6ONLY
+### 6.3 IPv6 `[::]` 与 IPV6_V6ONLY（v0.2.0 历史设计）
+
+> **历史设计**：以下 IPv6 双栈 / V6ONLY 对照为 v0.2.0 口径；**0.3.0 已彻底移除 IPv6**，无 `[::]` 监听、无 `IPV6_V6ONLY`、无 IPv6 降级，当前落地见 §6.9。
 
 - **rmcp 事实**：源码只处理 HTTP 头层的 Host 归一化（IPv6 方括号剥离/小写），不涉及监听 socket 选项；V6ONLY 属宿主绑定层职责。
-- **EGM 设计对照**：绑定层 `bind_one` 对 IPv6 监听恒开 `IPV6_V6ONLY`（`set_only_v6(true)`），避免双栈监听抢占同一 IPv4 端口，使 `0.0.0.0` 与 `[::]` 可绑到同一端口；IPv6 不可用时降级为仅 IPv4。
-- **参考结论**：IPv6 监听必须显式设置 V6ONLY；该选项不在 rmcp 服务端传输范围内，由 EGM 绑定层保证。
+- **EGM 0.2.0 设计对照（历史）**：绑定层 `bind_one` 对 IPv6 监听恒开 `IPV6_V6ONLY`（`set_only_v6(true)`），避免双栈监听抢占同一 IPv4 端口，使 `0.0.0.0` 与 `[::]` 可绑到同一端口；IPv6 不可用时降级为仅 IPv4。
+- **历史参考结论**：IPv6 监听必须显式设置 V6ONLY；该选项不在 rmcp 服务端传输范围内，由 EGM 绑定层保证。**0.3.0 已不再适用**。
 
 ### 6.4 all 模式关闭 Host 白名单：风险与缓解
 
@@ -274,20 +277,20 @@ let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listen
 ### 6.6 校验顺序：Host/Origin 与鉴权的先后
 
 - **rmcp 事实**：Host/Origin 校验在 `handle` 最前面，先于 body 解析、方法分发、协议头校验（见 4.1）。
-- **EGM 0.2.0 现状对照（已核对源码）**：中间件层序为 policy（`evaluate_host` / `evaluate_path` / `evaluate_origin`）→ auth（Bearer 鉴权）→ concurrency（并发闸口）→ rmcp `fallback_service`；Host/Origin 校验在 policy 层**先于** Bearer 鉴权执行，坏 Host / 不被允许的 Origin 在进入鉴权路径前即 403 拒绝，避免鉴权凭据随请求进入被拒路径。
+- **EGM 0.3.0 现状对照（已核对源码）**：中间件层序为 policy（`evaluate_host` / `evaluate_path` / `evaluate_origin`）→ auth（Bearer 鉴权）→ concurrency（并发闸口）→ rmcp `fallback_service`；Host/Origin 校验在 policy 层**先于** Bearer 鉴权执行，坏 Host / 不被允许的 Origin 在进入鉴权路径前即 403 拒绝，避免鉴权凭据随请求进入被拒路径。
 
 ### 6.7 其它可对照的实现要点
 
-- **body 上限**：rmcp 默认 `max_request_body_bytes` 4 MiB，流式强制，超限 `413`；EGM 0.2.0 继承该默认值，未另设应用层 body 上限开关（见 6.8）。
+- **body 上限**：rmcp 默认 `max_request_body_bytes` 4 MiB，流式强制，超限 `413`；EGM 0.3.0 继承该默认值，未另设应用层 body 上限开关（见 6.9）。
 - **响应形态**：`json_response` 开关控制简单请求-响应优先 JSON 还是 SSE；需要浏览器/网页直连场景时关注回退 SSE 的行为。
 - **跨实例会话**：`session_store`（`SessionState` 持久化）与 `EventStore`（SSE 事件回放）配套；单机部署可不接外部存储，`LocalSessionManager` 默认内存即可。
 - **拒绝状态码语义**：`400`（Host/Origin 头格式非法、协议版本/meta 不符、缺 Session-Id）、`403`（Host/Origin 不被允许）、`405`（方法不允许）、`413`（body 超限）、`404`（会话不存在/已终止）。
 
 ---
 
-### 6.8 0.2.0 落地对照（已核对源码）
+### 6.8 0.2.0 落地对照（v0.2.0 历史落地，已核对源码）
 
-> 以下对照基于 EGM 0.2.0 源码（2026-12-22 核对）；测试与产物口径见 `docs/ACCEPTANCE.md` v0.2.0 验收快照、`docs/REVIEW.md` v0.2.0 自检与安全复核章节。本节为已核实的实现事实，不再是待核对的设计参考。
+> **历史落地**：以下对照基于 EGM 0.2.0 源码（2026-12-22 核对），其中 IPv6 双栈行为已在 0.3.0 移除；测试与产物口径见 `docs/ACCEPTANCE.md` v0.2.0 验收快照、`docs/REVIEW.md` v0.2.0 复核章节。0.3.0 当前落地见 §6.9。
 
 | 设计对照点 | 0.2.0 落地事实 | EGM 源码位置 |
 | --- | --- | --- |
@@ -301,6 +304,28 @@ let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listen
 | 请求体上限 | 沿用 rmcp 3.16 默认 `max_request_body_bytes = 4 MiB`，流式强制，超限 `413`；EGM 未覆盖该默认值，也未提供应用层 body 上限开关 | rmcp 3.16 默认值；EGM 配置未设置 `max_request_body_bytes` |
 | 强制 Bearer token | `auth.enabled=false` 或 `auth.allowAnonymous=true` 时启动直接报错；token 缺省 / 空白自动生成 `egm_` + base64url(32B)；status JSON 不含 token | `egm-core/src/server.rs`（启动前 token 生成 / 匿名拒绝）、`egm-host/src/token.rs`（`TokenVault::generate`） |
 | Origin 白名单 | 沿用 `access.allowedOrigins`；空列表 = 不校验 Origin（与 rmcp 默认语义一致） | `egm-core/src/config.rs`（`AccessConfig`）、`egm-core/src/server.rs`（`with_allowed_origins`） |
+
+---
+
+### 6.9 0.3.0 纯 IPv4 落地（已核对源码，当前口径）
+
+> 以下对照基于 EGM 0.3.0 源码（2026-12-25 核对）；测试与产物口径见 `docs/ACCEPTANCE.md` v0.3.0 验收快照、`docs/REVIEW.md` v0.3.0 复核章节。0.3.0 **彻底砍掉 IPv6，仅 IPv4**（破坏性变更）。
+
+| 落地对照点 | 0.3.0 落地事实 | EGM 源码位置 |
+| --- | --- | --- |
+| 三网络模式纯 IPv4（互斥，默认 loopback） | `loopback` 只绑 `127.0.0.1`（不再绑 `::1`）；`selected` 只绑回环 + 勾选 IPv4（去重；空列表退化回环）；`all` 仅绑 `0.0.0.0` 单 listener（无 `[::]`、无 IPv6 降级） | `egm-core/src/config.rs`（`NetworkMode` / `resolve_listen_ips`）、`egm-core/src/server.rs`、`egm-host/src/port.rs` |
+| 移除 IPv6 socket 处理与方括号解析 | 无 `IPV6_V6ONLY` / 无双栈 / 无 IPv6 listener；`bind_unspecified_listeners`、`ipv6_loopback_available` 已删除；`format_socket(ip: Ipv4Addr, port)` 只输出 IPv4 `ip:port`；`AccessPolicy::parse_authority` 只支持 `host` / `host:port`；`bind_addr` 只按单冒号 host:port 解析，不解析 IPv6；`::1` / `::` 作为 `bind.address` 在配置解析即报错；保留的 `bind_http_listener` / `pick_free_port` 的 `host` 也仅接受 IPv4 字面量（IPv6 / 方括号 / 主机名 / 空串返回 `InvalidInput`） | `egm-host/src/port.rs`、`egm-host/src/policy.rs`、`egm-core/src/config.rs`、`egm-core/src/handler.rs` |
+| Selected IPv4 校验 | 只接受 IPv4 字面量；拒绝 IPv6 / 方括号 / 主机名 / `0.0.0.0` / `169.254.0.0/16`（链路本地）/ `224.0.0.0/4`（组播）/ `255.255.255.255`（广播）；`validate_selected_ip(&str) -> anyhow::Result<Ipv4Addr>` | `egm-core/src/config.rs`（`validate_selected_ip`）、Kotlin `EgmNetworks.validateIpLiteral` |
+| 配置推导 | `network{mode,selectedIps}`；缺 `network` 由 `bind.address` 推导：`""` / `127.0.0.1` / `localhost` → loopback；`0.0.0.0` → all；其余 → selected 并回灌 IPv4 校验 | `egm-core/src/config.rs`（`from_legacy_address` / 配置解析） |
+| 统一端口 + 绑定失败整组回滚 | 与 0.2.0 一致：`port=0` 首绑 `:0` 回读、其余同端口；`port>0` 遇占用在 `preferred..preferred+4` 递增重试；任一失败已绑监听器随作用域 drop 整组回滚，错误带 `ip:port`；不留半开监听 | `egm-host/src/port.rs`（`bind_http_listeners` / `bind_all`）、`egm-core/src/server.rs` |
+| Host 白名单先于鉴权 | 中间件层序 policy → auth → concurrency → rmcp；`evaluate_host` / `evaluate_path` / `evaluate_origin` 在 policy 层先于 Bearer 鉴权执行，坏 Host / 不被允许的 Origin 在进入鉴权路径前即 403；白名单同时经 `with_allowed_hosts` 传给 rmcp；白名单推导自实际绑定 IPv4 | `egm-core/src/layers.rs`（`policy_layer`）、`egm-core/src/server.rs`（`with_allowed_hosts`）、`egm-host/src/policy.rs` |
+| all 模式关闭 Host 白名单的权衡与缓解 | all 模式显式 `disable_allowed_hosts()`（policy `allowed_hosts` 留空）；缓解依赖：强制 Bearer token + 可选 Origin 白名单 + 用户显式开启 / UI 与文档风险提示；不作为默认行为 | `egm-core/src/server.rs`（`NetworkMode::All => disable_allowed_hosts()`） |
+| 请求体上限 | 沿用 rmcp 3.16 默认 `max_request_body_bytes = 4 MiB`，流式强制，超限 `413`；EGM 未覆盖该默认值，也未提供应用层 body 上限开关 | rmcp 3.16 默认值；EGM 配置未设置 `max_request_body_bytes` |
+| 强制 Bearer token | `auth.enabled=false` 或 `auth.allowAnonymous=true` 时启动直接报错；token 缺省 / 空白自动生成 `egm_` + base64url(32B)；status JSON 不含 token | `egm-core/src/server.rs`、`egm-host/src/token.rs`（`TokenVault::generate`） |
+| Origin 白名单 | 沿用 `access.allowedOrigins`；空列表 = 不校验 Origin（与 rmcp 默认语义一致） | `egm-core/src/config.rs`、`egm-core/src/server.rs`（`with_allowed_origins`） |
+| 测试基线（0.3.0） | `cargo test --workspace --offline` 单测 65（core 21 + host 22 + middleware 22）+ doctest 3，failed=0；JVM 31 例全绿；`verify.sh` PASS=47 / FAIL=0 / WARN=3，`--skip-android` 17 / 0 / 3；证据 604 不变 | `docs/ACCEPTANCE.md` v0.3.0 快照、`docs/evidence/m3/jvm-smoke/` |
+
+> 说明：rmcp 上游默认 `allowed_hosts` 含 `::1`、并在 Host 归一化时剥离 IPv6 方括号（见 §3.1 / §4.2），这些是上游事实；EGM 0.3.0 自身只绑定 / 校验 IPv4，不向上游传入任何 IPv6 监听地址。
 
 ---
 

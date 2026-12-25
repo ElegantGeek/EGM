@@ -4,8 +4,9 @@
 
 - 协议底座：官方 Rust SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) 3.16（server 侧），不自研 JSON-RPC / schema / 传输，不 fork rmcp。
 - 形态：4 个 Rust crate（core / middleware / host / jni）+ 1 个 Kotlin AAR（`com.elegantgeek.egm:egm`）+ 验证用例（Rust demo server、Android demo APK、interop 对照探针、LSPosed 接入模板）。
-- 许可证：Apache-2.0；版本 `0.2.0`（Rust workspace / Android AAR / demo APK 同版本）。
-- 仓库：[github.com/ElegantGeek/EGM](https://github.com/ElegantGeek/EGM)（Releases 提供 AAR / maven / demo APK / 源码包）。
+- 许可证：Apache-2.0；版本 `0.3.0`（Rust workspace / Android AAR / demo APK 同版本；demo `versionName 0.3.0` / `versionCode 3`）。
+- 网络口径：**纯 IPv4**（0.3.0 破坏性变更，已移除 IPv6 / 双栈 / 方括号解析）；`egm` skill `V1.3.0`。
+- 仓库：[github.com/ElegantGeek/EGM](https://github.com/ElegantGeek/EGM)（Releases 提供 AAR / maven / demo APK / 源码包；已发布最新仍为 v0.2.0，0.3.0 尚未发版）。
 
 ## 特性
 
@@ -13,8 +14,8 @@
 | --- | --- |
 | 协议内核（`egm-core`） | 动态工具 / 资源 / 资源模板 / 提示 / 补全登记；Streamable HTTP（单端点 `/mcp`）与 stdio 双传输；`server/discover`（2026-07-28 无状态路径）与 `initialize` 兼容；强制 Bearer 鉴权（401 / 403 / 503）；分页 cursor、乐观锁 `targetVersion`、preview→apply dryRun、nextActions、MRTR elicitation、Tasks（get / update / cancel）、进度与取消通知、审计落盘 + 脱敏；两个可选内置元工具 `egm_server_status` / `egm_audit_tail`。 |
 | 中间件（`egm-middleware`） | 统一结果信封（`Envelope` / `ErrorObject` / `Issue` / `Diagnostics`）、分页游标与查询指纹、乐观锁版本校验、preview/apply 变更计划、nextActions、最小 JSON Schema 校验（pattern 手写子集）。 |
-| 宿主层（`egm-host`） | 多地址统一端口绑定（loopback / selected / all 三模式，失败整组回滚）、访问策略（Host / 路径 / Origin 白名单，Host 校验先于鉴权，防 DNS rebinding）、审计环形日志（JSONL 持久化 + 脱敏）、Token 保险库（摘要存储、常量时间比对；轮换预留）、并发在途闸门。 |
-| Android（`android/egm`，Kotlin AAR） | `@EgmTool` / `@EgmToolParam` 注解反射注册；`EgmServer` 门面（Builder / start / stop / status / destroy / close）；`EgmStatus` / `EgmException`；`EgmNetworkMode` / `EgmNetworks`（网卡枚举与 IP 校验）、`EgmClientPrompt`（AI 配置提示词）、`EgmToken`（生成 / 脱敏）、`EgmTargetProcess`（LSPosed / 多进程宿主）；经 JNI 单桥（`libegm_jni.so`）接入内核；minSdk 24 / compileSdk 35 / JDK 17，ABI 基线 `arm64-v8a`。 |
+| 宿主层（`egm-host`） | 多地址统一端口绑定（loopback / selected / all 三模式，纯 IPv4，失败整组回滚）、访问策略（Host / 路径 / Origin 白名单，Host 校验先于鉴权，防 DNS rebinding）、审计环形日志（JSONL 持久化 + 脱敏）、Token 保险库（摘要存储、常量时间比对；轮换预留）、并发在途闸门。 |
+| Android（`android/egm`，Kotlin AAR） | `@EgmTool` / `@EgmToolParam` 注解反射注册；`EgmServer` 门面（Builder / start / stop / status / destroy / close）；`EgmStatus` / `EgmException`；`EgmNetworkMode` / `EgmNetworks`（IPv4 网卡枚举与 IP 校验）、`EgmClientPrompt`（AI 配置提示词）、`EgmToken`（生成 / 脱敏）、`EgmTargetProcess`（LSPosed / 多进程宿主）；经 JNI 单桥（`libegm_jni.so`）接入内核；minSdk 24 / compileSdk 35 / JDK 17，ABI 基线 `arm64-v8a`。 |
 
 ## 架构
 
@@ -47,7 +48,7 @@
 #### `egm-core`（`egm_core`）
 
 - 构造与运行：`EgmServerBuilder`（`new` / `from_config_json` / `bearer_token` / `bind_addr` / `network` / `listen_loopback` / `listen_all` / `listen_selected` / `instructions` / `register_tool` / `register_resource` / `register_template` / `register_prompt` / `register_completion` / `build`）、`EgmServer`（`handler` / `registry` / `status_json` / `serve_stdio` / `serve_http` / `start_http` / `token`）、`RunningServer`（`addr` / `port` / `addrs` / `mode` / `token` / `status_json` / `wait` / `shutdown`）、`EgmHandler`（`set_actual_addrs` / `status_json` / `audit`）。
-- 网络配置：`NetworkMode{Loopback,Selected,All}`（`as_str` / `parse`）、`NetworkConfig{mode,selected_ips}`（`from_legacy_address`）、`validate_selected_ip`、`EgmConfig.network` / `EgmConfig::resolve_listen_ips`。
+- 网络配置：`NetworkMode{Loopback,Selected,All}`（`as_str` / `parse`）、`NetworkConfig{mode,selected_ips}`（`from_legacy_address`）、`validate_selected_ip -> Result<Ipv4Addr>`、`EgmConfig.network` / `EgmConfig::resolve_listen_ips -> Result<Vec<Ipv4Addr>>`；纯 IPv4，`bind_addr` 仅解析 `host:port`（IPv4 / localhost）。
 - 登记模型：`ToolRegistration`、`ResourceRegistration`、`ResourceTemplateRegistration`、`PromptRegistration`、`CompletionRegistration`、`ToolEntry`、`SharedRegistry`、`ToolHandler`（`Arc<dyn Fn(Value) -> ToolFuture + Send + Sync>`）、`ToolFuture`。
 - 配置：`EgmConfig`、`EgmServerConfig`、`AuthConfig`、`AccessConfig`、`AuditConfig`、`MiddlewareConfig`、`MetaToolsConfig`、`QuotaConfig`、`SessionConfig`、`Transport`。
 - 复用导出：中间件与宿主层类型（见下两节）在 core 薄转发导出；审计 `AuditLog`（别名 `Audit`）、`AuditEventKind`。
@@ -65,26 +66,26 @@
 
 #### `egm-host`（`egm_host`）
 
-- `AccessPolicy` / `AccessPolicyConfig`（`allowed_hosts`）/ `PolicyDeny`；`evaluate_path` / `evaluate_host` / `evaluate_origin`；`AuditStore` / `AuditEntry` / `AuditEventKind`；`TokenVault` / `TokenRecord`；`ConcurrencyGate`；`bind_http_listeners` / `bind_unspecified_listeners` / `bind_http_listener` / `pick_free_port` / `ipv6_loopback_available` / `now_ms`；`BindError` / `BoundHttpListeners`。
+- `AccessPolicy` / `AccessPolicyConfig`（`allowed_hosts`）/ `PolicyDeny`；`evaluate_path` / `evaluate_host` / `evaluate_origin`；`AuditStore` / `AuditEntry` / `AuditEventKind`；`TokenVault` / `TokenRecord`；`ConcurrencyGate`；`bind_http_listeners`（`&[Ipv4Addr]` 统一端口，失败整组回滚）/ `bind_http_listener`（`host` 仅接受 IPv4 字面量，拒绝 IPv6/主机名）/ `pick_free_port`（同上）/ `format_socket(ip: Ipv4Addr, port)`；`BindError` / `BoundHttpListeners`（`listeners: Vec<(Ipv4Addr, TcpListener)>`）。
 
 #### `egm-jni`（`egm_jni`）
 
 - 6 个导出符号：`Java_com_elegantgeek_egm_EgmNative_{create,registerTool,start,stop,status,destroy}`；对内消费 `egm-core`，不对外暴露额外 Rust API。
 
-### Kotlin / Android（包 `com.elegantgeek.egm`，AAR `egm-0.2.0`）
+### Kotlin / Android（包 `com.elegantgeek.egm`，AAR `egm-0.3.0`）
 
 | 成员 | 类型 | 说明 |
 | --- | --- | --- |
 | `@EgmTool` | 方法注解 | `name` / `title` / `description` / `readOnly` / `destructive` / `idempotent` / `openWorld`。 |
 | `@EgmToolParam` | 参数注解 | `description` / `required`（必填覆盖）。 |
 | `EgmServer` | 门面类 | `start()` / `stop()` / `destroy()` / `close()` / `status()`；只读属性 `isRunning` / `bearerToken` / `port` / `addr` / `addrs` / `path` / `networkMode`。 |
-| `EgmServer.Builder` | 装配器 | 属性 `name` / `version`（默认 `0.2.0`）/ `instructions` / `token` / `networkMode`（默认 `Loopback`）/ `port` / `path` / `auditRingSize` / `auditPersistPath` / `taskEnabled` / `maxConcurrent` / `shutdownTimeoutMs`；方法 `addTool(vararg)` / `addTools(List)` / `build()`。 |
-| `EgmNetworkMode` | sealed | `Loopback` / `Selected(ips)` / `All`；`wireName` 对齐 `network.mode`。 |
-| `EgmNetworks` | 枚举工具 | `EgmIpFamily`、`EgmNetworkAddress`（`urlHost` / `endpoint(port,path)`）、`EgmNetworkInterface`；`list()` / `loopback()` / `allAddresses()` / `validateIpLiteral(raw)`。 |
+| `EgmServer.Builder` | 装配器 | 属性 `name` / `version`（默认 `0.3.0`）/ `instructions` / `token` / `networkMode`（默认 `Loopback`）/ `port` / `path` / `auditRingSize` / `auditPersistPath` / `taskEnabled` / `maxConcurrent` / `shutdownTimeoutMs`；方法 `addTool(vararg)` / `addTools(List)` / `build()`。 |
+| `EgmNetworkMode` | sealed | `Loopback` / `Selected(ips)`（IPv4 字面量列表）/ `All`；`wireName` 对齐 `network.mode`。 |
+| `EgmNetworks` | 枚举工具 | `EgmNetworkAddress`（`address` / `interfaceName` / `displayName` / `isLoopback` / `endpoint(port,path)`）、`EgmNetworkInterface`；`list()` / `loopback()` / `allAddresses()` / `validateIpLiteral(raw)`（仅 IPv4）。 |
 | `EgmClientPrompt` | 提示词构造 | `HEADER`；`build(server)` / `build(mode, addrs, port, path, token, currentIps=...)`。 |
 | `EgmToken` | 令牌工具 | `generate()` / `mask(token)`（展示脱敏）。 |
 | `EgmTargetProcess` | 多进程辅助 | `isMainProcessOf(targetPackage, processName)`；`Holder{get/start/stop}` 目标主进程内单例。 |
-| `EgmStatus` | 数据类 | `addr` / `port` / `addrs` / `mode` / `path` / `running` / `tools` / `raw`；`EgmStatus.fromJson(String)`。 |
+| `EgmStatus` | 数据类 | `addr` / `port` / `addrs`（IPv4 `host:port`）/ `mode` / `path` / `running` / `tools` / `raw`；`EgmStatus.fromJson(String)`。 |
 | `EgmException` | 异常 | `message` / `cause`；native 创建 / 启动失败、句柄无效、配置非法、工具重名等运行时错误。 |
 
 > 内部类型（`EgmNative` / `EgmToolCallback` / `RegistryCallback` / `ToolRegistry` / `Base64Url`）不对外暴露。后台保活 / 前台服务 / 通知渠道属范围外事项，由宿主 App 或专门项目负责，SDK 不内置 `EgmForegroundService`。
@@ -99,16 +100,16 @@
 
 ```toml
 [dependencies]
-egm-core = { path = "egm-core", version = "0.2.0" }
-egm-middleware = { path = "egm-middleware", version = "0.2.0" }
-egm-host = { path = "egm-host", version = "0.2.0" }
+egm-core = { path = "egm-core", version = "0.3.0" }
+egm-middleware = { path = "egm-middleware", version = "0.3.0" }
+egm-host = { path = "egm-host", version = "0.3.0" }
 ```
 
 > 发布期：`egm-core` / `egm-jni` / `egm-demo-server` 依赖内部 sibling，需 sibling 先发布到注册索引后再按版本依赖打包（见 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md) 打包约束）。
 
 ### Android（Gradle，本地 maven）
 
-本地 maven 仓库目录 `android/maven`，坐标 `com.elegantgeek.egm:egm:0.2.0`（旧 `0.1.0` 目录保留）：
+本地 maven 仓库目录 `android/maven`，坐标 `com.elegantgeek.egm:egm:0.3.0`（旧 `0.1.0` / `0.2.0` 目录保留）：
 
 ```kotlin
 // settings.gradle.kts → dependencyResolutionManagement.repositories
@@ -116,7 +117,7 @@ maven { url = uri("${rootProject.projectDir}/maven") }
 
 // 模块依赖
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.2.0")
+    implementation("com.elegantgeek.egm:egm:0.3.0")
 }
 ```
 
@@ -128,7 +129,7 @@ dependencies {
 
 ```kotlin
 dependencies {
-    implementation(files("libs/egm-0.2.0.aar"))
+    implementation(files("libs/egm-0.3.0.aar"))
 }
 ```
 
@@ -138,14 +139,14 @@ dependencies {
 bash scripts/verify.sh                # 一键验收：Rust build/test/doc + 打包核对 + Android 产物/AAR/APK 校验（基线 PASS=47 / FAIL=0 / WARN=3）
 bash scripts/verify.sh --skip-android # 仅 Rust 侧（17 / 0 / 3）
 cargo build --workspace --offline
-cargo test --workspace --offline      # 单测 65（core 22 + host 21 + middleware 22）+ doctest 3，failed=0
+cargo test --workspace --offline      # 单测 65（core 21 + host 22 + middleware 22）+ doctest 3，failed=0
 
 # Android（JDK 17 + Android SDK；先交叉编译 .so 归位到 jniLibs）
 cd android && ./build-rust.sh
 ./gradlew :egm:assembleDebug :demo:assembleDebug :egm:testDebugUnitTest
 ```
 
-> JVM 单测 30（JvmSmokeTest 1 + RegistryReflectionTest 13 + EgmNetworksTest 5 + EgmClientPromptTest 5 + EgmTargetProcessTest 3 + EgmTokenTest 3），failures=0。
+> JVM 单测 31（JvmSmokeTest 1 + RegistryReflectionTest 13 + EgmNetworksTest 6 + EgmClientPromptTest 5 + EgmTargetProcessTest 3 + EgmTokenTest 3），failures=0。
 
 ## 快速开始
 
@@ -171,7 +172,7 @@ async fn main() -> anyhow::Result<()> {
         middleware: None,
         handler,
     };
-    let mut builder = EgmServerBuilder::new("egm-demo", "0.2.0", "demo server")
+    let mut builder = EgmServerBuilder::new("egm-demo", "0.3.0", "demo server")
         .bind_addr("127.0.0.1:7310")
         .bearer_token("dev-token");
     builder.register_tool(reg)?;
@@ -239,24 +240,24 @@ CLI 参数：`--transport stdio|http`、`--addr <host:port>`、`--token <token>`
 - 握手：`initialize` 协商回退到 `2025-11-25`；2026-07-28 走无状态 `server/discover` 变体（`supportedVersions` / `ttlMs` / `cacheScope`）。
 - 信封：成功 `Envelope { ok: true, data }`；工具级错误走 `isError=true` + EGM 错误信封（L2）；协议级错误走 JSON-RPC `error`（L1）；内部细节不外泄（L3）。
 
-## 已验证项（2026-12-22，本机 Linux x86_64 + 云端 Android 构建）
+## 已验证项（2026-12-25，本机 Linux x86_64 + 云端 Android 构建）
 
 | 验证项 | 结果 | 证据 / 路径 |
 | --- | --- | --- |
-| `cargo build --workspace --offline` / `cargo doc` | ✅ 通过 | `scripts/verify.sh`；`target/` |
-| `cargo test --workspace --offline` | ✅ 单测 65（core 22 + host 21 + middleware 22）+ doctest 3，failed=0 | 同上；`docs/evidence/m2-libs/` |
-| JVM 单测 | ✅ 30（JvmSmokeTest 1 + RegistryReflectionTest 13 + EgmNetworksTest 5 + EgmClientPromptTest 5 + EgmTargetProcessTest 3 + EgmTokenTest 3），failures=0 / errors=0 | `android/egm/src/test/kotlin/` |
+| `cargo build --workspace --offline` / `cargo doc` / `cargo clippy` | ✅ 通过（clippy 0 error） | `scripts/verify.sh`；`target/` |
+| `cargo test --workspace --offline` | ✅ 单测 65（core 21 + host 22 + middleware 22）+ doctest 3，failed=0 | 同上；`docs/evidence/m2-libs/` |
+| JVM 单测 | ✅ 31（JvmSmokeTest 1 + RegistryReflectionTest 13 + EgmNetworksTest 6 + EgmClientPromptTest 5 + EgmTargetProcessTest 3 + EgmTokenTest 3），failures=0 / errors=0 | `android/egm/src/test/kotlin/` |
 | 验收脚本基线 | ✅ `verify.sh` PASS=47 / FAIL=0 / WARN=3；`--skip-android` 17 / 0 / 3 | `scripts/verify.sh` |
-| 0.2.0 构建产物 | ✅ AAR `egm-release.aar` 2,710,430 B，sha256 `1d199762…443b59f5`；maven AAR `egm-0.2.0.aar` 同摘要；POM `egm-0.2.0.pom` 1,087 B，sha256 `2e3deeb6…14fda`；demo APK 13,708,246 B，sha256 `671c224e…42a9ac`；`libegm_jni.so`（arm64-v8a）9,076,960 B，sha256 `b32b7783…46a5cf406` | `android/egm/build/outputs/aar/`、`android/maven/com/elegantgeek/egm/egm/0.2.0/`、`android/demo/build/outputs/apk/debug/`、`android/egm/src/main/jniLibs/` |
-| 早期协议 / 互操作 / 内核 e2e 证据 | ✅ 共 604 条（egm-proto 31 / interop 192 / m2-core 110 / m2-libs 7 / m3 85 / mt-mcp 179） | `docs/evidence/`、`docs/INTEROP.md` |
+| 0.3.0 构建产物 | ✅ AAR `egm-release.aar` 2,702,039 B，sha256 `c86161d9…cd8ac7f`；maven AAR `egm-0.3.0.aar` 同大小 / 同摘要；POM `egm-0.3.0.pom` 1,087 B，sha256 `ad805d2e…2a028`；demo APK 13,684,918 B，sha256 `5e08f7f8…2a11`；`libegm_jni.so`（arm64-v8a）9,070,016 B，sha256 `59c785fd…47271`（ELF64 / AArch64 / DYN，6 个 JNI 符号） | `android/egm/build/outputs/aar/`、`android/maven/com/elegantgeek/egm/egm/0.3.0/`、`android/demo/build/outputs/apk/debug/`、`android/egm/src/main/jniLibs/` |
+| 早期协议 / 互操作 / 内核 e2e 证据 | ✅ 共 604 条（egm-proto 31 / m2-core 110 / m2-libs 7 / interop 192 / m3 85 / mt-mcp 179）；jvm-smoke 15 个请求 / 响应文件被 0.3.0 覆盖重写，`TEST-*.xml` 已更新为 0.3.0 | `docs/evidence/`、`docs/INTEROP.md` |
 
-> **历史快照说明**：上表 m2-core / egm-proto / m3 等证据目录保留为 **v0.1.0 历史快照**，含旧 `allowAnonymous`、401 / 403 / 503 等场景，0.2.0 未重生成对应 e2e 证据。
+> **历史快照说明**：m2-core / egm-proto / m3 等证据目录保留为 **v0.1.0 历史快照**，含旧 `allowAnonymous`、401 / 403 / 503 等场景，0.3.0 未重生成对应 e2e 证据；m2-core 证据未重生成。
 >
-> **0.2.0 未真机实测**：本轮未使用 adb，以下均未在真机验证——selected / all 网络模式连通、demo 新 UI、强制 Bearer token 真机链路、LSPosed 注入目标应用主进程。下列 v0.1.0 真机记录仅作历史对照：
+> **0.3.0 未真机实测**（本轮未使用 adb）：IPv4-only loopback / selected / all 真机连通、demo 新 UI、强制 Bearer token 真机链路、LSPosed 注入目标应用主进程均未在真机验证。下列 v0.1.0 真机记录仅作历史对照：
 >
 > - 真机安装 + 启动进程无崩溃；demo UI 三控件（`status_view` / `start_btn` / `stop_btn`）存在：`docs/evidence/m3/device-smoke/`、`docs/M3-ANDROID.md` §6。
 > - 真机交互式 HTTP 探测（initialize / tools/list / echo / add / failing 异常分支）5/5 通过（HTTP 200）：`docs/evidence/m3/device-smoke-run4/`（最终版 APK sha `25ec9685…`）；历史对照 `device-smoke-run3/`（旧构建 `d9a7c5ee…`）；修复前缺陷记录见 `device-smoke-run/`、`device-smoke-run2/`。
-> - 0.1.0 历史产物哈希：AAR 2,662,674 B（sha `c6dc0ee2…`）、APK 22,660,209 B（sha `25ec9685…`）、`.so` 9,032,464 B，仅作对照，不代表 0.2.0 产物。
+> - 历史产物哈希仅作对照：v0.2.0 AAR 2,710,430 B（sha `1d199762…`）、APK 13,708,246 B（`671c224e…`）、`.so` 9,076,960 B（`b32b7783…`）；v0.1.0 AAR 2,662,674 B（`c6dc0ee2…`）、APK 22,660,209 B（`25ec9685…`）、`.so` 9,032,464 B。均不代表 0.3.0 产物。
 
 ## 已知限制
 
@@ -280,9 +281,10 @@ CLI 参数：`--transport stdio|http`、`--addr <host:port>`、`--token <token>`
 18. **返回值序列化**：Throwable 按 `toString()` 字符串载荷返回；自定义对象 / 枚举 / JavaBean 无结构化 Schema 映射，错误路径请走抛异常而非返回错误对象。
 19. **Builder 装配校验（0.2.0 破坏性变更）**：`EgmServer.Builder` 已删除 `host` 与 `allowAnonymous`，改用 `networkMode`（默认 `Loopback`）；`build()` / `start()` 集中校验端口 ∈ [0,65535]、路径非空且以 `/` 开头、`Selected` 每个 IP 经 `EgmNetworks.validateIpLiteral` 校验、并发 / 超时 / 环形缓冲为正整数；非法装配抛 `EgmException`。旧 0.1.0 写法需迁移。
 20. **强制 Bearer，不允许匿名**：`auth.enabled=false` 或 `auth.allowAnonymous=true` 时 `start_http()` 直接报错；token 缺省 / 空白由 SDK 自动生成 `egm_` + base64url(32B 无 padding)。状态 JSON 不回显 token；`auth.tokenTtlMs` 预留，静态 token 当前不轮换。
-21. **网络模式安全边界**：`loopback` / `selected` 的 Host 白名单 = 实际绑定 IP + `localhost`，在鉴权层之前校验（坏 Host 403）；`all` 模式显式关闭 Host 白名单（`allowed_hosts` 留空），仅靠强制 token + 可选 Origin 白名单缓解，必须在可信网络下显式开启，风险已在 UI / 文档提示。
-22. **网卡枚举边界**：`EgmNetworks.loopback()` 枚举不到回环接口时固定返回 `127.0.0.1`，不猜测 `::1` 是否可用；`list()` 跳过 down / loopback / 未指定 / 链路本地 / 多播 / 广播，保留 tun / VPN 虚拟接口地址。
-23. **0.2.0 未真机实测**：selected / all 模式连通性、demo 新 UI、强制 token 真机链路、LSPosed 注入均未在真机验证；`all` 模式关闭 Host 白名单的暴露面需按目标网络复核。
+21. **网络模式安全边界**：`loopback` / `selected` 的 Host 白名单 = 实际绑定 IPv4 + `localhost`，在鉴权层之前校验（坏 Host 403）；`all` 模式显式关闭 Host 白名单（`allowed_hosts` 留空），仅靠强制 token + 可选 Origin 白名单缓解，必须在可信网络下显式开启，风险已在 UI / 文档提示。
+22. **网卡枚举边界**：`EgmNetworks.loopback()` 枚举不到回环接口时固定返回 `127.0.0.1`；`list()` / `allAddresses()` 仅枚举 IPv4，跳过 down / loopback / 未指定 / 链路本地 / 多播 / 广播，保留 tun / VPN 虚拟接口地址；`validateIpLiteral` 只接受严格点分十进制 IPv4，拒绝 IPv6 字面量、方括号地址、主机名与特殊地址。
+23. **纯 IPv4（0.3.0 破坏性变更）**：0.3.0 已移除 IPv6 监听、双栈绑定与方括号解析，不生成也不接受 IPv6 端点；旧 IPv6 配置 / 选择器在启动校验报错。`loopback` 只绑 `127.0.0.1`，`all` 只绑 `0.0.0.0`，`selected` 绑回环 + 勾选 IPv4。
+24. **0.3.0 未真机实测**：IPv4-only loopback / selected / all 连通性、demo 新 UI、强制 token 真机链路、LSPosed 注入均未在真机验证；`all` 模式关闭 Host 白名单的暴露面需按目标网络复核。
 
 > 范围外说明：后台保活 / 前台服务 / 通知渠道由宿主 App 或专门项目负责，本 SDK 不内置 `EgmForegroundService`，不计入待办。
 
@@ -290,6 +292,7 @@ CLI 参数：`--transport stdio|http`、`--addr <host:port>`、`--token <token>`
 
 | 文档 | 内容 |
 | --- | --- |
+| [`CHANGELOG.md`](CHANGELOG.md) | 各版本变更记录（Keep a Changelog 中文；0.3.0 纯 IPv4 破坏性变更，0.2.0 / 0.1.0 历史摘要）。 |
 | [`docs/SPEC.md`](docs/SPEC.md) | 协议 / 中间件 / 宿主层规格、能力矩阵、验收标准与里程碑（含实现状态小节）。 |
 | [`docs/CORE-API.md`](docs/CORE-API.md) | `egm-core` Rust 公共 API 参考。 |
 | [`docs/MIDDLEWARE-HOST.md`](docs/MIDDLEWARE-HOST.md) | `egm-middleware` / `egm-host` Rust 公共 API 参考。 |
@@ -302,7 +305,7 @@ CLI 参数：`--transport stdio|http`、`--addr <host:port>`、`--token <token>`
 | [`docs/MT-MCP-解剖.md`](docs/MT-MCP-解剖.md) | MT MCP 客户端反编译解剖与增强字段来源。 |
 | [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md) | M4 独立验收结果（日期、通过/失败、摘要、证据索引、未实测项）。 |
 | [`docs/SKILL-DEV.md`](docs/SKILL-DEV.md) | EGM Skill 开发文档（交接版）：面向另一个对话的 `egm` skill 开发任务书与事实底座。 |
-| [`skills/egm/SKILL.md`](skills/egm/SKILL.md) | 执行 AI 用的 `egm` skill（EGS V3.7.0 规范，V1.2.1）：装前 MCP 端口档案前置、Android / Rust 接入、写工具、配置、构建、验证、排障。 |
+| [`skills/egm/SKILL.md`](skills/egm/SKILL.md) | 执行 AI 用的 `egm` skill（EGS V3.7.0 规范，V1.3.0）：装前 MCP 端口档案前置、Android / Rust 接入、写工具、配置、构建、验证、排障。 |
 | [`examples/README.md`](examples/README.md) | 验证用例索引（用途 / 命令 / 预期输出 / 证据）。 |
 | [`examples/lsposed/`](examples/lsposed/) | LSPosed 模块接入模板（`EgmLsposedEntry.kt`，不随 AAR 编译）；说明见 [`docs/LSPOSED.md`](docs/LSPOSED.md)。 |
 | [`docs/evidence/`](docs/evidence/) | 全部落盘证据（请求 / 响应 / 头 / 测试报告 / 对照 JSON）。 |
@@ -314,6 +317,7 @@ EGM/
 ├── Cargo.toml                         # workspace 根（members: core/middleware/host/jni/demo-server）
 ├── Cargo.lock
 ├── LICENSE                            # Apache-2.0
+├── CHANGELOG.md                       # 各版本变更记录（0.3.0 纯 IPv4；0.2.0 / 0.1.0 历史摘要）
 ├── scripts/verify.sh                  # 一键验收（build/test/doc/package/产物核对）
 ├── egm-core/                          # 协议内核库（src/ + examples/rust-embed.rs）
 ├── egm-middleware/                    # 中间件 crate
@@ -327,7 +331,7 @@ EGM/
 │   ├── build-rust.sh                  # host + NDK 交叉编译归位脚本
 │   ├── egm/                            # Kotlin SDK AAR 源码
 │   ├── demo/                          # 验证用例 App（demo APK）
-│   └── maven/                         # 本地 maven 发布产物（AAR + POM，含 0.1.0 / 0.2.0）
+│   └── maven/                         # 本地 maven 发布产物（AAR + POM，含 0.1.0 / 0.2.0 / 0.3.0）
 ├── interop/                           # Python 探针 + 独立 Rust rmcp 客户端对照脚本
 ├── skills/
 │   └── egm/SKILL.md                   # 执行 AI 用的 egm skill（EGS 规范）
@@ -339,7 +343,8 @@ EGM/
 
 ## 版本与发布
 
-- 当前版本：SDK `0.2.0`（Rust workspace / Android AAR / demo APK；demo `versionName 0.2.0` / `versionCode 2`）；`egm` skill `V1.2.1`（`skills/egm/SKILL.md`）
+- 当前版本：SDK `0.3.0`（Rust workspace / Android AAR / demo APK；demo `versionName 0.3.0` / `versionCode 3`）；`egm` skill `V1.3.0`（`skills/egm/SKILL.md`）。
 - 仓库：<https://github.com/ElegantGeek/EGM>（main）
-- 最新发布：[v0.2.0 · EGM 0.2.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.2.0)（资产：`EGM-0.2.0.aar`、`EGM-0.2.0-demo.apk`、`EGM-0.2.0-maven.zip`、`EGM-0.2.0-src.tar.gz`、`EGM-CHANGELOG-v0.2.0.md`、`EGM-SHA256SUMS-v0.2.0.txt`）
-- 历史发布：[v0.1.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.1.0)（资产 `EGM-0.1.0.aar`、`EGM-0.1.0-demo.apk`、`EGM-0.1.0-maven.zip`、`EGM-0.1.0-src.tar.gz`、`EGM-CHANGELOG-v0.1.0.md`、`EGM-SHA256SUMS-v0.1.0.txt`）
+- 已发布最新：[v0.3.0 · EGM 0.3.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.3.0)（纯 IPv4；资产 `EGM-0.3.0.aar`、`EGM-0.3.0-demo.apk`、`EGM-0.3.0-maven.zip`、`EGM-0.3.0-src.tar.gz`、`EGM-CHANGELOG-v0.3.0.md`、`EGM-SHA256SUMS-v0.3.0.txt`）。
+- 历史发布：[v0.2.0 · EGM 0.2.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.2.0)（双栈历史版；资产 `EGM-0.2.0.aar`、`EGM-0.2.0-demo.apk`、`EGM-0.2.0-maven.zip`、`EGM-0.2.0-src.tar.gz`、`EGM-CHANGELOG-v0.2.0.md`、`EGM-SHA256SUMS-v0.2.0.txt`）。
+- 历史发布：[v0.1.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.1.0)（资产 `EGM-0.1.0.aar`、`EGM-0.1.0-demo.apk`、`EGM-0.1.0-maven.zip`、`EGM-0.1.0-src.tar.gz`、`EGM-CHANGELOG-v0.1.0.md`、`EGM-SHA256SUMS-v0.1.0.txt`）。

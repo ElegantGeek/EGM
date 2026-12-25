@@ -24,7 +24,7 @@
 //!     middleware: None,
 //!     handler,
 //! };
-//! let mut builder = EgmServerBuilder::new("egm-demo", "0.2.0", "demo server")
+//! let mut builder = EgmServerBuilder::new("egm-demo", "0.3.0", "demo server")
 //!     .bearer_token("egm_local_token");
 //! builder.register_tool(reg).unwrap();
 //! let _server = builder.build();

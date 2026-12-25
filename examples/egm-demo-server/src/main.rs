@@ -203,7 +203,7 @@ async fn main() -> anyhow::Result<()> {
     let mut addr = "127.0.0.1:7310".to_string();
     let mut token: Option<String> = Some("dev-token".to_string());
     let mut name = "egm-demo-server".to_string();
-    let mut version = "0.2.0".to_string();
+    let mut version = "0.3.0".to_string();
     let mut config_path: Option<String> = None;
 
     let mut i = 1;

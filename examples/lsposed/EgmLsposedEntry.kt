@@ -12,7 +12,7 @@
 //    传入目标进程；不要硬编码、不要写 logcat、不要写全局可读文件。
 //
 // 模块工程依赖：
-//   implementation("com.elegantgeek.egm:egm:0.2.0")  // 或 implementation(files("libs/EGM-0.2.0.aar"))
+//   implementation("com.elegantgeek.egm:egm:0.3.0")  // 或 implementation(files("libs/EGM-0.3.0.aar"))
 //   compileOnly("de.robv.android.xposed:api:82")
 // AndroidManifest.xml：
 //   <meta-data android:name="xposedmodule" android:value="true" />

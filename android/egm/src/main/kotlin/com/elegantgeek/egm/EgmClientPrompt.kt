@@ -35,7 +35,7 @@ object EgmClientPrompt {
      * 纯函数版本，便于 JVM 单测覆盖三种模式。
      *
      * @param mode `loopback` / `selected` / `all`。
-     * @param addrs 实际绑定的 socket 地址串（`host:port` 或 `[::1]:port`）。
+     * @param addrs 实际绑定的 socket 地址串（IPv4 `host:port`）。
      * @param port 实际监听端口。
      * @param path MCP 端点路径。
      * @param token Bearer token。
@@ -66,7 +66,7 @@ object EgmClientPrompt {
             "all" -> {
                 lines.add("已开启允许所有网卡接入。")
                 currentIps
-                    .filter { it.address != "0.0.0.0" && it.address != "::" }
+                    .filter { it.address != "0.0.0.0" }
                     .forEach { endpoints.add(it.endpoint(port, normalizedPath)) }
                 lines.add("任一地址只要网络可达即可连接。")
             }

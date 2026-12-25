@@ -48,7 +48,7 @@ class JvmSmokeTest {
         Files.createDirectories(outDir)
         val builder: EgmServer.Builder = EgmServer.Builder()
         builder.name = "egm-jvm-smoke"
-        builder.version = "0.2.0"
+        builder.version = "0.3.0"
         builder.instructions = "JVM 冒烟验证"
         builder.token = "dev-token"
         builder.addTool(TestTools())
@@ -62,12 +62,14 @@ class JvmSmokeTest {
 
             val st = server.status()
             check(st?.mode == "loopback") { "status.mode 应为 loopback，实际 ${st?.mode}" }
-            check(!st.addrs.isEmpty()) { "status.addrs 不能为空" }
-            check(st.addrs.any { it == "127.0.0.1:$port" }) { "status.addrs 缺 127.0.0.1:$port: ${st.addrs}" }
+            check(st.addrs.size == 1) { "status.addrs 应仅含单个回环地址: ${st.addrs}" }
+            check(st.addrs == listOf("127.0.0.1:$port")) { "status.addrs 应为 127.0.0.1:$port: ${st.addrs}" }
             val prompt = EgmClientPrompt.build(server)
             check(prompt.contains(EgmClientPrompt.HEADER)) { "提示词缺固定头" }
             check(prompt.contains("http://127.0.0.1:$port/mcp")) { "提示词缺回环端点" }
             check(prompt.contains(server.bearerToken)) { "提示词缺 Bearer token" }
+            check(!prompt.contains("[::")) { "提示词不应出现 IPv6 方括号地址: $prompt" }
+            check(!prompt.contains("::1")) { "提示词不应出现 IPv6 回环 ::1: $prompt" }
 
             val base = "http://127.0.0.1:$port/mcp"
 

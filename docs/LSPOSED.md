@@ -1,6 +1,6 @@
 # EGM 接入两种场景：普通应用 vs LSPosed 模块
 
-> 适用版本：EGM SDK **0.2.0**（Kotlin AAR `com.elegantgeek.egm:egm:0.2.0` + Rust crates 0.2.0）。
+> 适用版本：EGM SDK **0.3.0**（Kotlin AAR `com.elegantgeek.egm:egm:0.3.0` + Rust crates 0.3.0）。0.3.0 为纯 IPv4 口径：loopback 仅 `127.0.0.1`，无 IPv6 监听。
 > 相关文档：[`M3-ANDROID.md`](M3-ANDROID.md)（Android API）、[`SPEC.md`](SPEC.md)（协议与配置）、[`NETWORK-ACCESS.md`](NETWORK-ACCESS.md)（网络模式与 rmcp 调研）。
 
 ## 0. 一句话区分
@@ -42,7 +42,7 @@
 ```kotlin
 val server = EgmServer.Builder().apply {
     name = "my-app-mcp"; version = "1.0.0"
-    networkMode = EgmNetworkMode.Loopback          // 默认：仅 127.0.0.1（+ ::1 如可用）
+    networkMode = EgmNetworkMode.Loopback          // 默认：仅 127.0.0.1（纯 IPv4）
     // token 留空 → SDK 启动时自动生成 egm_…；也支持显式 token
     addTool(MyTools(applicationContext))
 }.build()
@@ -138,15 +138,15 @@ LSPosed 场景下，服务跑在目标应用主进程，模块 UI 在自己的�
 
 ### 2.5 网络模式与安全
 
-- 默认 `EgmNetworkMode.Loopback`（仅本机回环，最安全）。目标应用内可通过 `adb forward tcp:<本地端口> tcp:39293` 后从电脑访问 `127.0.0.1`。
-- 需要局域网接入时用 `EgmNetworkMode.Selected(ips)`（模块 UI 用 `EgmNetworks.list()` 枚举并让用户勾选，只监听勾选 IP + 回环）。
-- `EgmNetworkMode.All` 必须显式开启，并在模块 UI/文档明确风险提示；服务端仍强制 Bearer token。
+- 默认 `EgmNetworkMode.Loopback`（仅本机回环 `127.0.0.1`，纯 IPv4，最安全）。目标应用内可通过 `adb forward tcp:<本地端口> tcp:39293` 后从电脑访问 `127.0.0.1`。
+- 需要局域网接入时用 `EgmNetworkMode.Selected(ips)`（模块 UI 用 `EgmNetworks.list()` 枚举并让用户勾选 IPv4，只监听勾选 IPv4 + 回环）。
+- `EgmNetworkMode.All` 必须显式开启（仅绑 `0.0.0.0`，纯 IPv4），并在模块 UI/文档明确风险提示；服务端仍强制 Bearer token。
 - Host/Origin：`loopback`/`selected` 模式的 Host 白名单由实际绑定 IP 推导（DNS-rebinding 防护，在鉴权前生效）；`all` 模式显式关闭 Host 白名单，建议同时配置 Origin 白名单并仅信可信网络。
 - LSPosed 与加固/反调试应用可能冲突，属宿主环境限制，不在 SDK 能力范围。
 
 ### 2.6 限制与未实测声明
 
-- 本轮（0.2.0）**未在真机 LSPosed 环境执行注入实测**；`EgmTargetProcess` 的进程判断与防重复逻辑有 JVM 单测覆盖，模板需在你的模块工程内按实际目标应用验证。
+- 本轮（0.3.0）**未在真机 LSPosed 环境执行注入实测**；`EgmTargetProcess` 的进程判断与防重复逻辑有 JVM 单测覆盖，模板需在你的模块工程内按实际目标应用验证。0.3.0 IPv4-only loopback / selected / all 真机连通性同样未在真机复测。
 - `examples/lsposed/EgmLsposedEntry.kt` 依赖 Xposed API（`compileOnly("de.robv.android.xposed:api:82")`），不随 AAR 编译发布，仅作模板参考。
 - 目标应用被注入后其自身稳定性、风控与合规风险由使用者自行评估。
 

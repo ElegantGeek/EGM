@@ -22,18 +22,9 @@ impl Default for AccessPolicyConfig {
     }
 }
 
-/// 解析 Host / 白名单授权项为 `(host_lowercase, Option<port>)`。
+/// 解析 Host / 白名单授权项为 `(host_lowercase, Option<port>)`；仅支持 `host` 或 `host:port`。
 fn parse_authority(raw: &str) -> (String, Option<u16>) {
     let s = raw.trim();
-    if let Some(rest) = s.strip_prefix('[') {
-        // [ipv6] 或 [ipv6]:port
-        if let Some(close) = rest.find(']') {
-            let host = rest[..close].to_ascii_lowercase();
-            let tail = &rest[close + 1..];
-            let port = tail.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
-            return (host, port);
-        }
-    }
     if s.matches(':').count() == 1 {
         if let Some((h, p)) = s.rsplit_once(':') {
             if let Ok(port) = p.parse::<u16>() {
@@ -41,8 +32,7 @@ fn parse_authority(raw: &str) -> (String, Option<u16>) {
             }
         }
     }
-    // 裸 IPv6（多冒号）或普通主机名
-    (s.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase(), None)
+    (s.to_ascii_lowercase(), None)
 }
 
 /// 策略拒绝结果。
@@ -177,9 +167,11 @@ mod tests {
         let with_port = AccessPolicy::new(AccessPolicyConfig {
             whitelist_paths: vec!["/mcp".into()],
             allowed_origins: Vec::new(),
-            allowed_hosts: vec!["[::1]:8080".into()],
+            allowed_hosts: vec!["127.0.0.1:8080".into()],
         });
-        assert!(with_port.evaluate_host(Some("[::1]:8080")).is_ok());
-        assert!(with_port.evaluate_host(Some("[::1]:8081")).is_err());
+        assert!(with_port.evaluate_host(Some("127.0.0.1:8080")).is_ok());
+        assert!(with_port.evaluate_host(Some("127.0.0.1:8081")).is_err());
+        // 无端口主机不匹配带端口条目
+        assert!(with_port.evaluate_host(Some("127.0.0.1")).is_err());
     }
 }

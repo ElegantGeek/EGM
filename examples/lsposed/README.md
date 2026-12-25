@@ -16,7 +16,7 @@
 
 ```kotlin
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.2.0") // 或 implementation(files("libs/EGM-0.2.0.aar"))
+    implementation("com.elegantgeek.egm:egm:0.3.0") // 或 implementation(files("libs/EGM-0.3.0.aar"))
     compileOnly("de.robv.android.xposed:api:82")     // 仅编译期依赖，运行时由 LSPosed 注入
 }
 android {

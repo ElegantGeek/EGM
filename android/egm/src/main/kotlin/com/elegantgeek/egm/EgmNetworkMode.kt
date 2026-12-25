@@ -20,7 +20,7 @@ sealed class EgmNetworkMode {
     /**
      * 仅监听勾选的 IP 字面量（[ips]）与本机回环。
      *
-     * @property ips 规范化 IPv4/IPv6 字面量列表；空列表退化为仅回环。
+     * @property ips 规范化 IPv4 字面量列表；空列表退化为仅回环。
      */
     data class Selected(val ips: List<String>) : EgmNetworkMode() {
         override val wireName: String = "selected"

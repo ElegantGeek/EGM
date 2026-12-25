@@ -24,7 +24,6 @@
 -keep class com.elegantgeek.egm.EgmNetworks { public *; }
 -keep class com.elegantgeek.egm.EgmNetworkAddress { *; }
 -keep class com.elegantgeek.egm.EgmNetworkInterface { *; }
--keep class com.elegantgeek.egm.EgmIpFamily { *; }
 -keep class com.elegantgeek.egm.EgmClientPrompt { public *; }
 -keep class com.elegantgeek.egm.EgmToken { public *; }
 -keep class com.elegantgeek.egm.EgmTargetProcess { public *; }

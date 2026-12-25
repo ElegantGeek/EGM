@@ -38,7 +38,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
     var addr: String? = null
         private set
 
-    /** 实际绑定的全部 socket 地址串（`host:port` 或 `[::1]:port`）；未启动为 null。 */
+    /** 实际绑定的全部 socket 地址串（IPv4 `host:port`）；未启动为 null。 */
     @Volatile
     var addrs: List<String>? = null
         private set
@@ -158,7 +158,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var name: String = "egm-android"
 
         /** MCP 实现版本（`serverInfo.version`）。 */
-        var version: String = "0.2.0"
+        var version: String = "0.3.0"
 
         /** 发给客户端的使用说明；可空。 */
         var instructions: String? = null

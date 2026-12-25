@@ -1,11 +1,10 @@
 //! 端口探测与绑定（SPEC §7.2）：实际监听地址/端口 MUST 回读。
 //!
-//! v0.2.0 起支持多地址统一端口绑定：按 `loopback` / `selected` / `all` 三种网络模式
-//! 一次性绑定全部候选地址；任一地址失败即回滚已绑监听并返回带 `ip:port` 的清晰错误。
-//! 所有 IPv6 监听均设置 `IPV6_V6ONLY`，避免与 IPv4 监听抢占同一端口。
+//! 仅支持 IPv4：按 `loopback` / `selected` / `all` 三种网络模式一次性绑定全部候选 IPv4
+//! 地址；任一地址失败即回滚已绑监听并返回带 `ip:port` 的清晰错误。
 
 use std::fmt;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use socket2::{Domain, Protocol, Socket, Type};
@@ -42,19 +41,30 @@ impl std::error::Error for BindError {
 
 /// 多地址绑定结果：同一端口上的全部监听器与实际端口（回读值）。
 pub struct BoundHttpListeners {
-    /// `(绑定 IP, listener)`，顺序与输入候选 IP 一致。
-    pub listeners: Vec<(IpAddr, TcpListener)>,
+    /// `(绑定 IPv4, listener)`，顺序与输入候选 IP 一致。
+    pub listeners: Vec<(Ipv4Addr, TcpListener)>,
     /// 统一实际端口（`preferred_port == 0` 时为首个监听器系统分配值）。
     pub port: u16,
 }
 
-/// 绑定 `:0` 读回空闲端口后释放（仅用于探测）。
+/// 严格解析 IPv4 字面量宿主机（禁止 IPv6 字面量、主机名与 DNS 解析）。
+fn parse_ipv4_host(host: &str) -> std::io::Result<Ipv4Addr> {
+    host.trim().parse::<Ipv4Addr>().map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("invalid IPv4 host '{host}': only IPv4 literals are supported"),
+        )
+    })
+}
+
+/// 绑定 `:0` 读回空闲端口后释放（仅用于探测；`host` 只接受 IPv4 字面量）。
 pub fn pick_free_port(host: &str) -> std::io::Result<u16> {
-    let listener = std::net::TcpListener::bind((host, 0))?;
+    let ip = parse_ipv4_host(host)?;
+    let listener = std::net::TcpListener::bind(SocketAddrV4::new(ip, 0))?;
     Ok(listener.local_addr()?.port())
 }
 
-/// 绑定 HTTP 监听（单地址旧接口，保留兼容）。
+/// 绑定 HTTP 监听（单地址旧接口，保留兼容；`host` 只接受 IPv4 字面量）。
 ///
 /// - `preferred_port == 0`：直接绑定临时端口（0）。
 /// - 否则依次尝试 `preferred..preferred+max_tries`，直到成功。
@@ -64,8 +74,9 @@ pub async fn bind_http_listener(
     preferred_port: u16,
     max_tries: u16,
 ) -> std::io::Result<(TcpListener, SocketAddr)> {
+    let ip = parse_ipv4_host(host)?;
     if preferred_port == 0 {
-        let listener = TcpListener::bind((host, 0)).await?;
+        let listener = TcpListener::bind(SocketAddrV4::new(ip, 0)).await?;
         let addr = listener.local_addr()?;
         return Ok((listener, addr));
     }
@@ -74,7 +85,7 @@ pub async fn bind_http_listener(
     let tries = max_tries.max(1);
     for i in 0..tries {
         let Some(port) = preferred_port.checked_add(i) else { break };
-        match TcpListener::bind((host, port)).await {
+        match TcpListener::bind(SocketAddrV4::new(ip, port)).await {
             Ok(listener) => {
                 let addr = listener.local_addr()?;
                 return Ok((listener, addr));
@@ -87,15 +98,10 @@ pub async fn bind_http_listener(
     }))
 }
 
-/// 绑定单个地址的 TCP 监听器（`IPV6_V6ONLY` 对 IPv6 恒开启）。
-fn bind_one(ip: IpAddr, port: u16) -> std::io::Result<std::net::TcpListener> {
-    let sock_addr = SocketAddr::new(ip, port);
-    let domain = Domain::for_address(sock_addr);
-    let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
-    if ip.is_ipv6() {
-        // 避免 [::] 双栈监听抢占 IPv4 端口，保证 0.0.0.0 与 [::] 可绑到同一端口。
-        socket.set_only_v6(true)?;
-    }
+/// 绑定单个 IPv4 地址的 TCP 监听器（IPv4 域）。
+fn bind_one(ip: Ipv4Addr, port: u16) -> std::io::Result<std::net::TcpListener> {
+    let sock_addr = SocketAddrV4::new(ip, port);
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     let _ = socket.set_reuse_address(true);
     socket.set_nonblocking(true)?;
     socket.bind(&sock_addr.into())?;
@@ -103,9 +109,9 @@ fn bind_one(ip: IpAddr, port: u16) -> std::io::Result<std::net::TcpListener> {
     Ok(socket.into())
 }
 
-/// 在当前端口上依次绑定全部候选 IP；任一失败则已绑监听随作用域回滚。
-fn bind_all(ips: &[IpAddr], port: u16) -> Result<Vec<(IpAddr, TcpListener)>, BindError> {
-    let mut bound: Vec<(IpAddr, TcpListener)> = Vec::with_capacity(ips.len());
+/// 在当前端口上依次绑定全部候选 IPv4；任一失败则已绑监听随作用域回滚。
+fn bind_all(ips: &[Ipv4Addr], port: u16) -> Result<Vec<(Ipv4Addr, TcpListener)>, BindError> {
+    let mut bound: Vec<(Ipv4Addr, TcpListener)> = Vec::with_capacity(ips.len());
     for &ip in ips {
         let std_listener = bind_one(ip, port).map_err(|e| BindError {
             addr: format_socket(ip, port),
@@ -120,19 +126,9 @@ fn bind_all(ips: &[IpAddr], port: u16) -> Result<Vec<(IpAddr, TcpListener)>, Bin
     Ok(bound)
 }
 
-/// 格式化 `ip:port`（IPv6 带方括号）。
-pub fn format_socket(ip: IpAddr, port: u16) -> String {
-    match ip {
-        IpAddr::V4(v4) => format!("{v4}:{port}"),
-        IpAddr::V6(v6) => format!("[{v6}]:{port}"),
-    }
-}
-
-fn is_unsupported_ipv6(e: &std::io::Error) -> bool {
-    matches!(
-        e.kind(),
-        std::io::ErrorKind::Unsupported | std::io::ErrorKind::AddrNotAvailable
-    )
+/// 格式化 `ip:port`（IPv4）。
+pub fn format_socket(ip: Ipv4Addr, port: u16) -> String {
+    format!("{ip}:{port}")
 }
 
 /// 多地址统一端口绑定。
@@ -144,7 +140,7 @@ fn is_unsupported_ipv6(e: &std::io::Error) -> bool {
 ///   某端口上任一地址 `AddrInUse` 则整组回滚后换下一端口；非端口占用类错误立即返回。
 /// - 任一地址绑定失败时，已绑监听器随函数返回全部释放（回滚）。
 pub async fn bind_http_listeners(
-    ips: &[IpAddr],
+    ips: &[Ipv4Addr],
     preferred_port: u16,
     max_tries: u16,
 ) -> Result<BoundHttpListeners, BindError> {
@@ -259,37 +255,10 @@ pub async fn bind_http_listeners(
     }))
 }
 
-/// 绑定 `0.0.0.0` + `[::]`（IPv6 不可用时自动降级为仅 IPv4）。
-pub async fn bind_unspecified_listeners(
-    preferred_port: u16,
-    max_tries: u16,
-) -> Result<BoundHttpListeners, BindError> {
-    let both = [IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), IpAddr::V6(Ipv6Addr::UNSPECIFIED)];
-    match bind_http_listeners(&both, preferred_port, max_tries).await {
-        Ok(bound) => Ok(bound),
-        Err(e) if e.addr.starts_with("[::]:") && is_unsupported_ipv6(&e.source) => {
-            // 主机无可用 IPv6：降级为仅 IPv4 0.0.0.0。
-            bind_http_listeners(&both[..1], preferred_port, max_tries).await
-        }
-        Err(e) => Err(e),
-    }
-}
-
-/// 本机 IPv6 回环 `::1` 是否可用于监听（尝试绑定临时端口后立即释放）。
-pub fn ipv6_loopback_available() -> bool {
-    match bind_one(IpAddr::V6(Ipv6Addr::LOCALHOST), 0) {
-        Ok(l) => {
-            drop(l);
-            true
-        }
-        Err(_) => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::net::Ipv4Addr;
 
     #[tokio::test]
     async fn bind_ephemeral_port_read_back() {
@@ -298,6 +267,19 @@ mod tests {
         assert_eq!(listener.local_addr().unwrap(), addr);
         let p = pick_free_port("127.0.0.1").unwrap();
         assert_ne!(p, 0);
+    }
+
+    #[tokio::test]
+    async fn legacy_helpers_accept_only_ipv4_host() {
+        for bad in ["::1", "[::1]", "localhost", "example.com", ""] {
+            let e = pick_free_port(bad).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "pick_free_port({bad})");
+            let e2 = bind_http_listener(bad, 0, 1).await.unwrap_err();
+            assert_eq!(e2.kind(), std::io::ErrorKind::InvalidInput, "bind_http_listener({bad})");
+        }
+        let (listener, addr) = bind_http_listener("127.0.0.1", 0, 1).await.unwrap();
+        assert_eq!(addr.ip().to_string(), "127.0.0.1");
+        assert!(listener.local_addr().unwrap().is_ipv4());
     }
 
     #[tokio::test]
@@ -311,7 +293,7 @@ mod tests {
 
     #[tokio::test]
     async fn multi_listener_unifies_ephemeral_port() {
-        let ips = [IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2))];
+        let ips = [Ipv4Addr::LOCALHOST, Ipv4Addr::new(127, 0, 0, 2)];
         let bound = bind_http_listeners(&ips, 0, 1).await.unwrap();
         assert_eq!(bound.listeners.len(), 2);
         assert_ne!(bound.port, 0);
@@ -323,20 +305,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ipv6_unspecified_is_v6only_and_shares_port_with_v4() {
-        let ips = [IpAddr::V4(Ipv4Addr::UNSPECIFIED), IpAddr::V6(Ipv6Addr::UNSPECIFIED)];
-        let bound = match bind_http_listeners(&ips, 0, 1).await {
-            Ok(b) => b,
-            Err(e) if is_unsupported_ipv6(&e.source) => return, // 环境无 IPv6，跳过
-            Err(e) => panic!("bind failed: {e}"),
-        };
-        assert_eq!(bound.listeners.len(), 2);
-        assert_eq!(bound.listeners[0].1.local_addr().unwrap().port(), bound.port);
-        assert_eq!(bound.listeners[1].1.local_addr().unwrap().port(), bound.port);
-        // V6ONLY：IPv6 监听不占用 IPv4 地址空间（这里用另一个 V6 绑定验证双栈未抢占：
-        // 若未设置 V6ONLY，Linux 下 :: 已覆盖 IPv4，0.0.0.0 绑定会失败——上面已同时成功。
-        let probe = bind_one(IpAddr::V6(Ipv6Addr::LOCALHOST), 0);
-        assert!(probe.is_ok());
+    async fn bind_all_unspecified_v4() {
+        let bound = bind_http_listeners(&[Ipv4Addr::UNSPECIFIED], 0, 1).await.unwrap();
+        assert_eq!(bound.listeners.len(), 1);
+        let (ip, listener) = &bound.listeners[0];
+        assert_eq!(*ip, Ipv4Addr::UNSPECIFIED);
+        assert_ne!(bound.port, 0);
+        assert_eq!(listener.local_addr().unwrap().port(), bound.port);
     }
 
     #[tokio::test]
@@ -345,7 +320,7 @@ mod tests {
         // 127.0.0.2 先绑成功，127.0.0.1 失败 → 必须回滚 127.0.0.2 的监听。
         let hold = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = hold.local_addr().unwrap().port();
-        let ips = [IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), IpAddr::V4(Ipv4Addr::LOCALHOST)];
+        let ips = [Ipv4Addr::new(127, 0, 0, 2), Ipv4Addr::LOCALHOST];
         let err = bind_http_listeners(&ips, port, 1).await.err().expect("应绑定失败");
         assert_eq!(err.addr, format!("127.0.0.1:{port}"));
         assert_eq!(err.source.kind(), std::io::ErrorKind::AddrInUse);
@@ -357,7 +332,7 @@ mod tests {
     #[tokio::test]
     async fn bind_error_reports_failed_ip() {
         // 192.0.2.1 属于 TEST-NET-1，不是本机地址 → 绑定失败并带 IP。
-        let ips = [IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))];
+        let ips = [Ipv4Addr::LOCALHOST, Ipv4Addr::new(192, 0, 2, 1)];
         let err = bind_http_listeners(&ips, 0, 1).await.err().expect("应绑定失败");
         assert!(err.addr.starts_with("192.0.2.1:"), "错误地址: {}", err.addr);
         assert!(err.to_string().contains("192.0.2.1"));
@@ -373,7 +348,7 @@ mod tests {
     async fn preferred_port_retries_next_port_for_multi() {
         let hold = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let busy = hold.local_addr().unwrap().port();
-        let bound = bind_http_listeners(&[IpAddr::V4(Ipv4Addr::LOCALHOST)], busy, 3)
+        let bound = bind_http_listeners(&[Ipv4Addr::LOCALHOST], busy, 3)
             .await
             .unwrap();
         assert_ne!(bound.port, busy);

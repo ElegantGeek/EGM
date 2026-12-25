@@ -1,6 +1,6 @@
 # EGM 内部接口契约（多代理并行开发用）
 
-> 版本：v2（2026-12-22，0.2.0 回填）。所有跨 crate 公共 API 以本文件为准；实现方可**追加**方法/字段，但**不得破坏**本文件已列签名与语义。发现设计缺陷时在文档中注明偏差并保持旧签名兼容。
+> 版本：v3（2026-12-25，0.3.0 回填）。所有跨 crate 公共 API 以本文件为准；实现方可**追加**方法/字段，但**不得破坏**本文件已列签名与语义。0.3.0 为**破坏性变更**：网络层纯 IPv4（移除 IPv6 / 双栈 / 方括号解析），下文签名已按 0.3.0 更新；旧 0.2.0 双栈签名不再兼容。
 > 目录根：`/home/user/Doubao/chats/38460822811982338/EGM/`。
 >
 > 所有权（不要写别人的文件）：
@@ -184,21 +184,22 @@ pub fn cap_issues(issues: &mut Vec<Issue>, max_issues: usize, max_codepoints: us
 ### 2.1 port
 
 ```rust
-pub fn pick_free_port(host: &str) -> std::io::Result<u16>; // bind :0 读端口后释放
+pub fn pick_free_port(host: &str) -> std::io::Result<u16>; // host 仅 IPv4 字面量；bind :0 读端口后释放；非 IPv4 返回 InvalidInput
 /// preferred_port==0 => 临时端口(0)；否则尝试 preferred..preferred+max_tries 直到成功。
 /// 返回 listener 及真实 local_addr（端口 MUST 回读，不能假设等于配置值）。
-pub async fn bind_http_listener(host: &str, preferred_port: u16, max_tries: u16) -> std::io::Result<(tokio::net::TcpListener, std::net::SocketAddr)>;
+pub async fn bind_http_listener(host: &str, preferred_port: u16, max_tries: u16) -> std::io::Result<(tokio::net::TcpListener, std::net::SocketAddr)>; // host 仅 IPv4 字面量；IPv6 / 方括号 / 主机名 / 空串返回 InvalidInput
 
-/// 多地址统一端口绑定：候选 IP 列表为空直接 Err；先绑首地址 :0 回读端口再绑其余；
+/// 多地址统一端口绑定（纯 IPv4）：候选 IP 列表为空直接 Err；先绑首地址 :0 回读端口再绑其余；
 /// 任一地址失败整组回滚（已绑 listener drop），返回带 `ip:port` 的 `BindError`。
-pub async fn bind_http_listeners(ips: &[std::net::IpAddr], preferred_port: u16, max_tries: u16) -> Result<BoundHttpListeners, BindError>;
-/// 绑定全部网卡（`0.0.0.0` + `[::]`，IPV6_V6ONLY；主机 IPv6 不可用时降级仅 IPv4）。
-pub async fn bind_unspecified_listeners(preferred_port: u16, max_tries: u16) -> Result<BoundHttpListeners, BindError>;
-pub fn ipv6_loopback_available() -> bool;
+pub async fn bind_http_listeners(ips: &[std::net::Ipv4Addr], preferred_port: u16, max_tries: u16) -> Result<BoundHttpListeners, BindError>;
+/// 格式化 `ip:port`（仅 IPv4，无方括号）。
+pub fn format_socket(ip: std::net::Ipv4Addr, port: u16) -> String;
 
-pub struct BoundHttpListeners { pub listeners: Vec<(std::net::IpAddr, tokio::net::TcpListener)>, pub port: u16 }
+pub struct BoundHttpListeners { pub listeners: Vec<(std::net::Ipv4Addr, tokio::net::TcpListener)>, pub port: u16 }
 pub struct BindError { pub addr: String, pub source: std::io::Error }
 ```
+
+> 0.3.0 已删除 `bind_unspecified_listeners` 与 `ipv6_loopback_available`；无 `IPV6_V6ONLY` / 双栈 / IPv6 降级分支。`bind_one` 为私有（`Ipv4Addr`、`Domain::IPV4`）。
 
 ### 2.2 policy（SPEC §7.3）
 
@@ -227,6 +228,8 @@ impl AccessPolicy {
     pub fn evaluate_origin(&self, origin: Option<&str>) -> Result<(), PolicyDeny>;
 }
 ```
+
+> Host 授权项解析（`parse_authority`）仅支持 `host` 或 `host:port`；不再解析方括号 IPv6 authority。`allowed_hosts` 由绑定 IPv4 + `localhost` 推导（loopback / selected），all 模式留空关闭 Host 校验。
 
 ### 2.3 audit（SPEC §7.4）
 
@@ -344,7 +347,7 @@ pub struct RunningServer { /* ... */ }
 impl RunningServer {
     pub fn addr(&self) -> String;                 // 实际监听首地址主 IP（回读值，不含端口）；端口见 port()
     pub fn port(&self) -> u16;
-    pub fn addrs(&self) -> Vec<String>;           // 全部实际绑定地址串（IPv4 ip:port、IPv6 [ip]:port）
+    pub fn addrs(&self) -> Vec<String>;           // 全部实际绑定地址串（仅 IPv4 ip:port）
     pub fn mode(&self) -> String;                 // loopback / selected / all
     pub fn token(&self) -> &str;                  // 当前 Bearer token（不回显进状态 JSON）
     pub fn status_json(&self) -> serde_json::Value;
@@ -360,7 +363,7 @@ impl EgmServer {
 }
 ```
 
-> 现有 `EgmServerBuilder::new(name, version, description)`、`.bearer_token(token)`、`.bind_addr(addr)`、`.instructions(s)`、`.build()`、`EgmServer::serve_http(self)`、`serve_stdio(self)` 必须保持可用（既有演示与证据 01–12 不回归）。0.2.0 新增 `.network(NetworkConfig)` / `.listen_loopback()` / `.listen_all()` / `.listen_selected(ips)`。
+> 现有 `EgmServerBuilder::new(name, version, description)`、`.bearer_token(token)`、`.bind_addr(addr)`、`.instructions(s)`、`.build()`、`EgmServer::serve_http(self)`、`serve_stdio(self)` 必须保持可用（既有演示与证据 01–12 不回归）。`.network(NetworkConfig)` / `.listen_loopback()` / `.listen_all()` / `.listen_selected(ips)` 为网络三模式装配入口；0.3.0 起全部纯 IPv4，`bind_addr` 仅解析 `host:port`。
 
 ## 4. Android / JNI 契约（Android 代理负责实现；Core 不感知 Kotlin）
 
@@ -382,5 +385,6 @@ impl EgmServer {
 - `descriptorJson`：`{name,title?,description,inputSchema,outputSchema?,annotations?,middleware?}`（即 `ToolRegistration` 去掉 handler）。
 - `onToolCall` 返回 JSON 字符串：成功时返回 `data` 载荷（任意 JSON 值，Core 包 `Envelope::success`）；Kotlin 抛异常由 Rust 捕获（pending exception clear）→ `Err(msg)` → Core L2 `INTERNAL` 信封；不得 JNI crash。
 - 跨边界仅 UTF-8 JSON 字符串 + 不透明 `jlong` 句柄；无对象引用泄漏。
-- Kotlin 宿主 API（AAR）：`@EgmTool` 注解、`EgmServer.Builder`（`name` / `version`（默认 `0.2.0`）/ `instructions` / `token` / `networkMode`（默认 `Loopback`）/ `port` / `path` / 审计 / 并发 / 超时 / `addTool`）、`EgmServer.start()/stop()/status()` 等方法；只读属性 `port` / `addr` / `addrs` / `path` / `networkMode` / `bearerToken`。配套类型：`EgmNetworkMode`、`EgmNetworks`（`EgmIpFamily` / `EgmNetworkAddress` / `EgmNetworkInterface`）、`EgmClientPrompt`、`EgmToken`、`EgmTargetProcess`、`EgmStatus`、`EgmException`。详见 Android 代理文档 [`android/egm/README.md`](../android/egm/README.md)。
+- Kotlin 宿主 API（AAR）：`@EgmTool` 注解、`EgmServer.Builder`（`name` / `version`（默认 `0.3.0`）/ `instructions` / `token` / `networkMode`（默认 `Loopback`）/ `port` / `path` / 审计 / 并发 / 超时 / `addTool`）、`EgmServer.start()/stop()/status()` 等方法；只读属性 `port` / `addr` / `addrs`（IPv4 `host:port`）/ `path` / `networkMode` / `bearerToken`。配套类型：`EgmNetworkMode`（`Selected(ips)` 为 IPv4 字面量列表）、`EgmNetworks`（`EgmNetworkAddress` / `EgmNetworkInterface`，仅 IPv4 枚举与校验）、`EgmClientPrompt`、`EgmToken`、`EgmTargetProcess`、`EgmStatus`、`EgmException`。
+- **0.3.0 破坏性变更（Kotlin）**：删除 `EgmIpFamily`；`EgmNetworkAddress` 删除 `family` / `urlHost`，新签名 `data class EgmNetworkAddress(val address: String, val interfaceName: String, val displayName: String, val isLoopback: Boolean)`，`endpoint(port, path)` 直接输出 `http://$address:$port$path`（无方括号）；`EgmNetworks.validateIpLiteral(raw)` 仅接受严格点分十进制 IPv4；`EgmClientPrompt` 在 all 模式过滤 `0.0.0.0`，输出端点全为 IPv4。详见 Android 代理文档 [`android/egm/README.md`](../android/egm/README.md)。
 - 接入场景：普通应用直接嵌入自身进程；LSPosed 模块必须注入目标应用主进程（`EgmTargetProcess`），两种场景分开说明，见 [`docs/LSPOSED.md`](../docs/LSPOSED.md) 与 [`examples/lsposed/`](../examples/lsposed/)。

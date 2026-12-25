@@ -1,9 +1,9 @@
 # EGM 独立复核报告（REVIEW）
 
-> 文档口径：v0.2.0 自检与安全复核见下文「v0.2.0 章节」；其后的 v0.1.0 复核报告（B/M/S 分级、修复记录、产物快照）保留为历史章节，数字与结论对应 0.1.0 构建。
+> 文档口径：**v0.3.0 自检与安全复核（2026-12-25）** 见下文首个章节；其后的 v0.2.0 复核章节与 v0.1.0 复核报告（B/M/S 分级、修复记录、产物快照）均为历史保留章节，数字、结论与 IPv6 双栈描述对应历史构建。
 
-- 复核日期：v0.2.0 复核 2026-12-22（UTC+8）；v0.1.0 复核 2026-12-20（UTC+8）
-- 复核对象：EGM（`/home/user/Doubao/chats/38460822811982338/EGM/`，Rust workspace 0.2.0 + Kotlin AAR 0.2.0 + demo + 文档 + 验收脚本）
+- 复核日期：v0.3.0 复核 2026-12-25（UTC+8）；v0.2.0 复核 2026-12-22（UTC+8）；v0.1.0 复核 2026-12-20（UTC+8）
+- 复核对象：EGM（`/home/user/Doubao/chats/38460822811982338/EGM/`，Rust workspace 0.3.0 + Kotlin AAR 0.3.0 + demo + 文档 + 验收脚本）
 - 复核约束：**全程不使用 adb、不触碰手机**；所有结论以落盘证据/源码/复跑输出为依据，未实测者一律不写成通过。
 - 分级口径：**B 阻塞**（发布前必须处理）/ **M 应修**（本轮应修）/ **S 建议**（可选优化）/ **L 已知限制**（保留并如实记录）。
 - 文档结构：每个问题按 **问题 → 方案 → 状态** 记录；分报告原文见 `docs/review/part-{docs,rust,android,evidence}.md`。
@@ -11,7 +11,85 @@
 
 ---
 
-## v0.2.0 自检与安全复核（2026-12-22）
+## v0.3.0 自检与安全复核（2026-12-25）
+
+- 复核对象：EGM 0.3.0（Rust workspace 0.3.0；AAR `com.elegantgeek.egm:egm:0.3.0`；demo versionName `0.3.0` / versionCode `3`；egm skill V1.3.0）。
+- 复核方法：源码静态核对 + 离线复跑 `cargo build/test/doc/clippy --workspace --offline` + JVM 单测 + 产物/证据复算；本轮未用 adb、未做真机复测。
+- 测试基线：Rust 单测 65（core 21 + host 22 + middleware 22）+ doctest 3，failed=0；JVM 31 例全绿（0 failures / 0 errors）；`verify.sh` PASS=47 / FAIL=0 / WARN=3，`--skip-android` 17 / 0 / 3；证据 604（31/110/7/192/85/179）。
+- 核心变更：**0.3.0 彻底砍掉 IPv6，仅 IPv4**（破坏性变更）；三模式纯 IPv4，无双栈、无 `IPV6_V6ONLY`、无 IPv6 socket 处理与方括号解析。
+
+### 1. 功能核对
+
+| 功能项 | 落地情况 | 依据 |
+| --- | --- | --- |
+| 三网络模式纯 IPv4（互斥，默认 loopback） | ✅ 已落地 | `NetworkMode::Loopback/Selected/All`（`egm-core/src/config.rs`）；Kotlin `EgmNetworkMode`。loopback 只绑 `127.0.0.1`（不再绑 `::1`）；selected 只绑回环 + 勾选 IPv4（去重，空列表退化回环）；all 仅绑 `0.0.0.0` 单 listener（无 `[::]`、无 IPv6 降级） |
+| IPv6 彻底移除 | ✅ 已落地 | 无 `IPV6_V6ONLY` / 无双栈 / 无 IPv6 socket 处理；`bind_unspecified_listeners`、`ipv6_loopback_available` 已删除；`format_socket` 只输出 IPv4 `ip:port`；`bind_http_listener` / `pick_free_port` 的 `host` 仅接受 IPv4 字面量（IPv6 / 方括号 / 主机名 / 空串返回 `InvalidInput`）；端点无方括号 |
+| 统一端口 + 绑定失败整组回滚 | ✅ 已落地 | `egm-host/src/port.rs`：`port=0` 首绑 `:0` 回读、其余同端口；`port>0` 在 `preferred..preferred+4` 递增重试；任一失败已绑监听器随作用域 drop 回滚，错误带 `ip:port` |
+| 多 listener 共享 Router + 优雅关闭 | ✅ 已落地 | 同一 axum Router clone 给全部 listener；watch 通道（`shutdown_tx`）驱动 `with_graceful_shutdown` 关闭全部 listener（`egm-core/src/server.rs`） |
+| 配置推导与校验 | ✅ 已落地 | 配置 `network{mode,selectedIps}`；缺 `network` 由 `bind.address` 推导：`""` / `127.0.0.1` / `localhost` → loopback；`0.0.0.0` → all；其余 → selected 并回灌 IPv4 校验；`::1` / `::` 作为 `bind.address` 在配置解析即报错 |
+| status JSON 纯 IPv4 | ✅ 已落地 | `addrs` 仅 IPv4 `ip:port`：loopback 恰 `["127.0.0.1:P"]`；all 恰 `["0.0.0.0:P"]`；selected = `127.0.0.1:P` + 勾选 IPv4；保留 `mode` / `path` / `addr` / `port` / `endpoint`，不回显 token |
+| 强制 Bearer token | ✅ 已落地 | `auth.enabled=false` 或 `allowAnonymous=true` 时 `start_http` 直接报错；缺省/空白自动生成 `egm_` + base64url(32B)（`TokenVault::generate`）；status JSON 不含 token |
+| Host / DNS-rebinding 防护 | ✅ 已落地 | loopback/selected Host 白名单 = 实际绑定 IPv4 + `localhost`，`evaluate_host` 在 policy 层先于鉴权执行，坏 Host 403；并传 rmcp `with_allowed_hosts`；all 模式 `disable_allowed_hosts()` |
+| Origin 白名单 | ✅ 已落地 | `access.allowedOrigins`；空列表 = 不校验 Origin（沿用 rmcp 默认语义） |
+| Rust API 收敛为 IPv4 | ✅ 已落地 | `BoundHttpListeners.listeners: Vec<(Ipv4Addr, TcpListener)>`；`bind_http_listeners(ips: &[Ipv4Addr], ...)`；`format_socket(ip: Ipv4Addr, port)`；`AccessPolicy::parse_authority` 只支持 `host` / `host:port`；`egm-core` `validate_selected_ip(&str) -> anyhow::Result<Ipv4Addr>`、`resolve_listen_ips() -> anyhow::Result<Vec<Ipv4Addr>>`、`EgmHandler::set_actual_addrs(Vec<SocketAddrV4>)`；`bind_addr` 只按单冒号 host:port 解析，不解析 IPv6；`start_http` 所有模式统一 resolve→bind |
+| Kotlin API 收敛为 IPv4 | ✅ 已落地 | `EgmIpFamily` 已删除；`EgmNetworkAddress(address, interfaceName, displayName, isLoopback)` 删除 `family` / `urlHost`；`endpoint` 无方括号；`EgmNetworks.list()/loopback()/allAddresses()` 仅 IPv4；`validateIpLiteral` 仅 IPv4；`isSelectableAddress` 非 `Inet4Address` 直接 false；`EgmClientPrompt` all 过滤只 `0.0.0.0`；`EgmServer.Builder.version` 默认 `0.3.0`；`EgmStatus.addrs` 仅 IPv4；consumer-rules 删除 `EgmIpFamily` keep |
+| Demo 新 UI | ✅ 已落地（JVM 层外未实测） | 模式单选、按网卡勾选 CheckBox（文案 `接口名 · IPv4地址`，无地址族）、All 风险提示、Start/Stop/复制提示词/复制 Token；后台线程与 `destroyed` / `starting` 并发保护保留；复制提示词 / 脱敏 / 线程保护不变 |
+| LSPosed 说明 | ✅ 已落地（未真机实测） | `docs/LSPOSED.md` 两套场景说明同步 0.3.0 口径；`examples/lsposed/` 模板（compileOnly xposed api，不进 AAR）；`EgmTargetProcess` 提供主进程判断与 Holder 防重复 |
+| 调研文档落地对照 | ✅ 已核对 | `docs/NETWORK-ACCESS.md` §6.9 补「0.3.0 纯 IPv4 落地（已核对源码）」；§1–§5 rmcp 3.16 源码事实未改 |
+
+### 2. 安全自查清单
+
+| # | 自查项 | 结论 | 依据 / 缓解 |
+| --- | --- | --- | --- |
+| S-01 | 强制 token、拒绝匿名 | ✅ | `auth.enabled=false` 或 `auth.allowAnonymous=true` 启动直接报错；不允许匿名访问；token 缺省自动生成高熵 `egm_…` |
+| S-02 | 默认仅回环监听 | ✅ | 默认 `networkMode = Loopback`，只绑 `127.0.0.1`；不默认绑 `0.0.0.0`，无越权默认监听面 |
+| S-03 | All 模式显式开启 + 风险提示 | ✅ | `All` 需用户显式选择；demo 在 All 模式显示风险提示；`docs/LSPOSED.md` / `docs/M3-ANDROID.md` 标注暴露面与可信网络前提 |
+| S-04 | 绑定失败不留半开监听 | ✅ | 任一候选地址绑定失败整组回滚（已绑 listener 释放）；错误信息带具体 `ip:port` 与底层原因；端口一致性在装配层校验，不一致即报错 |
+| S-05 | Selected IPv4 校验过滤非法与特殊地址 | ✅ | `selected` 模式 IP 经 `validate_selected_ip` / `EgmNetworks.validateIpLiteral` 校验：只接受 IPv4 字面量，拒绝 IPv6 / 方括号 / 主机名 / `0.0.0.0` / `169.254.0.0/16`（链路本地）/ `224.0.0.0/4`（组播）/ `255.255.255.255`（广播） |
+| S-06 | 枚举仅 IPv4、跳过不可靠地址 | ✅ | `EgmNetworks` 枚举基于 `NetworkInterface`，不发起 DNS 查询；非 `Inet4Address` 直接跳过；再排除回环、未指定、链路本地、组播、广播；枚举异常返回空列表 |
+| S-07 | Host 白名单先于鉴权执行 | ✅ | 中间件层序 policy → auth → concurrency → rmcp；`evaluate_host` / `evaluate_path` / `evaluate_origin` 在 `policy_layer` 先于 `auth_layer`；Host 白名单同时传给 rmcp `with_allowed_hosts` |
+| S-08 | All 关闭 Host 白名单的权衡 | ✅ 已记录权衡 | All 模式显式 `disable_allowed_hosts()`（policy `allowed_hosts` 留空）；缓解依赖：强制 Bearer token + 可选 Origin 白名单 + 用户显式开启 / UI 与文档风险提示。该权衡属显式放宽，不作为默认行为 |
+| S-09 | Origin 校验语义 | ✅ | `allowedOrigins` 空 = 不校验；需要跨域限制时显式配置白名单；不默认拒绝每一个出现的 Origin |
+| S-10 | token 不泄漏到日志 / 证据 / 状态 / UI | ✅ | status JSON 不含 token；`EgmServer.token()` / `RunningServer::token()` 仅进程内可读；Kotlin 侧 `EgmToken.mask()` 脱敏，demo 只展示脱敏值、完整值由用户主动复制；JVM smoke stdout 不打印 token；证据负载无 token 落盘 |
+| S-11 | 无 IPv6 监听或接受面 | ✅ | 0.3.0 不创建任何 IPv6 listener、不接受 IPv6 字面量绑定、不解析方括号；`addrs` / endpoint / 提示词均纯 IPv4；Host 白名单推导自实际绑定 IPv4 |
+| S-12 | 凭据 / 默认监听无越权 | ✅ | 无硬编码默认 token 对外可用；默认回环；自动生成 token 熵源 `/dev/urandom`（失败退化时间+哈希兜底，见 L-05） |
+
+### 3. 破坏性变更（0.3.0 vs 0.2.0）
+
+- **删除 `EgmIpFamily` 及其 `family` / `urlHost` 字段**：`EgmNetworkAddress` 新签名 `(address, interfaceName, displayName, isLoopback)`；旧接入方若读取地址族或 `urlHost` 需改用纯 IPv4 口径。
+- **删除 Rust 侧 `bind_unspecified_listeners`、`ipv6_loopback_available`**；绑定 / 回读签名改为 `Ipv4Addr` / `SocketAddrV4`：`BoundHttpListeners.listeners: Vec<(Ipv4Addr, TcpListener)>`、`bind_http_listeners(ips: &[Ipv4Addr], ...)`、`set_actual_addrs(Vec<SocketAddrV4>)`；保留的 `bind_http_listener` / `pick_free_port` 的 `host` 参数只接受 IPv4 字面量，传 IPv6 / 主机名直接返回 `InvalidInput`。
+- **拒绝 IPv6 字面量与旧 IPv6 `bind.address`**：selected 不接受 IPv6 / 方括号 / 主机名；`::1` / `::` 作为 `bind.address` 在配置解析即报错；`parse_authority` 只支持 `host` / `host:port`，不再解析 IPv6 authority。
+- **移除 IPv6 监听与双栈**：loopback 不再绑 `::1`；all 不再绑 `[::]`、无 IPv6 降级；`IPV6_V6ONLY` 相关 socket 选项与代码路径删除。
+- **旧证据口径**：`m2-core` 中旧匿名 / 401 / 403 / 503 场景为 v0.1.0 历史快照，未在 0.3.0 重生成（0.2.0 起拒绝 `allowAnonymous` 配置）；`device-smoke-run4` 真机证据对应 v0.1.0 APK。
+
+### 4. 测试覆盖与产物核对
+
+- Rust：`cargo test --workspace --offline` 65 单测 + 3 doctest，failed=0；`build` / `doc` 通过；clippy 0 error（warning 与 0.2.0 基线同类，无新增类别）。
+- JVM：31 例全绿（`JvmSmokeTest` 1 / `RegistryReflectionTest` 13 / `EgmNetworksTest` 6 / `EgmClientPromptTest` 5 / `EgmTargetProcessTest` 3 / `EgmTokenTest` 3）。
+- 产物：AAR 2,702,039 B（sha256 `c86161d9…c7f`）；maven AAR 同摘要；POM 1,087 B（sha256 `ad805d2e…2a028`）；APK 13,684,918 B（sha256 `5e08f7f8…492a11`）；`.so` 9,070,016 B（sha256 `59c785fd…447271`，ELF64/AArch64/DYN，6 JNI 符号）；8 个 maven 校验和一致；metadata latest/release `0.3.0`，versions 含 `0.1.0` + `0.2.0` + `0.3.0`。
+- 证据：604 文件计数不变；jvm-smoke 15 个请求/响应文件被 0.3.0 覆盖重写，目录 18 文件不变；两份 TEST XML 已刷新为 0.3.0 新输出。
+
+### 5. 已知限制 / 未实测项（0.3.0）
+
+| # | 项 | 状态 |
+| --- | --- | --- |
+| L-01 | **0.3.0 真机未复测**：IPv4-only loopback / selected / all 真机连通性、demo 新 UI 装机表现、强制 token 真机行为 | 未实测，待新 APK 装机后复测 |
+| L-02 | LSPosed 注入目标应用主进程未真机实测；`EgmTargetProcess` 进程判断 / 防重复有 JVM 单测覆盖，模板需在实际模块工程验证 | 未实测 |
+| L-03 | `tokenTtlMs`（`auth.tokenTtlMs`）为预留配置项，0.3.0 尚未生效 | 预留未接线 |
+| L-04 | 请求体上限沿用 rmcp 3.16 默认 `max_request_body_bytes = 4 MiB`（超限 413）；未提供应用层可调开关 | 继承默认值 |
+| L-05 | 回环枚举不到时固定 `127.0.0.1`：`EgmNetworks.loopback()` 枚举不到回环接口时退回固定 `127.0.0.1`；token 熵源 `/dev/urandom` 失败退化时间+哈希兜底 | 已文档化兜底 |
+| L-06 | v0.1.0 既有限制沿用：Schema 子集、仅 arm64-v8a、stdio 乱序、无 `tasks/list`、`logging/setLevel` 不派发、批量 JSON-RPC 400、严格头校验、无 `.module`、结构化工输入受限、suspend/vararg 拒绝、脱敏键名子串匹配、审计关闭时拒绝不落审计等 | 见下文 v0.1.0 §5 已知限制 |
+
+### 6. 复核结论
+
+- **B=0 / M=0**：0.3.0 纯 IPv4 三模式、IPv6 移除、强制 token、Host/Origin 防护与绑定回滚均已落地并经自动化测试覆盖；未发现新的阻塞级或应修级问题。
+- 残留项均为已文档化的已知限制（L-01 ~ L-06）与不影响发布的 S/N 级观察项；真机 / LSPosed 端到端验证列入后续复测待办。
+
+---
+
+## v0.2.0 自检与安全复核（历史保留，2026-12-22）
+
+> **历史章节**：以下结论、测试基线与 IPv6 双栈（`::1` / `[::]` / `IPV6_V6ONLY`）描述均对应 v0.2.0 构建；0.3.0 已彻底移除 IPv6，当前口径见上文 v0.3.0 复核章节。
 
 - 复核对象：EGM 0.2.0（Rust workspace 0.2.0；AAR `com.elegantgeek.egm:egm:0.2.0`；demo versionName `0.2.0` / versionCode `2`；egm skill V1.1.0）。
 - 复核方法：源码静态核对 + 离线复跑 `cargo build/test/doc/clippy --workspace --offline` + JVM 单测 + 产物/证据复算；本轮未用 adb、未做真机复测。
@@ -82,7 +160,7 @@
 
 ## v0.1.0 复核报告（历史保留，2026-12-20）
 
-> 以下 §0–§9 为 v0.1.0 复核报告，B/M/S 分级、修复记录与产物快照均对应 0.1.0 构建；0.2.0 口径见上文 v0.2.0 自检与安全复核章节。
+> **历史章节**：以下 §0–§9 为 v0.1.0 复核报告，B/M/S 分级、修复记录与产物快照均对应 0.1.0 构建；当前 0.3.0 口径见上文 v0.3.0 自检与安全复核章节。
 
 ## 0. 结论摘要
 

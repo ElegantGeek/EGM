@@ -18,7 +18,7 @@ stdio / Streamable HTTP 传输。
 - preview → apply：预览不落盘，提交才写入；
 - 宿主能力：强制 Bearer 金库（token 缺省自动生成；轮换预留）、访问策略（Host / 路径 / Origin）、并发闸口、
   环形审计 + JSONL 落盘 + 递归脱敏；
-- 网络三模式：loopback / selected / all，多地址统一端口绑定，失败整组回滚；
+- 网络三模式：loopback / selected / all，纯 IPv4，多地址统一端口绑定，失败整组回滚；
 - 双传输：stdio、Streamable HTTP（端口 `0` 由系统分配并回读）。
 
 ## 快速上手（Rust 嵌入，10 行内）
@@ -36,7 +36,7 @@ let reg = ToolRegistration {
     input_schema: json!({ "type": "object" }), output_schema: None,
     annotations: None, middleware: None, handler,
 };
-let mut builder = EgmServerBuilder::new("egm-embed", "0.2.0", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.3.0", "embedded server")
     .bind_addr("127.0.0.1:0")
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
@@ -61,8 +61,8 @@ cargo run -p egm-core --example rust-embed
 | `bind` | `address` | string | `127.0.0.1` | 绑定地址（兼容旧配置；未提供 `network` 时推导模式） |
 | `bind` | `port` | number | `0` | `0` 表示系统分配并回读；多地址统一端口 |
 | `bind` | `path` | string | `/mcp` | HTTP 路径 |
-| `network` | `mode` | string | `loopback` | `loopback` / `selected` / `all` |
-| `network` | `selectedIps` | string[] | `[]` | 仅 `selected` 允许；勾选 IP 字面量，空列表退化为回环 |
+| `network` | `mode` | string | `loopback` | `loopback` / `selected` / `all`（纯 IPv4） |
+| `network` | `selectedIps` | string[] | `[]` | 仅 `selected` 允许；勾选 IPv4 字面量（去重），空列表退化为回环；拒绝 IPv6 / 方括号 / 主机名 / 特殊地址 |
 | `auth` | `enabled` | bool | `true` | 鉴权开关；0.2.0 起 `false` 启动即报错 |
 | `auth` | `token` | string | 无 | 静态 Bearer token；缺省 / 空白自动生成 `egm_`+base64url(32B) |
 | `auth` | `tokenTtlMs` | number | 无 | **预留未生效**：当前静态 token 不轮换 |
@@ -104,7 +104,7 @@ cargo run -p egm-core --example rust-embed
 - `EgmServer::handler() -> Arc<EgmHandler>` / `EgmServer::registry() -> Arc<SharedRegistry>`
 - `EgmServer::status_json() -> Value` / `EgmServer::token() -> &str`
 - `EgmServer::serve_stdio()` / `EgmServer::serve_http()` / `EgmServer::start_http() -> RunningServer`
-- `RunningServer::{addr, port, addrs, mode, token, status_json, shutdown, wait}`
+- `RunningServer::{addr, port, addrs, mode, token, status_json, shutdown, wait}`（`addrs` 仅 IPv4 `ip:port`，状态 JSON 不回显 token）
 
 ### 注册表描述符
 
@@ -154,5 +154,6 @@ cargo run -p egm-core --example rust-embed
 
 ## 版本与许可证
 
-- 语义化版本：`0.2.0`；
+- 语义化版本：`0.3.0`（纯 IPv4 网络口径；0.3.0 破坏性收口）；
 - 许可证：Apache-2.0。
+- 测试：`cargo test -p egm-core` 21 passed，failed=0（workspace 合计 65 单测 + 3 doctest）。

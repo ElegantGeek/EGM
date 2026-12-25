@@ -1,6 +1,6 @@
 # egm-host
 
-EGM 宿主层 SDK：多地址统一端口绑定（loopback / selected / all，失败整组回滚）、访问策略（Host / 路径 / Origin）、
+EGM 宿主层 SDK：多地址统一端口绑定（loopback / selected / all，纯 IPv4，失败整组回滚）、访问策略（Host / 路径 / Origin）、
 审计环形日志（JSONL 持久化 + 脱敏）、Bearer 令牌保险库（只存摘要、常量时间比对；轮换预留）、并发在途闸门。
 契约见 `docs/INTERFACES.md` §2、`docs/SPEC.md` §7。
 
@@ -16,17 +16,18 @@ EGM 宿主层 SDK：多地址统一端口绑定（loopback / selected / all，�
 
 ## 公共 API 摘要
 
-- `pick_free_port(host) -> io::Result<u16>`
-- `bind_http_listener(host, preferred_port, max_tries) -> io::Result<(TcpListener, SocketAddr)>`
-- `bind_http_listeners(ips, preferred_port, max_tries) -> Result<BoundHttpListeners, BindError>`
-- `bind_unspecified_listeners(preferred_port, max_tries) -> Result<BoundHttpListeners, BindError>`
-- `ipv6_loopback_available() -> bool`
+- `pick_free_port(host) -> io::Result<u16>`（`host` 仅接受 IPv4 字面量）
+- `bind_http_listener(host, preferred_port, max_tries) -> io::Result<(TcpListener, SocketAddr)>`（`host` 仅接受 IPv4 字面量；IPv6 / 方括号 / 主机名 / 空串返回 `InvalidInput`）
+- `bind_http_listeners(ips: &[Ipv4Addr], preferred_port, max_tries) -> Result<BoundHttpListeners, BindError>`
+- `format_socket(ip: Ipv4Addr, port) -> String`（仅 `ip:port`，无方括号）
+- `BoundHttpListeners { listeners: Vec<(Ipv4Addr, TcpListener)>, port: u16 }`
+- 0.3.0 已删除 `bind_unspecified_listeners` 与 `ipv6_loopback_available`；无 IPv6 / 双栈 / 降级分支。
 - `AccessPolicy::new(cfg)`；`evaluate_path(path)`、`evaluate_host(host)`、`evaluate_origin(origin)`
 - `AuditStore::new(ring_size, persist_path)`；`record(kind, method, detail)`、`record_entry(entry)`、
   `tail(limit)`、`len()`、`capacity()`、`flush()`、`redact_json(v)`
 - `TokenVault::new(ttl_ms, grace_ms)`、`from_static(token)`、`generate()`、`digest_of(token)`、
   `issue(client_name)`、`verify(token)`、`rotate()`、`records()`、`save(path)`、`load(path)`
-  （`issue` / `rotate` / 宽限轮换为预留路径，0.2.0 静态 token 不轮换）
+  （`issue` / `rotate` / 宽限轮换为预留路径，当前静态 token 不轮换）
 - `ConcurrencyGate::new(max)`；`try_acquire()`、`max()`、`in_flight()`
 
 ## 快速上手
@@ -50,7 +51,7 @@ assert!(policy.evaluate_path("/mcp/files/x").is_ok());
 let gate = ConcurrencyGate::new(16);
 let _permit = gate.try_acquire().unwrap();
 
-// 令牌保险库（只落摘要；issue/rotate 轮换为预留路径，0.2.0 静态 token 不轮换）
+// 令牌保险库（只落摘要；issue/rotate 轮换为预留路径，当前静态 token 不轮换）
 let vault = TokenVault::new(None, 60_000);
 let token = vault.issue("demo-client");
 assert!(vault.verify(&token));
@@ -96,4 +97,4 @@ let _seq = audit.record(AuditEventKind::ToolCall, "demo", serde_json::json!({"n"
 cargo test -p egm-host
 ```
 
-0.2.0 单测 21 passed（端口回读/递增尝试、多 listener 统一端口与失败回滚、路径 / Host / Origin 策略、环形覆盖+落盘回载+脱敏、令牌生成/校验/只存摘要、并发上限与在途计数），failed=0。
+0.3.0 单测 22 passed（端口回读/递增尝试、旧辅助函数 host 仅接受 IPv4 字面量、多 listener 统一端口与失败回滚、路径 / Host / Origin 策略、环形覆盖+落盘回载+脱敏、令牌生成/校验/只存摘要、并发上限与在途计数），failed=0。版本 `0.3.0`（Apache-2.0，纯 IPv4）。

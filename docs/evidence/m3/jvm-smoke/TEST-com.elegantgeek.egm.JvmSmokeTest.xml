@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.elegantgeek.egm.JvmSmokeTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-22T14:43:35.172Z" hostname="vefaas-y76cswiu-4vfrs5sn4x-dcl8auo3que76sioop80-sandbox" time="1.998">
+<testsuite name="com.elegantgeek.egm.JvmSmokeTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-25T02:31:24.220Z" hostname="vefaas-y76cswiu-dchfv876yu-dcmt29031r0gk2si9cng-sandbox" time="2.131">
   <properties/>
-  <testcase name="jvmSmoke" classname="com.elegantgeek.egm.JvmSmokeTest" time="1.998"/>
-  <system-out><![CDATA[[smoke] server up port=40183 mode=loopback addrs=[127.0.0.1:40183, [::1]:40183]
+  <testcase name="jvmSmoke" classname="com.elegantgeek.egm.JvmSmokeTest" time="2.131"/>
+  <system-out><![CDATA[[smoke] server up port=36031 mode=loopback addrs=[127.0.0.1:36031]
 [smoke] initialize -> HTTP 200 :: data: 
 id: 0
 retry: 3000
@@ -28,7 +28,7 @@ id: 0/3
 retry: 3000
 
 data: {"jsonrpc":"2.0","id":5,"result":{"content":[{"type":"text","text":"{\"data\":null,\"error\":{\"code\":\"INTERNAL\",\"diagnostics\":null,\"issuesTruncated\":false,\"m
-[smoke] PASS: server stopped, port 40183 released
+[smoke] PASS: server stopped, port 36031 released
 ]]></system-out>
   <system-err><![CDATA[java.lang.IllegalStateException: smoke-boom
 	at com.elegantgeek.egm.JvmSmokeTest$TestTools.failing(JvmSmokeTest.kt:40)

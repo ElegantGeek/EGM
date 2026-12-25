@@ -7,7 +7,7 @@ import org.json.JSONObject
  *
  * @property addr 实际监听主地址；未启动为 null。
  * @property port 实际监听端口（端口回读，不等于配置端口）；未启动为 null。
- * @property addrs 实际绑定的全部 socket 地址串（`host:port` 或 `[::1]:port`）；缺省时由 [addr] + [port] 回退单元素。
+ * @property addrs 实际绑定的全部 socket 地址串（IPv4 `host:port`）；缺省时由 [addr] + [port] 回退单元素。
  * @property mode 监听网卡模式（`loopback` / `selected` / `all`）；未上报为 null。
  * @property path MCP 端点路径；未上报为 null。
  * @property running 是否在运行。
