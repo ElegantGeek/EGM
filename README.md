@@ -5,7 +5,7 @@
 - 协议底座：官方 Rust SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) 3.16（server 侧），不自研 JSON-RPC / schema / 传输，不 fork rmcp。
 - 形态：4 个 Rust crate（core / middleware / host / jni）+ 1 个 Kotlin AAR（`com.elegantgeek.egm:egm`）+ 验证用例（Rust demo server、Android demo APK、interop 对照探针、LSPosed 接入模板）。
 - 许可证：Apache-2.0；版本 `0.3.0`（Rust workspace / Android AAR / demo APK 同版本；demo `versionName 0.3.0` / `versionCode 3`）。
-- 网络口径：**纯 IPv4**（0.3.0 破坏性变更，已移除 IPv6 / 双栈 / 方括号解析）；`egm` skill `V1.3.0`。
+- 网络口径：**纯 IPv4**（0.3.0 破坏性变更，已移除 IPv6 / 双栈 / 方括号解析）；`egm` skill `V1.3.1`。
 - 仓库：[github.com/ElegantGeek/EGM](https://github.com/ElegantGeek/EGM)（Releases 提供 AAR / maven / demo APK / 源码包；已发布最新仍为 v0.2.0，0.3.0 尚未发版）。
 
 ## 特性
@@ -305,7 +305,7 @@ CLI 参数：`--transport stdio|http`、`--addr <host:port>`、`--token <token>`
 | [`docs/MT-MCP-解剖.md`](docs/MT-MCP-解剖.md) | MT MCP 客户端反编译解剖与增强字段来源。 |
 | [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md) | M4 独立验收结果（日期、通过/失败、摘要、证据索引、未实测项）。 |
 | [`docs/SKILL-DEV.md`](docs/SKILL-DEV.md) | EGM Skill 开发文档（交接版）：面向另一个对话的 `egm` skill 开发任务书与事实底座。 |
-| [`skills/egm/SKILL.md`](skills/egm/SKILL.md) | 执行 AI 用的 `egm` skill（EGS V3.7.0 规范，V1.3.0）：装前 MCP 端口档案前置、Android / Rust 接入、写工具、配置、构建、验证、排障。 |
+| [`skills/egm/SKILL.md`](skills/egm/SKILL.md) | 执行 AI 用的 `egm` skill（EGS V3.7.0 规范，V1.3.1）：装前 MCP 端口档案前置、Android / Rust 接入、写工具、配置、构建、验证、排障。 |
 | [`examples/README.md`](examples/README.md) | 验证用例索引（用途 / 命令 / 预期输出 / 证据）。 |
 | [`examples/lsposed/`](examples/lsposed/) | LSPosed 模块接入模板（`EgmLsposedEntry.kt`，不随 AAR 编译）；说明见 [`docs/LSPOSED.md`](docs/LSPOSED.md)。 |
 | [`docs/evidence/`](docs/evidence/) | 全部落盘证据（请求 / 响应 / 头 / 测试报告 / 对照 JSON）。 |
@@ -343,7 +343,7 @@ EGM/
 
 ## 版本与发布
 
-- 当前版本：SDK `0.3.0`（Rust workspace / Android AAR / demo APK；demo `versionName 0.3.0` / `versionCode 3`）；`egm` skill `V1.3.0`（`skills/egm/SKILL.md`）。
+- 当前版本：SDK `0.3.0`（Rust workspace / Android AAR / demo APK；demo `versionName 0.3.0` / `versionCode 3`）；`egm` skill `V1.3.1`（`skills/egm/SKILL.md`）。
 - 仓库：<https://github.com/ElegantGeek/EGM>（main）
 - 已发布最新：[v0.3.0 · EGM 0.3.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.3.0)（纯 IPv4；资产 `EGM-0.3.0.aar`、`EGM-0.3.0-demo.apk`、`EGM-0.3.0-maven.zip`、`EGM-0.3.0-src.tar.gz`、`EGM-CHANGELOG-v0.3.0.md`、`EGM-SHA256SUMS-v0.3.0.txt`）。
 - 历史发布：[v0.2.0 · EGM 0.2.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.2.0)（双栈历史版；资产 `EGM-0.2.0.aar`、`EGM-0.2.0-demo.apk`、`EGM-0.2.0-maven.zip`、`EGM-0.2.0-src.tar.gz`、`EGM-CHANGELOG-v0.2.0.md`、`EGM-SHA256SUMS-v0.2.0.txt`）。
