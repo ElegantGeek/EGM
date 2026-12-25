@@ -69,7 +69,10 @@ pub struct NetworkConfig {
 
 impl Default for NetworkConfig {
     fn default() -> Self {
-        Self { mode: NetworkMode::Loopback, selected_ips: Vec::new() }
+        Self {
+            mode: NetworkMode::Loopback,
+            selected_ips: Vec::new(),
+        }
     }
 }
 
@@ -83,7 +86,11 @@ impl NetworkConfig {
             "0.0.0.0" => NetworkMode::All,
             _ => NetworkMode::Selected,
         };
-        let selected_ips = if mode == NetworkMode::Selected { vec![a.to_string()] } else { Vec::new() };
+        let selected_ips = if mode == NetworkMode::Selected {
+            vec![a.to_string()]
+        } else {
+            Vec::new()
+        };
         Self { mode, selected_ips }
     }
 }
@@ -95,17 +102,21 @@ impl NetworkConfig {
 /// 链路本地（`169.254.0.0/16`）、多播（`224.0.0.0/4`）、广播（`255.255.255.255`）。
 pub fn validate_selected_ip(raw: &str) -> anyhow::Result<std::net::Ipv4Addr> {
     let trimmed = raw.trim();
-    let ip: std::net::Ipv4Addr = trimmed.parse().map_err(|_| {
-        anyhow::anyhow!("invalid selected IP '{raw}': expected an IPv4 literal")
-    })?;
+    let ip: std::net::Ipv4Addr = trimmed
+        .parse()
+        .map_err(|_| anyhow::anyhow!("invalid selected IP '{raw}': expected an IPv4 literal"))?;
     if ip.is_unspecified() {
-        anyhow::bail!("selected IP '{raw}' is unspecified (use network.mode=all explicitly to listen on all interfaces)");
+        anyhow::bail!(
+            "selected IP '{raw}' is unspecified (use network.mode=all explicitly to listen on all interfaces)"
+        );
     }
     if ip.is_multicast() {
         anyhow::bail!("selected IP '{raw}' is a multicast address");
     }
     if ip.is_link_local() {
-        anyhow::bail!("selected IP '{raw}' is link-local (169.254.0.0/16) and cannot be safely bound");
+        anyhow::bail!(
+            "selected IP '{raw}' is link-local (169.254.0.0/16) and cannot be safely bound"
+        );
     }
     if ip == std::net::Ipv4Addr::BROADCAST {
         anyhow::bail!("selected IP '{raw}' is a broadcast address");
@@ -151,24 +162,6 @@ impl Default for AccessConfig {
     }
 }
 
-/// 审计配置。
-#[derive(Debug, Clone)]
-pub struct AuditConfig {
-    pub enabled: bool,
-    pub ring_size: usize,
-    pub persist_path: Option<std::path::PathBuf>,
-}
-
-impl Default for AuditConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            ring_size: 1024,
-            persist_path: None,
-        }
-    }
-}
-
 /// 会话配置。
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -187,58 +180,6 @@ impl Default for SessionConfig {
     }
 }
 
-/// 中间件配置。
-#[derive(Debug, Clone)]
-pub struct MiddlewareConfig {
-    pub pagination_default_limit: u32,
-    pub optimistic_lock: bool,
-    pub preview_default: bool,
-    pub schema_validation: bool,
-}
-
-impl Default for MiddlewareConfig {
-    fn default() -> Self {
-        Self {
-            pagination_default_limit: 50,
-            optimistic_lock: true,
-            preview_default: true,
-            schema_validation: true,
-        }
-    }
-}
-
-/// 配额配置。
-#[derive(Debug, Clone)]
-pub struct QuotaConfig {
-    pub max_issues: usize,
-    pub max_issues_codepoints: usize,
-}
-
-impl Default for QuotaConfig {
-    fn default() -> Self {
-        Self {
-            max_issues: 32,
-            max_issues_codepoints: 16_384,
-        }
-    }
-}
-
-/// 元工具开关。
-#[derive(Debug, Clone)]
-pub struct MetaToolsConfig {
-    pub status_enabled: bool,
-    pub audit_tail_enabled: bool,
-}
-
-impl Default for MetaToolsConfig {
-    fn default() -> Self {
-        Self {
-            status_enabled: true,
-            audit_tail_enabled: true,
-        }
-    }
-}
-
 /// EGM 全量运行配置。
 #[derive(Debug, Clone)]
 pub struct EgmConfig {
@@ -253,11 +194,7 @@ pub struct EgmConfig {
     pub network: NetworkConfig,
     pub auth: AuthConfig,
     pub access: AccessConfig,
-    pub audit: AuditConfig,
     pub session: SessionConfig,
-    pub middleware: MiddlewareConfig,
-    pub quota: QuotaConfig,
-    pub meta_tools: MetaToolsConfig,
     pub tasks_enabled: bool,
     pub elicitation_enabled: bool,
 }
@@ -275,11 +212,7 @@ impl Default for EgmConfig {
             network: NetworkConfig::default(),
             auth: AuthConfig::default(),
             access: AccessConfig::default(),
-            audit: AuditConfig::default(),
             session: SessionConfig::default(),
-            middleware: MiddlewareConfig::default(),
-            quota: QuotaConfig::default(),
-            meta_tools: MetaToolsConfig::default(),
             tasks_enabled: false,
             elicitation_enabled: true,
         }
@@ -313,12 +246,11 @@ impl EgmConfig {
     /// `network{mode,selectedIps}`（v0.2.0：`loopback`|`selected`|`all`，缺省由 `bind.address` 推导）、
     /// `auth{enabled,token,tokenTtlMs,gracePeriodMs,allowAnonymous}`（v0.2.0 起匿名被拒绝，仅用于显式报错）、
     /// `access{whitelistPaths,allowedOrigins}`、
-    /// `audit{enabled,ringSize,persistPath}`、
     /// `session{maxConcurrent,idleTimeoutMs,shutdownTimeoutMs}`、
-    /// `middleware{paginationDefaultLimit,optimisticLock,previewDefault,schemaValidation}`、
-    /// `quota{maxIssues,maxIssuesCodepoints}`、
-    /// `metaTools{statusEnabled,auditTailEnabled}`、`tasks{enabled}`、
+    /// `tasks{enabled}`、
     /// `elicitation{enabled}`、`transport`。
+    ///
+    /// 未知配置键忽略，不生效。
     pub fn from_json_str(json: &str) -> anyhow::Result<Self> {
         let root: Value = serde_json::from_str(json)?;
         let mut cfg = EgmConfig::default();
@@ -359,9 +291,13 @@ impl EgmConfig {
         if let Some(net) = obj(&root, "network") {
             let mode = match net.get("mode") {
                 Some(v) => {
-                    let m = v.as_str().ok_or_else(|| anyhow::anyhow!("network.mode must be a string"))?;
+                    let m = v
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("network.mode must be a string"))?;
                     NetworkMode::parse(m).ok_or_else(|| {
-                        anyhow::anyhow!("unknown network.mode '{m}' (expected loopback|selected|all)")
+                        anyhow::anyhow!(
+                            "unknown network.mode '{m}' (expected loopback|selected|all)"
+                        )
                     })?
                 }
                 None => cfg.network.mode,
@@ -370,16 +306,18 @@ impl EgmConfig {
             match net.get("selectedIps") {
                 Some(v) => {
                     if mode != NetworkMode::Selected {
-                        anyhow::bail!("network.selectedIps is only valid when network.mode=selected");
+                        anyhow::bail!(
+                            "network.selectedIps is only valid when network.mode=selected"
+                        );
                     }
-                    let arr = v
-                        .as_array()
-                        .ok_or_else(|| anyhow::anyhow!("network.selectedIps must be an array of IP strings"))?;
+                    let arr = v.as_array().ok_or_else(|| {
+                        anyhow::anyhow!("network.selectedIps must be an array of IP strings")
+                    })?;
                     let mut out = Vec::with_capacity(arr.len());
                     for item in arr {
-                        let s = item
-                            .as_str()
-                            .ok_or_else(|| anyhow::anyhow!("network.selectedIps entries must be strings"))?;
+                        let s = item.as_str().ok_or_else(|| {
+                            anyhow::anyhow!("network.selectedIps entries must be strings")
+                        })?;
                         out.push(validate_selected_ip(s)?.to_string());
                     }
                     cfg.network.selected_ips = out;
@@ -406,8 +344,10 @@ impl EgmConfig {
                 cfg.auth.token = Some(t.to_string());
             }
             cfg.auth.token_ttl_ms = get_u64(auth, "tokenTtlMs");
-            cfg.auth.grace_period_ms = get_u64(auth, "gracePeriodMs").unwrap_or(cfg.auth.grace_period_ms);
-            cfg.auth.allow_anonymous = get_bool(auth, "allowAnonymous").unwrap_or(cfg.auth.allow_anonymous);
+            cfg.auth.grace_period_ms =
+                get_u64(auth, "gracePeriodMs").unwrap_or(cfg.auth.grace_period_ms);
+            cfg.auth.allow_anonymous =
+                get_bool(auth, "allowAnonymous").unwrap_or(cfg.auth.allow_anonymous);
         }
 
         if let Some(access) = obj(&root, "access") {
@@ -425,16 +365,6 @@ impl EgmConfig {
             }
         }
 
-        if let Some(audit) = obj(&root, "audit") {
-            cfg.audit.enabled = get_bool(audit, "enabled").unwrap_or(cfg.audit.enabled);
-            if let Some(ring) = audit.get("ringSize").and_then(|v| v.as_u64()) {
-                cfg.audit.ring_size = ring as usize;
-            }
-            if let Some(path) = audit.get("persistPath").and_then(|v| v.as_str()) {
-                cfg.audit.persist_path = Some(std::path::PathBuf::from(path));
-            }
-        }
-
         if let Some(session) = obj(&root, "session") {
             if let Some(n) = session.get("maxConcurrent").and_then(|v| v.as_u64()) {
                 cfg.session.max_concurrent = n as usize;
@@ -445,29 +375,6 @@ impl EgmConfig {
             if let Some(n) = session.get("shutdownTimeoutMs").and_then(|v| v.as_u64()) {
                 cfg.session.shutdown_timeout_ms = n;
             }
-        }
-
-        if let Some(mw) = obj(&root, "middleware") {
-            if let Some(n) = mw.get("paginationDefaultLimit").and_then(|v| v.as_u64()) {
-                cfg.middleware.pagination_default_limit = n as u32;
-            }
-            cfg.middleware.optimistic_lock = get_bool(mw, "optimisticLock").unwrap_or(cfg.middleware.optimistic_lock);
-            cfg.middleware.preview_default = get_bool(mw, "previewDefault").unwrap_or(cfg.middleware.preview_default);
-            cfg.middleware.schema_validation = get_bool(mw, "schemaValidation").unwrap_or(cfg.middleware.schema_validation);
-        }
-
-        if let Some(quota) = obj(&root, "quota") {
-            if let Some(n) = quota.get("maxIssues").and_then(|v| v.as_u64()) {
-                cfg.quota.max_issues = n as usize;
-            }
-            if let Some(n) = quota.get("maxIssuesCodepoints").and_then(|v| v.as_u64()) {
-                cfg.quota.max_issues_codepoints = n as usize;
-            }
-        }
-
-        if let Some(meta) = obj(&root, "metaTools") {
-            cfg.meta_tools.status_enabled = get_bool(meta, "statusEnabled").unwrap_or(cfg.meta_tools.status_enabled);
-            cfg.meta_tools.audit_tail_enabled = get_bool(meta, "auditTailEnabled").unwrap_or(cfg.meta_tools.audit_tail_enabled);
         }
 
         if let Some(tasks) = obj(&root, "tasks") {
@@ -513,7 +420,7 @@ impl EgmConfig {
 // 向后兼容：M1/M2 旧配置（链式构造），转换为 EgmConfig。
 // ---------------------------------------------------------------------------
 
-/// 旧版服务器配置（兼容既有演示与 M1/M2 证据链路）。
+/// 旧版服务器配置（兼容既有演示与既有证据链路）。
 #[derive(Debug, Clone)]
 pub struct EgmServerConfig {
     pub name: String,
@@ -522,7 +429,6 @@ pub struct EgmServerConfig {
     pub instructions: Option<String>,
     pub bearer_token: Option<String>,
     pub bind_addr: String,
-    pub audit_capacity: usize,
 }
 
 impl Default for EgmServerConfig {
@@ -534,13 +440,16 @@ impl Default for EgmServerConfig {
             instructions: None,
             bearer_token: None,
             bind_addr: "127.0.0.1:7310".to_string(),
-            audit_capacity: 1024,
         }
     }
 }
 
 impl EgmServerConfig {
-    pub fn new(name: impl Into<String>, version: impl Into<String>, description: impl Into<String>) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        version: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
         Self {
             name: name.into(),
             version: version.into(),
@@ -561,11 +470,6 @@ impl EgmServerConfig {
 
     pub fn with_instructions(mut self, instructions: impl Into<String>) -> Self {
         self.instructions = Some(instructions.into());
-        self
-    }
-
-    pub fn with_audit_capacity(mut self, capacity: usize) -> Self {
-        self.audit_capacity = capacity;
         self
     }
 
@@ -590,10 +494,6 @@ impl EgmServerConfig {
             bind_port: port,
             network,
             auth,
-            audit: AuditConfig {
-                ring_size: self.audit_capacity,
-                ..AuditConfig::default()
-            },
             ..EgmConfig::default()
         }
     }
@@ -611,6 +511,21 @@ mod tests {
         }"#;
         let cfg = EgmConfig::from_json_str(json).unwrap();
         assert!(cfg.tasks_enabled);
+        assert!(cfg.elicitation_enabled);
+    }
+
+    #[test]
+    fn unknown_config_keys_are_ignored() {
+        let json = r#"{
+            "audit": { "enabled": true, "ringSize": 16, "persistPath": "/tmp/egm-old.jsonl" },
+            "middleware": { "paginationDefaultLimit": 10, "optimisticLock": true, "previewDefault": true, "schemaValidation": true },
+            "quota": { "maxIssues": 8, "maxIssuesCodepoints": 256 },
+            "metaTools": { "statusEnabled": false, "auditTailEnabled": false }
+        }"#;
+        let cfg = EgmConfig::from_json_str(json).unwrap();
+        // 旧字段作为未知键忽略：不报错、不改变默认会话/任务/ elicitation 值。
+        assert_eq!(cfg.session.max_concurrent, 16);
+        assert!(!cfg.tasks_enabled);
         assert!(cfg.elicitation_enabled);
     }
 
@@ -648,17 +563,31 @@ mod tests {
     #[test]
     fn network_rejects_invalid_mode_and_risky_selected_ips() {
         assert!(EgmConfig::from_json_str(r#"{"network":{"mode":"bogus"}}"#).is_err());
-        assert!(EgmConfig::from_json_str(r#"{"network":{"mode":"all","selectedIps":["127.0.0.2"]}}"#).is_err());
+        assert!(
+            EgmConfig::from_json_str(r#"{"network":{"mode":"all","selectedIps":["127.0.0.2"]}}"#)
+                .is_err()
+        );
         for bad in [
-            "not-an-ip", "0.0.0.0", "::", "::1", "fe80::1", "2001:db8::1", "[::1]",
-            "169.254.1.1", "224.0.0.1", "255.255.255.255",
+            "not-an-ip",
+            "0.0.0.0",
+            "::",
+            "::1",
+            "fe80::1",
+            "2001:db8::1",
+            "[::1]",
+            "169.254.1.1",
+            "224.0.0.1",
+            "255.255.255.255",
         ] {
             assert!(validate_selected_ip(bad).is_err(), "应拒绝 {bad}");
         }
         // 旧地址推导为 Selected 时，IPv6 / 方括号写法必须报错。
         assert!(EgmConfig::from_json_str(r#"{"bind":{"address":"::1"}}"#).is_err());
         assert!(EgmConfig::from_json_str(r#"{"bind":{"address":"::"}}"#).is_err());
-        assert_eq!(validate_selected_ip(" 192.168.1.5 ").unwrap().to_string(), "192.168.1.5");
+        assert_eq!(
+            validate_selected_ip(" 192.168.1.5 ").unwrap().to_string(),
+            "192.168.1.5"
+        );
     }
 
     #[test]

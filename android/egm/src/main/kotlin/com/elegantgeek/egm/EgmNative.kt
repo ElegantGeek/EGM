@@ -1,7 +1,7 @@
 package com.elegantgeek.egm
 
 /**
- * JNI 桥面对象。符号契约见 docs/INTERFACES.md §4：
+ * JNI 桥面对象。符号契约：
  * `Java_com_elegantgeek_egm_EgmNative_{create,registerTool,start,stop,status,destroy}`。
  *
  * 跨边界只传 UTF-8 JSON 字符串 + 不透明 jlong 句柄；无 Kotlin/Java 对象引用跨边界泄漏。
@@ -12,10 +12,10 @@ internal object EgmNative {
         System.loadLibrary("egm_jni")
     }
 
-    /** 构造实例。configJson 为 SPEC §10 配置对象；callback 为工具回调。返回句柄 >0，失败返回 0。 */
+    /** 构造实例。configJson 为服务配置对象；callback 为工具回调。返回句柄 >0，失败返回 0。 */
     external fun create(configJson: String, callback: EgmToolCallback): Long
 
-    /** 注册工具描述（descriptorJson 见 INTERFACES §4）。须在 start 之前调用。 */
+    /** 注册工具描述（descriptorJson）。须在 start 之前调用。 */
     external fun registerTool(handle: Long, descriptorJson: String)
 
     /** 阻塞至监听就绪后返回；失败由 status 或 Java 异常报告。 */

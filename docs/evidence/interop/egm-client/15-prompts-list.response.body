@@ -1,7 +1,0 @@
-data: 
-id: 0/8
-retry: 3000
-
-data: {"jsonrpc":"2.0","id":14,"result":{"prompts":[{"name":"demo_summarize","description":"把主题压缩成简短摘要。","arguments":[{"name":"topic","description":"要总结的主题"}]}]}}
-id: 1/8
-

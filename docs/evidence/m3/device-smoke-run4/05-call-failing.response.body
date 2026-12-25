@@ -1,7 +1,0 @@
-data: 
-id: 0/3
-retry: 3000
-
-data: {"jsonrpc":"2.0","id":5,"result":{"content":[{"type":"text","text":"{\"data\":null,\"error\":{\"code\":\"INTERNAL\",\"diagnostics\":null,\"issuesTruncated\":false,\"message\":\"jni call_method 失败: Java exception was thrown; pending=Some(\\\"com.elegantgeek.egm.EgmException: tool 'demo_failing' failed: java.lang.IllegalStateException: demo_failing: 预期内的工具异常（错误路径验证）\\\")\",\"recoverable\":false,\"retrySameArguments\":false,\"severity\":\"fatal\"},\"nextActions\":[],\"ok\":false}"}],"structuredContent":{"data":null,"error":{"code":"INTERNAL","diagnostics":null,"issuesTruncated":false,"message":"jni call_method 失败: Java exception was thrown; pending=Some(\"com.elegantgeek.egm.EgmException: tool 'demo_failing' failed: java.lang.IllegalStateException: demo_failing: 预期内的工具异常（错误路径验证）\")","recoverable":false,"retrySameArguments":false,"severity":"fatal"},"nextActions":[],"ok":false},"isError":true}}
-id: 1/3
-

@@ -1,2 +1,0 @@
-data: {"jsonrpc":"2.0","id":5,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"private","contents":[{"uri":"resource://demo/hello","mimeType":"text/plain","text":"hello from EGM demo"}]}}
-

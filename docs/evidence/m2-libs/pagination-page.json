@@ -1,9 +1,0 @@
-{
-  "items": [4, 5, 6, 7],
-  "pagination": {
-    "cursor": "eyJvZmZzZXQiOjgsImxpbWl0Ijo0LCJmaW5nZXJwcmludCI6ImE5YmMxMjM0NTY3ODkwZWYifQ",
-    "hasMore": true,
-    "incomplete": false,
-    "limit": 4
-  }
-}

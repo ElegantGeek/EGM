@@ -1,7 +1,0 @@
-HTTP/1.1 403
-content-type: application/json
-connection: close
-content-length: 156
-date: Sun, 20 Dec 2026 12:53:45 GMT
-
-[elapsed_ms=2]

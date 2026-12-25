@@ -3,9 +3,9 @@ name = "egm-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "EGM protocol core: MCP server kernel over rmcp 3.x (server side only)"
+description = "EGM protocol core: pure MCP server SDK over rmcp 3.x (server side only)"
 readme = "README.md"
-keywords = ["mcp", "modelcontextprotocol", "rpc", "server", "middleware"]
+keywords = ["mcp", "modelcontextprotocol", "rpc", "server"]
 categories = ["Network Programming", "Web Programming"]
 
 [lib]
@@ -20,6 +20,5 @@ tokio.workspace = true
 anyhow.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 
-# 并行工作包（契约见 docs/INTERFACES.md §1/§2）：Core 内部模块薄转发这两个 crate。
-egm-middleware = { path = "../egm-middleware", version = "0.3.0" }
-egm-host = { path = "../egm-host", version = "0.3.0" }
+# Core 内部模块薄转发 egm-host crate。
+egm-host = { path = "../egm-host", version = "0.4.0" }

@@ -8,13 +8,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+use rmcp::model::CallToolResult;
 use serde_json::Value;
 
-/// 工具调用异步返回值。
-pub type ToolFuture = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
+/// 工具调用异步返回值：成功为原生 MCP `CallToolResult`，`Err(msg)` 由 Core 映射为
+/// `isError = true` 的文本结果。
+pub type ToolFuture = Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>;
 
-/// 工具回调：入参为 arguments JSON；`Ok(data)` 由 Core 包 `Envelope::success`，
-/// `Err(msg)` 映射 L2 `INTERNAL` 信封。
+/// 工具回调：入参为 arguments JSON；`Ok(result)` 原样作为 MCP 工具结果返回，
+/// `Err(msg)` 映射为原生错误结果（文本内容携带 msg）。
 pub type ToolHandler = Arc<dyn Fn(Value) -> ToolFuture + Send + Sync>;
 
 /// 工具登记描述符（JNI `descriptorJson` 去掉 handler 即此结构）。
@@ -25,7 +27,6 @@ pub struct ToolRegistration {
     pub input_schema: Value,
     pub output_schema: Option<Value>,
     pub annotations: Option<Value>,
-    pub middleware: Option<Value>,
     pub handler: ToolHandler,
 }
 
@@ -38,13 +39,12 @@ pub struct ToolEntry {
     pub input_schema: Value,
     pub output_schema: Option<Value>,
     pub annotations: Option<Value>,
-    pub middleware: Option<Value>,
     pub(crate) handler: ToolHandler,
 }
 
 impl ToolEntry {
     /// 触发工具回调（异步）。
-    pub async fn call(&self, args: Value) -> Result<Value, String> {
+    pub async fn call(&self, args: Value) -> Result<CallToolResult, String> {
         (self.handler)(args).await
     }
 }
@@ -112,15 +112,10 @@ impl SharedRegistry {
 
     /// 校验工具名：snake_case（`^[a-z][a-z0-9_]*$`）；重名返回 Err。
     pub fn register_tool(&self, reg: ToolRegistration) -> anyhow::Result<()> {
-        let valid = reg
-            .name
-            .chars()
-            .enumerate()
-            .all(|(_i, c)| match c {
-                'a'..='z' | '0'..='9' | '_' => true,
-                _ => false,
-            })
-            && reg.name.starts_with(|c: char| c.is_ascii_lowercase())
+        let valid = reg.name.chars().enumerate().all(|(_i, c)| match c {
+            'a'..='z' | '0'..='9' | '_' => true,
+            _ => false,
+        }) && reg.name.starts_with(|c: char| c.is_ascii_lowercase())
             && !reg.name.is_empty();
         if !valid {
             anyhow::bail!("invalid tool name (snake_case required): {}", reg.name);
@@ -136,7 +131,6 @@ impl SharedRegistry {
             input_schema: reg.input_schema,
             output_schema: reg.output_schema,
             annotations: reg.annotations,
-            middleware: reg.middleware,
             handler: reg.handler,
         };
         inner.tools.insert(reg.name, entry);
@@ -151,7 +145,12 @@ impl SharedRegistry {
     }
 
     pub fn get_tool(&self, name: &str) -> Option<ToolEntry> {
-        self.inner.lock().expect("registry lock poisoned").tools.get(name).cloned()
+        self.inner
+            .lock()
+            .expect("registry lock poisoned")
+            .tools
+            .get(name)
+            .cloned()
     }
 
     pub fn tools_snapshot(&self) -> Vec<ToolEntry> {
@@ -162,7 +161,11 @@ impl SharedRegistry {
     }
 
     pub fn register_resource(&self, reg: ResourceRegistration) {
-        self.inner.lock().expect("registry lock poisoned").resources.insert(reg.uri.clone(), reg);
+        self.inner
+            .lock()
+            .expect("registry lock poisoned")
+            .resources
+            .insert(reg.uri.clone(), reg);
     }
 
     pub fn list_resources(&self) -> Vec<ResourceRegistration> {
@@ -171,19 +174,36 @@ impl SharedRegistry {
     }
 
     pub fn read_resource(&self, uri: &str) -> Option<ResourceRegistration> {
-        self.inner.lock().expect("registry lock poisoned").resources.get(uri).cloned()
+        self.inner
+            .lock()
+            .expect("registry lock poisoned")
+            .resources
+            .get(uri)
+            .cloned()
     }
 
     pub fn register_template(&self, reg: ResourceTemplateRegistration) {
-        self.inner.lock().expect("registry lock poisoned").templates.push(reg);
+        self.inner
+            .lock()
+            .expect("registry lock poisoned")
+            .templates
+            .push(reg);
     }
 
     pub fn list_templates(&self) -> Vec<ResourceTemplateRegistration> {
-        self.inner.lock().expect("registry lock poisoned").templates.clone()
+        self.inner
+            .lock()
+            .expect("registry lock poisoned")
+            .templates
+            .clone()
     }
 
     pub fn register_prompt(&self, reg: PromptRegistration) {
-        self.inner.lock().expect("registry lock poisoned").prompts.insert(reg.name.clone(), reg);
+        self.inner
+            .lock()
+            .expect("registry lock poisoned")
+            .prompts
+            .insert(reg.name.clone(), reg);
     }
 
     pub fn list_prompts(&self) -> Vec<PromptRegistration> {
@@ -192,11 +212,20 @@ impl SharedRegistry {
     }
 
     pub fn get_prompt(&self, name: &str) -> Option<PromptRegistration> {
-        self.inner.lock().expect("registry lock poisoned").prompts.get(name).cloned()
+        self.inner
+            .lock()
+            .expect("registry lock poisoned")
+            .prompts
+            .get(name)
+            .cloned()
     }
 
     pub fn register_completion(&self, reg: CompletionRegistration) {
-        self.inner.lock().expect("registry lock poisoned").completions.push(reg);
+        self.inner
+            .lock()
+            .expect("registry lock poisoned")
+            .completions
+            .push(reg);
     }
 
     /// 按引用类型/名称取补全建议；`prefix` 做前缀过滤。
@@ -219,7 +248,7 @@ mod tests {
 
     fn stub_handler() -> ToolHandler {
         Arc::new(|_: Value| -> ToolFuture {
-            Box::pin(async { Ok(json!({ "ok": true })) })
+            Box::pin(async { Ok(CallToolResult::structured(json!({ "ok": true }))) })
         })
     }
 
@@ -231,7 +260,6 @@ mod tests {
             input_schema: json!({ "type": "object" }),
             output_schema: None,
             annotations: None,
-            middleware: None,
             handler: stub_handler(),
         }
     }
@@ -239,23 +267,23 @@ mod tests {
     #[test]
     fn register_and_lookup() {
         let registry = SharedRegistry::new();
-        registry.register_tool(reg("demo_echo")).unwrap();
-        let entry = registry.get_tool("demo_echo").expect("registered");
-        assert_eq!(entry.name, "demo_echo");
-        assert!(registry.tool_names().contains(&"demo_echo".to_string()));
+        registry.register_tool(reg("echo_tool")).unwrap();
+        let entry = registry.get_tool("echo_tool").expect("registered");
+        assert_eq!(entry.name, "echo_tool");
+        assert!(registry.tool_names().contains(&"echo_tool".to_string()));
     }
 
     #[test]
     fn duplicate_name_rejected() {
         let registry = SharedRegistry::new();
-        registry.register_tool(reg("demo_echo")).unwrap();
-        assert!(registry.register_tool(reg("demo_echo")).is_err());
+        registry.register_tool(reg("echo_tool")).unwrap();
+        assert!(registry.register_tool(reg("echo_tool")).is_err());
     }
 
     #[test]
     fn invalid_name_rejected() {
         let registry = SharedRegistry::new();
-        assert!(registry.register_tool(reg("Demo-Echo")).is_err());
+        assert!(registry.register_tool(reg("Echo-Tool")).is_err());
         assert!(registry.register_tool(reg("")).is_err());
     }
 }

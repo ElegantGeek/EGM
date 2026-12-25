@@ -1,9 +1,0 @@
-{
- "jsonrpc": "2.0",
- "id": 31,
- "method": "initialize",
- "params": {
-  "protocolVersion": "1999-01-01",
-  "capabilities": {}
- }
-}

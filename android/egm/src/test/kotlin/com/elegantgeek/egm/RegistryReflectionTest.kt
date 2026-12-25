@@ -45,6 +45,10 @@ class RegistryReflectionTest {
         assertFalse(addProps.has("arg0"))
         assertFalse(addProps.has("arg1"))
 
+        // 0.4.0：descriptor 不再携带 middleware 字段。
+        assertFalse(byName.getValue("smoke_echo").has("middleware"))
+        assertFalse(byName.getValue("smoke_add").has("middleware"))
+
         val echo = registry.invoke("smoke_echo", """{"text":"hello-egm"}""")
         println("echo -> $echo")
         assert(echo.contains("hello-egm")) { "echo 回显缺失: $echo" }
@@ -183,7 +187,6 @@ class RegistryReflectionTest {
         assertThrows(EgmException::class.java) { EgmServer.Builder().apply { path = "mcp" }.build() }
         assertThrows(EgmException::class.java) { EgmServer.Builder().apply { maxConcurrent = 0 }.build() }
         assertThrows(EgmException::class.java) { EgmServer.Builder().apply { shutdownTimeoutMs = -1 }.build() }
-        assertThrows(EgmException::class.java) { EgmServer.Builder().apply { auditRingSize = 0 }.build() }
     }
 
     @Test

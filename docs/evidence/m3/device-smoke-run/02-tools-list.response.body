@@ -1,7 +1,0 @@
-data: 
-id: 0/0
-retry: 3000
-
-data: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"demo_add","title":"整数加法","description":"返回两个整数之和，用于验证 integer 入参与数值返回。","inputSchema":{"properties":{"arg0":{"type":"integer"},"arg1":{"type":"integer"}},"required":["arg0","arg1"],"type":"object"},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"demo_echo","title":"回显文本","description":"原样返回输入文本，用于验证 JNI 回调链路与字符串往返。","inputSchema":{"properties":{"arg0":{"type":"string"}},"required":["arg0"],"type":"object"},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"demo_failing","title":"必抛异常工具","description":"无条件抛出异常，用于验证宿主异常被 Rust 捕获为 L2 INTERNAL 错误信封，不发生 JNI crash。","inputSchema":{"properties":{},"type":"object"},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"egm_server_status","title":"服务器状态","description":"返回服务器运行状态、工具清单、审计与并发统计。","inputSchema":{"properties":{},"type":"object"},"annotations":{"readOnlyHint":true,"idempotentHint":true}},{"name":"egm_audit_tail","title":"审计尾记录","description":"返回最近 N 条已脱敏审计记录。","inputSchema":{"properties":{"limit":{"maximum":200,"minimum":1,"type":"integer"}},"type":"object"},"annotations":{"readOnlyHint":true}}]}}
-id: 1/0
-

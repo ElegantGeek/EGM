@@ -1,9 +1,0 @@
-{
- "jsonrpc": "2.0",
- "method": "tools/call",
- "id": 4,
- "params": {
-  "name": "egm_server_status",
-  "arguments": {}
- }
-}

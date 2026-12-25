@@ -19,7 +19,7 @@ data class EgmNetworkAddress(
     val isLoopback: Boolean,
 ) {
     /**
-     * 拼接可访问端点 URL（由 SDK 统一拼接，demo / 宿主不手拼）。
+     * 拼接可访问端点 URL（由 SDK 统一拼接，宿主不手拼）。
      *
      * @param port 实际监听端口。
      * @param path MCP 端点路径（如 `/mcp`）。

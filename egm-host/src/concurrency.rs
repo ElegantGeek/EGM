@@ -21,10 +21,7 @@ impl ConcurrencyGate {
 
     /// 尝试获取许可；超限返回 `Err(())`。
     pub fn try_acquire(&self) -> Result<OwnedSemaphorePermit, ()> {
-        self.semaphore
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ())
+        self.semaphore.clone().try_acquire_owned().map_err(|_| ())
     }
 
     pub fn max(&self) -> usize {

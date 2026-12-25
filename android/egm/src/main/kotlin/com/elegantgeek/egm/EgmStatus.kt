@@ -11,7 +11,7 @@ import org.json.JSONObject
  * @property mode 监听网卡模式（`loopback` / `selected` / `all`）；未上报为 null。
  * @property path MCP 端点路径；未上报为 null。
  * @property running 是否在运行。
- * @property tools 已注册工具名列表（含宿主工具 + Core 元工具，以 native 返回为准）。
+ * @property tools 已注册工具名列表（以 native 返回为准）。
  * @property raw 原始状态 JSON 字符串，便于取未建模字段。
  */
 data class EgmStatus(

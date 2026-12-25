@@ -9,18 +9,17 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.Paths
 
 /**
- * JVM 宿主冒烟（SDK 验证证据，不依赖 Android 设备）。
+ * JVM 宿主冒烟测试（不依赖 Android 设备）。
  *
  * 加载 host 编译的 `libegm_jni.so`，经真实 Kotlin [EgmServer] 拉起 egm-core HTTP 服务，
- * 依次走 `initialize` → `tools/list` → `tools/call`（成功 + 宿主异常分支）→ `stop` 端口释放。
- * 完整请求/响应落盘 `docs/evidence/m3/jvm-smoke/`。
+ * 依次走 `initialize` → `tools/list` → `tools/call`（成功 / 工具异常 / 未知工具）→ `stop` 端口释放。
+ * 响应按原生 MCP `CallToolResult` 契约断言：成功结果携带 structuredContent / text，
+ * 工具异常与未知工具返回 `isError=true` 的原生错误结果，不额外封装信封。
  *
  * 运行：`./gradlew :egm:testDebugUnitTest --tests com.elegantgeek.egm.JvmSmokeTest`
+ * （需 Rust 侧新 `.so` 已编译；本工程不保存请求/响应落盘证据。）
  */
 class JvmSmokeTest {
 
@@ -36,19 +35,17 @@ class JvmSmokeTest {
             @EgmToolParam(description = "加数 b") b: Int,
         ): Int = a + b
 
-        @EgmTool(name = "smoke_failing", title = "异常分支", description = "无条件抛异常，验证 L2 INTERNAL 错误信封。")
+        @EgmTool(name = "smoke_failing", title = "异常分支", description = "无条件抛异常，验证原生错误结果。")
         fun failing(): Map<String, Any?> = throw IllegalStateException("smoke-boom")
     }
 
-    private val outDir: Path = Paths.get("../../docs/evidence/m3/jvm-smoke")
     private var sessionId: String? = null
 
     @Test
     fun jvmSmoke() {
-        Files.createDirectories(outDir)
         val builder: EgmServer.Builder = EgmServer.Builder()
         builder.name = "egm-jvm-smoke"
-        builder.version = "0.3.0"
+        builder.version = "0.4.0"
         builder.instructions = "JVM 冒烟验证"
         builder.token = "dev-token"
         builder.addTool(TestTools())
@@ -64,65 +61,69 @@ class JvmSmokeTest {
             check(st?.mode == "loopback") { "status.mode 应为 loopback，实际 ${st?.mode}" }
             check(st.addrs.size == 1) { "status.addrs 应仅含单个回环地址: ${st.addrs}" }
             check(st.addrs == listOf("127.0.0.1:$port")) { "status.addrs 应为 127.0.0.1:$port: ${st.addrs}" }
-            val prompt = EgmClientPrompt.build(server)
-            check(prompt.contains(EgmClientPrompt.HEADER)) { "提示词缺固定头" }
-            check(prompt.contains("http://127.0.0.1:$port/mcp")) { "提示词缺回环端点" }
-            check(prompt.contains(server.bearerToken)) { "提示词缺 Bearer token" }
-            check(!prompt.contains("[::")) { "提示词不应出现 IPv6 方括号地址: $prompt" }
-            check(!prompt.contains("::1")) { "提示词不应出现 IPv6 回环 ::1: $prompt" }
 
             val base = "http://127.0.0.1:$port/mcp"
 
-            // 1) initialize
+            // 1) initialize：响应含 serverInfo
             val initParams = JSONObject()
                 .put("protocolVersion", "2025-11-25")
                 .put("capabilities", JSONObject())
                 .put("clientInfo", JSONObject().put("name", "egm-jvm-smoke").put("version", "0.1.0"))
-            val init = rpc(base, 1, "initialize", initParams, "01-initialize")
+            val init = rpc(base, 1, "initialize", initParams)
             check(init.body.contains("serverInfo")) { "initialize 响应缺 serverInfo: ${init.body}" }
 
-            // 2) tools/list
-            val list = rpc(base, 2, "tools/list", JSONObject(), "02-tools-list")
+            // 2) tools/list：含宿主工具，不含内置元工具 / 审计工具
+            val list = rpc(base, 2, "tools/list", JSONObject())
             check(list.body.contains("smoke_echo")) { "tools/list 缺 smoke_echo: ${list.body}" }
             check(list.body.contains("smoke_add")) { "tools/list 缺 smoke_add: ${list.body}" }
+            check(!list.body.contains("egm_server_status")) { "tools/list 不应含内置状态工具: ${list.body}" }
+            check(!list.body.contains("egm_audit_tail")) { "tools/list 不应含审计工具: ${list.body}" }
 
-            // 3) tools/call 成功：echo
+            // 3) tools/call 成功：echo（Map → structuredContent）
             val echoParams = JSONObject()
                 .put("name", "smoke_echo")
                 .put("arguments", JSONObject().put("text", "hello-egm"))
-            val echo = rpc(base, 3, "tools/call", echoParams, "03-call-echo")
+            val echo = rpc(base, 3, "tools/call", echoParams)
+            check(echo.body.contains("structuredContent")) { "echo 响应缺 structuredContent: ${echo.body}" }
             check(echo.body.contains("hello-egm")) { "echo 回显缺失: ${echo.body}" }
+            check(!echo.body.contains("nextActions")) { "echo 响应不应含 nextActions: ${echo.body}" }
+            check(!echo.body.contains("envelope")) { "echo 响应不应封装信封: ${echo.body}" }
 
-            // 4) tools/call 成功：add
+            // 4) tools/call 成功：add（标量 → text / structuredContent）
             val addParams = JSONObject()
                 .put("name", "smoke_add")
                 .put("arguments", JSONObject().put("a", 1).put("b", 2))
-            val add = rpc(base, 4, "tools/call", addParams, "04-call-add")
+            val add = rpc(base, 4, "tools/call", addParams)
             check(add.body.contains("3")) { "add 结果缺失: ${add.body}" }
 
-            // 5) tools/call 异常分支：必须得到 L2 错误信封，不得 JNI crash
+            // 5) tools/call 工具异常：原生 isError=true 错误结果，不含旧信封码 INTERNAL
             val failParams = JSONObject().put("name", "smoke_failing").put("arguments", JSONObject())
-            val fail = rpc(base, 5, "tools/call", failParams, "05-call-failing")
-            check(fail.body.contains("smoke-boom") || fail.body.contains("INTERNAL") || fail.body.contains("\"isError\":true")) {
-                "异常分支未返回错误信封: ${fail.body}"
-            }
+            val fail = rpc(base, 5, "tools/call", failParams)
+            check(fail.body.contains("\"isError\":true")) { "异常分支未返回 isError=true: ${fail.body}" }
+            check(fail.body.contains("smoke-boom")) { "异常分支缺异常信息: ${fail.body}" }
+            check(!fail.body.contains("INTERNAL")) { "异常分支不应含旧信封码 INTERNAL: ${fail.body}" }
+
+            // 6) tools/call 未知工具：原生 isError=true 错误结果，不报 JNI crash、不兜底状态工具
+            val unknownParams = JSONObject().put("name", "no_such_tool").put("arguments", JSONObject())
+            val unknown = rpc(base, 6, "tools/call", unknownParams)
+            check(unknown.body.contains("\"isError\":true")) { "未知工具未返回 isError=true: ${unknown.body}" }
+            check(unknown.body.contains("tool_not_found")) { "未知工具缺 tool_not_found: ${unknown.body}" }
         } finally {
             server.stop()
             server.destroy()
         }
 
-        // 6) 端口已释放
+        // 7) 端口已释放
         assertPortReleased(port)
         println("[smoke] PASS: server stopped, port $port released")
     }
 
     private data class RpcResult(val body: String, val status: Int)
 
-    private fun rpc(base: String, id: Int, method: String, params: JSONObject, tag: String): RpcResult {
+    private fun rpc(base: String, id: Int, method: String, params: JSONObject): RpcResult {
         val req = JSONObject().put("jsonrpc", "2.0").put("id", id).put("method", method)
         if (params.length() > 0) req.put("params", params)
         val reqBytes = req.toString().toByteArray(StandardCharsets.UTF_8)
-        writeText("$tag.request.json", req.toString(2))
 
         val conn = (URL(base).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -143,12 +144,6 @@ class JvmSmokeTest {
             .firstOrNull { it.key?.equals("mcp-session-id", ignoreCase = true) == true }
             ?.value?.firstOrNull() ?: sessionId
 
-        val headers = buildString {
-            append("HTTP/1.1 ").append(status).append('\n')
-            conn.headerFields.forEach { (k, v) -> append(k ?: "").append(": ").append(v.joinToString(", ")).append('\n') }
-        }
-        writeText("$tag.response.headers", headers)
-        writeText("$tag.response.body", body)
         println("[smoke] $method -> HTTP $status :: ${body.take(200)}")
         return RpcResult(body, status)
     }
@@ -163,9 +158,5 @@ class JvmSmokeTest {
         } finally {
             socket.close()
         }
-    }
-
-    private fun writeText(name: String, content: String) {
-        Files.write(outDir.resolve(name), content.toByteArray(StandardCharsets.UTF_8))
     }
 }

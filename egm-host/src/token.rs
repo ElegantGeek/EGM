@@ -1,7 +1,7 @@
 //! Bearer 令牌保险库（SPEC §7.1）：只存 SHA-256 摘要，常量时间比对，支持 TTL 轮换与宽限。
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;

@@ -1,6 +1,0 @@
-HTTP/1.1 406
-connection: close
-content-length: 78
-date: Sun, 20 Dec 2026 15:02:37 GMT
-
-[elapsed_ms=1]

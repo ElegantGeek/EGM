@@ -1,7 +1,0 @@
-data: 
-id: 0/1
-retry: 3000
-
-data: {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\"data\":{\"echo\":\"hello-egm\"},\"error\":null,\"nextActions\":[],\"ok\":true}"}],"structuredContent":{"data":{"echo":"hello-egm"},"error":null,"nextActions":[],"ok":true},"isError":false}}
-id: 1/1
-

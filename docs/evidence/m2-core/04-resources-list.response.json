@@ -1,2 +1,0 @@
-data: {"jsonrpc":"2.0","id":4,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"private","resources":[{"uri":"resource://demo/hello","name":"demo-hello","title":"演示问候资源","description":"一条静态文本资源。","mimeType":"text/plain"}]}}
-

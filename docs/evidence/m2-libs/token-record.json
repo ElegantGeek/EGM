@@ -1,8 +1,0 @@
-{
-  "credentialId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-  "clientName": "demo-client",
-  "digest": "sha256:9f2c8a1b3d5e6f071234567890abcdef1234567890abcdef1234567890abcdef",
-  "createdAt": 1734686400000,
-  "lastUsedAt": 1734686400123,
-  "expiresAt": null
-}

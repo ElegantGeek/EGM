@@ -1,7 +1,0 @@
-data: 
-id: 0/1
-retry: 3000
-
-data: {"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"demo_confirm_write","description":"MRTR 回填演示：首次返回 input_required，回填 confirm 后接受写入。","inputSchema":{"properties":{"body":{"type":"string"},"confirm":{"type":"boolean"}},"type":"object"}},{"name":"demo_doc_read","description":"分页演示：返回演示条目列表与游标。","inputSchema":{"properties":{"cursor":{"type":"string"},"limit":{"maximum":50,"minimum":1,"type":"integer"}},"type":"object"}},{"name":"demo_doc_write","description":"乐观锁写入演示文档；preview 不落盘，apply 落盘并递增版本。","inputSchema":{"properties":{"body":{"type":"string"},"mode":{"enum":["preview","apply"],"type":"string"},"targetVersion":{"type":"string"}},"required":["targetVersion","body"],"type":"object"}},{"name":"demo_items_list","description":"分页演示：返回演示条目列表与游标。","inputSchema":{"properties":{"cursor":{"type":"string"},"limit":{"maximum":50,"minimum":1,"type":"integer"}},"type":"object"}},{"name":"egm_server_status","title":"服务器状态","description":"返回服务器运行状态、工具清单、审计与并发统计。","inputSchema":{"properties":{},"type":"object"},"annotations":{"readOnlyHint":true,"idempotentHint":true}},{"name":"egm_audit_tail","title":"审计尾记录","description":"返回最近 N 条已脱敏审计记录。","inputSchema":{"properties":{"limit":{"maximum":200,"minimum":1,"type":"integer"}},"type":"object"},"annotations":{"readOnlyHint":true}}]}}
-id: 1/1
-

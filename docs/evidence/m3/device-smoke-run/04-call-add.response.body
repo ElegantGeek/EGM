@@ -1,7 +1,0 @@
-data: 
-id: 0/2
-retry: 3000
-
-data: {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"{\"data\":null,\"error\":{\"code\":\"INVALID_ARGUMENT\",\"diagnostics\":null,\"issues\":[{\"code\":\"missing\",\"message\":\"Required field is missing.\",\"path\":\"/arg0\"},{\"code\":\"missing\",\"message\":\"Required field is missing.\",\"path\":\"/arg1\"}],\"issuesTruncated\":false,\"message\":\"Correct the reported issues and retry.\",\"recoverable\":true,\"retrySameArguments\":false,\"severity\":\"warning\"},\"nextActions\":[],\"ok\":false}"}],"structuredContent":{"data":null,"error":{"code":"INVALID_ARGUMENT","diagnostics":null,"issues":[{"code":"missing","message":"Required field is missing.","path":"/arg0"},{"code":"missing","message":"Required field is missing.","path":"/arg1"}],"issuesTruncated":false,"message":"Correct the reported issues and retry.","recoverable":true,"retrySameArguments":false,"severity":"warning"},"nextActions":[],"ok":false},"isError":true}}
-id: 1/2
-

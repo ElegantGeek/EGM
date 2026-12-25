@@ -1,2 +1,0 @@
-data: {"jsonrpc":"2.0","id":7,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"private","prompts":[{"name":"demo_summarize","description":"把主题压缩成简短摘要。","arguments":[{"name":"topic","description":"要总结的主题"}]}]}}
-

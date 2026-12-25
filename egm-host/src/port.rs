@@ -84,7 +84,9 @@ pub async fn bind_http_listener(
     let mut last_err: Option<std::io::Error> = None;
     let tries = max_tries.max(1);
     for i in 0..tries {
-        let Some(port) = preferred_port.checked_add(i) else { break };
+        let Some(port) = preferred_port.checked_add(i) else {
+            break;
+        };
         match TcpListener::bind(SocketAddrV4::new(ip, port)).await {
             Ok(listener) => {
                 let addr = listener.local_addr()?;
@@ -232,7 +234,9 @@ pub async fn bind_http_listeners(
     let tries = max_tries.max(1);
     let mut last_err: Option<BindError> = None;
     for i in 0..tries {
-        let Some(port) = preferred_port.checked_add(i) else { break };
+        let Some(port) = preferred_port.checked_add(i) else {
+            break;
+        };
         match bind_all(ips, port) {
             Ok(listeners) => return Ok(BoundHttpListeners { listeners, port }),
             Err(e) => {
@@ -248,10 +252,7 @@ pub async fn bind_http_listeners(
     }
     Err(last_err.unwrap_or_else(|| BindError {
         addr: format_socket(ips[0], preferred_port),
-        source: std::io::Error::new(
-            std::io::ErrorKind::AddrInUse,
-            "no free port available",
-        ),
+        source: std::io::Error::new(std::io::ErrorKind::AddrInUse, "no free port available"),
     }))
 }
 
@@ -273,9 +274,17 @@ mod tests {
     async fn legacy_helpers_accept_only_ipv4_host() {
         for bad in ["::1", "[::1]", "localhost", "example.com", ""] {
             let e = pick_free_port(bad).unwrap_err();
-            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "pick_free_port({bad})");
+            assert_eq!(
+                e.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "pick_free_port({bad})"
+            );
             let e2 = bind_http_listener(bad, 0, 1).await.unwrap_err();
-            assert_eq!(e2.kind(), std::io::ErrorKind::InvalidInput, "bind_http_listener({bad})");
+            assert_eq!(
+                e2.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "bind_http_listener({bad})"
+            );
         }
         let (listener, addr) = bind_http_listener("127.0.0.1", 0, 1).await.unwrap();
         assert_eq!(addr.ip().to_string(), "127.0.0.1");
@@ -306,7 +315,9 @@ mod tests {
 
     #[tokio::test]
     async fn bind_all_unspecified_v4() {
-        let bound = bind_http_listeners(&[Ipv4Addr::UNSPECIFIED], 0, 1).await.unwrap();
+        let bound = bind_http_listeners(&[Ipv4Addr::UNSPECIFIED], 0, 1)
+            .await
+            .unwrap();
         assert_eq!(bound.listeners.len(), 1);
         let (ip, listener) = &bound.listeners[0];
         assert_eq!(*ip, Ipv4Addr::UNSPECIFIED);
@@ -321,7 +332,10 @@ mod tests {
         let hold = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = hold.local_addr().unwrap().port();
         let ips = [Ipv4Addr::new(127, 0, 0, 2), Ipv4Addr::LOCALHOST];
-        let err = bind_http_listeners(&ips, port, 1).await.err().expect("应绑定失败");
+        let err = bind_http_listeners(&ips, port, 1)
+            .await
+            .err()
+            .expect("应绑定失败");
         assert_eq!(err.addr, format!("127.0.0.1:{port}"));
         assert_eq!(err.source.kind(), std::io::ErrorKind::AddrInUse);
         // 127.0.0.2:port 已释放（回滚成功）→ 可重新绑定。
@@ -333,14 +347,20 @@ mod tests {
     async fn bind_error_reports_failed_ip() {
         // 192.0.2.1 属于 TEST-NET-1，不是本机地址 → 绑定失败并带 IP。
         let ips = [Ipv4Addr::LOCALHOST, Ipv4Addr::new(192, 0, 2, 1)];
-        let err = bind_http_listeners(&ips, 0, 1).await.err().expect("应绑定失败");
+        let err = bind_http_listeners(&ips, 0, 1)
+            .await
+            .err()
+            .expect("应绑定失败");
         assert!(err.addr.starts_with("192.0.2.1:"), "错误地址: {}", err.addr);
         assert!(err.to_string().contains("192.0.2.1"));
     }
 
     #[tokio::test]
     async fn empty_ip_list_is_rejected() {
-        let err = bind_http_listeners(&[], 0, 1).await.err().expect("应拒绝空列表");
+        let err = bind_http_listeners(&[], 0, 1)
+            .await
+            .err()
+            .expect("应拒绝空列表");
         assert_eq!(err.source.kind(), std::io::ErrorKind::InvalidInput);
     }
 

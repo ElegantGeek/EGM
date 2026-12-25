@@ -1,2 +1,0 @@
-data: {"jsonrpc":"2.0","id":8,"result":{"resultType":"complete","description":"把主题压缩成简短摘要。","messages":[{"role":"user","content":{"type":"text","text":"Summarize: {{topic}}"}},{"role":"assistant","content":{"type":"text","text":"Here is a concise summary of the requested topic."}}]}}
-

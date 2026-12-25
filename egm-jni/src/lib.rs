@@ -1,22 +1,24 @@
 //! EGM JNI 桥（Android / host JVM 共用）。
 //!
-//! 契约见 docs/INTERFACES.md §3/§4：
+//! 契约：
 //! - 跨边界仅 UTF-8 JSON 字符串 + 不透明 jlong 句柄；无 Kotlin/Java 对象跨边界泄漏。
 //! - 6 个导出符号：`Java_com_elegantgeek_egm_EgmNative_{create,registerTool,start,stop,status,destroy}`。
 //! - 回调在 tokio 工作线程触发；native 线程附着 JVM，Kotlin 异常被捕获为 `Err(String)`，
-//!   由 egm-core 包装为 L2 INTERNAL 信封，不允许 panic/异常跨 FFI 逃逸。
+//!   由 egm-core 映射为原生 MCP `isError = true` 文本结果，不允许 panic/异常跨 FFI 逃逸。
 //! - 所有 FFI 入口 `catch_unwind`；句柄表防 double-destroy。
 
 use std::collections::HashMap;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use egm_core::{EgmServerBuilder, RunningServer, ToolHandler, ToolRegistration};
+use egm_core::{
+    CallToolResult, ContentBlock, EgmServerBuilder, RunningServer, ToolHandler, ToolRegistration,
+};
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::{jlong, jstring};
 use jni::{JNIEnv, JavaVM};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// 存活句柄集合（防 double-destroy / 野句柄）。
 ///
@@ -49,7 +51,9 @@ fn inst_from_handle(handle: jlong) -> Result<Arc<Instance>, String> {
     if handle == 0 {
         return Err("invalid handle 0".to_string());
     }
-    let live = LIVE.lock().map_err(|_| "live-set lock poisoned".to_string())?;
+    let live = LIVE
+        .lock()
+        .map_err(|_| "live-set lock poisoned".to_string())?;
     live.get(&handle)
         .cloned()
         .ok_or_else(|| "unknown handle".to_string())
@@ -102,6 +106,22 @@ fn parse_payload(s: &str) -> Result<Value, String> {
     }
 }
 
+/// 把 Kotlin 返回的 JSON 载荷映射为原生 MCP `CallToolResult`：
+/// - 对象 → structured content；
+/// - 字符串 → 文本块；
+/// - 数组 / 数字 / 布尔 → 文本块（JSON 文本）；
+/// - null → 空内容。
+fn to_call_tool_result(value: Value) -> CallToolResult {
+    match value {
+        Value::String(s) => CallToolResult::success(vec![ContentBlock::text(s)]),
+        Value::Object(_) => CallToolResult::structured(value),
+        Value::Array(_) | Value::Number(_) | Value::Bool(_) => {
+            CallToolResult::success(vec![ContentBlock::text(value.to_string())])
+        }
+        Value::Null => CallToolResult::success(vec![]),
+    }
+}
+
 fn call_kotlin(inst: &Arc<Instance>, name: &str, args: &Value) -> Result<Value, String> {
     // 取裸 VM 指针后立即释放锁；from_raw 重建 JavaVM，避免锁守护与 JNIEnv 生命周期互锁。
     let vm_ptr = {
@@ -125,35 +145,38 @@ fn call_kotlin(inst: &Arc<Instance>, name: &str, args: &Value) -> Result<Value, 
     // 入参 `JString`、返回对象/字符串均为 local ref；包一层本地帧，
     // 帧退出时由 JVM 统一释放，避免常驻 daemon 线程上引用表单调增长。
     let inner: Result<Value, String> = env
-        .with_local_frame(8, |env: &mut JNIEnv| -> Result<Result<Value, String>, jni::errors::Error> {
-            let name_j = env.new_string(name)?;
-            let args_j = env.new_string(args_str.as_str())?;
-            let call = env.call_method(
-                &*callback,
-                "onToolCall",
-                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                &[
-                    JValue::Object(&JObject::from(name_j)),
-                    JValue::Object(&JObject::from(args_j)),
-                ],
-            );
-            let ret = match call {
-                Ok(r) => r,
-                Err(e) => {
-                    let pend = take_pending_exception(env);
-                    return Ok(Err(format!("jni call_method 失败: {e}; pending={pend:?}")));
+        .with_local_frame(
+            8,
+            |env: &mut JNIEnv| -> Result<Result<Value, String>, jni::errors::Error> {
+                let name_j = env.new_string(name)?;
+                let args_j = env.new_string(args_str.as_str())?;
+                let call = env.call_method(
+                    &*callback,
+                    "onToolCall",
+                    "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                    &[
+                        JValue::Object(&JObject::from(name_j)),
+                        JValue::Object(&JObject::from(args_j)),
+                    ],
+                );
+                let ret = match call {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let pend = take_pending_exception(env);
+                        return Ok(Err(format!("jni call_method 失败: {e}; pending={pend:?}")));
+                    }
+                };
+                if let Some(msg) = take_pending_exception(env) {
+                    return Ok(Err(msg));
                 }
-            };
-            if let Some(msg) = take_pending_exception(env) {
-                return Ok(Err(msg));
-            }
-            let ret_obj = ret.l()?;
-            if ret_obj.is_null() {
-                return Ok(Ok(Value::Null));
-            }
-            let ret_str: String = String::from(env.get_string(&JString::from(ret_obj))?);
-            Ok(parse_payload(&ret_str))
-        })
+                let ret_obj = ret.l()?;
+                if ret_obj.is_null() {
+                    return Ok(Ok(Value::Null));
+                }
+                let ret_str: String = String::from(env.get_string(&JString::from(ret_obj))?);
+                Ok(parse_payload(&ret_str))
+            },
+        )
         .map_err(|e| e.to_string())?;
     inner
 }
@@ -162,7 +185,11 @@ fn call_kotlin(inst: &Arc<Instance>, name: &str, args: &Value) -> Result<Value, 
 // 实例生命周期
 // ---------------------------------------------------------------------------
 
-fn create_impl(env: &mut JNIEnv, config: JString, callback: JObject) -> Result<Arc<Instance>, String> {
+fn create_impl(
+    env: &mut JNIEnv,
+    config: JString,
+    callback: JObject,
+) -> Result<Arc<Instance>, String> {
     let config_str: String = String::from(env.get_string(&config).map_err(|e| e.to_string())?);
     // 先校验 JSON 合法（具体语义由 egm-core from_config_json 解析）。
     serde_json::from_str::<Value>(&config_str).map_err(|e| format!("config json: {e}"))?;
@@ -186,14 +213,11 @@ fn create_impl(env: &mut JNIEnv, config: JString, callback: JObject) -> Result<A
     Ok(inst)
 }
 
-fn register_tool_impl(
-    env: &mut JNIEnv,
-    handle: jlong,
-    descriptor: JString,
-) -> Result<(), String> {
+fn register_tool_impl(env: &mut JNIEnv, handle: jlong, descriptor: JString) -> Result<(), String> {
     let inst = inst_from_handle(handle)?;
     let desc_str: String = String::from(env.get_string(&descriptor).map_err(|e| e.to_string())?);
-    let desc: Value = serde_json::from_str(&desc_str).map_err(|e| format!("descriptor json: {e}"))?;
+    let desc: Value =
+        serde_json::from_str(&desc_str).map_err(|e| format!("descriptor json: {e}"))?;
 
     let name = desc
         .get("name")
@@ -216,7 +240,6 @@ fn register_tool_impl(
         .unwrap_or_else(|| json!({ "type": "object" }));
     let output_schema = desc.get("outputSchema").filter(|v| !v.is_null()).cloned();
     let annotations = desc.get("annotations").filter(|v| !v.is_null()).cloned();
-    let middleware = desc.get("middleware").filter(|v| !v.is_null()).cloned();
 
     let weak = Arc::downgrade(&inst);
     let name_h = name.clone();
@@ -227,7 +250,7 @@ fn register_tool_impl(
             let Some(i) = weak.upgrade() else {
                 return Err("instance destroyed".to_string());
             };
-            call_kotlin(&i, &n, &args)
+            call_kotlin(&i, &n, &args).map(to_call_tool_result)
         })
     });
 
@@ -238,7 +261,6 @@ fn register_tool_impl(
         input_schema,
         output_schema,
         annotations,
-        middleware,
         handler,
     };
 
@@ -285,17 +307,28 @@ fn start_impl(inst: &Arc<Instance>) -> Result<(), String> {
 
     // 轮询等待监听就绪（上限 ~5s）。
     for _ in 0..250 {
-        if let Some(e) = err_slot.lock().map_err(|_| "lock poisoned".to_string())?.clone() {
+        if let Some(e) = err_slot
+            .lock()
+            .map_err(|_| "lock poisoned".to_string())?
+            .clone()
+        {
             return Err(e);
         }
-        if running_slot.lock().map_err(|_| "lock poisoned".to_string())?.is_some() {
+        if running_slot
+            .lock()
+            .map_err(|_| "lock poisoned".to_string())?
+            .is_some()
+        {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
 
     let mut g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
-    g.running = running_slot.lock().map_err(|_| "lock poisoned".to_string())?.take();
+    g.running = running_slot
+        .lock()
+        .map_err(|_| "lock poisoned".to_string())?
+        .take();
     if g.running.is_none() {
         return Err("server did not become ready in time".to_string());
     }
@@ -346,7 +379,7 @@ fn throw_new(env: &mut JNIEnv, msg: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// JNI 导出符号（INTERFACES §4）
+// JNI 导出符号
 // ---------------------------------------------------------------------------
 
 /// 创建一个 EGM 服务器实例，返回不透明句柄；失败返回 `0` 并抛 Java 异常。
@@ -409,15 +442,13 @@ pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_start(
     _class: JClass,
     handle: jlong,
 ) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        match inst_from_handle(handle) {
-            Ok(inst) => {
-                if let Err(e) = start_impl(&inst) {
-                    throw_new(&mut env, &e);
-                }
+    let _ = catch_unwind(AssertUnwindSafe(|| match inst_from_handle(handle) {
+        Ok(inst) => {
+            if let Err(e) = start_impl(&inst) {
+                throw_new(&mut env, &e);
             }
-            Err(e) => throw_new(&mut env, &e),
         }
+        Err(e) => throw_new(&mut env, &e),
     }));
 }
 

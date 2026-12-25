@@ -1,7 +1,0 @@
-HTTP/1.1 200
-Content-Type: application/json
-Date: Sun, 20 Dec 2026 10:51:50 GMT
-Connection: close
-Content-Length: 1027
-
-[elapsed_ms=152]

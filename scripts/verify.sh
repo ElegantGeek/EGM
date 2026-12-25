@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# EGM（Elegant Geek MCP）M4 一键验收脚本。
-# 步骤：cargo build / test（解析 test result 计数）/ doc / package 清单核对 / 叶子 crate 出 .crate；
-# Android 产物（AAR / maven / APK）存在性、内含物、基线哈希/大小、POM 坐标与依赖、校验和、
-# 权限、.so ELF 元信息与 JNI 符号；证据文件计数与基线比对。
+# EGM（Elegant Geek MCP Server SDK）0.4.0 纯 SDK 验收脚本。
+# 步骤：Rust build / test（计数基线）/ doc / fmt+clippy / package；
+# Android AAR 与本地 maven（POM、校验和、metadata、AAR 公共类收敛、.so ELF/JNI 符号）；
+# Android JVM 测试结果；纯 SDK 发布集与 SHA-256 校验单；文档 / 版本 / skill 双副本一致性。
 # 用法：
-#   scripts/verify.sh              # 全量验收（含 Android 产物核对）
-#   scripts/verify.sh --skip-android   # 仅 Rust 侧验收（Android 段全部跳过）
-# 退出码：全部硬性检查通过为 0；存在失败为 1。WARN（已知发布约束）不计入失败。
+#   scripts/verify.sh                 # 全量纯 SDK 验收（需先完成构建与 package-release.sh）
+#   scripts/verify.sh --skip-android  # 仅 Rust 侧验收
+# 退出码：全部硬性检查通过为 0；存在失败为 1。WARN（离线 .crate 发布期约束/外部 skill 副本缺失）不计入失败。
 set -euo pipefail
 
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -22,15 +22,18 @@ for arg in "$@"; do
   esac
 done
 
-# ---------- 基线快照（v0.3.0，2026-12-25 重建；Android 产物再次重建后须回填） ----------
-BASE_AAR_SIZE=2702039
-BASE_AAR_SHA="c86161d932f0f9b26b3c13aef4e3655998598ecba28d6b0fd688a7bb9cd8ac7f"
-BASE_APK_SIZE=13684918
-BASE_APK_SHA="5e08f7f8fed186e3a41b0fbe5a89b4719e63671058042dcf6502a4b7f2492a11"
-BASE_SO_SIZE=9070016
-BASE_TESTS_UNIT_MIN=65
-BASE_DOCTEST_MIN=3
-BASE_EVIDENCE_TOTAL=604
+# ---------- 0.4.0 基线快照（2026-12-25 纯 SDK 重建） ----------
+VERSION="0.4.0"
+SKILL_VERSION="1.4.1"
+BASE_AAR_SIZE=2582889
+BASE_AAR_SHA="401dd52342fbd7809a0969a4f40fc1e4b378fd5332992d7bb48c297a858195c8"
+BASE_POM_SIZE=1087
+BASE_POM_SHA="701569b11e4faf30dde7cabd4d568286107b34d678b46a9e6c9dc838b5e94fe5"
+BASE_SO_SIZE=8766400
+BASE_SO_SHA="30454ba8fb1270786eed58044f1965d594b93a2af142dbf69b09eeaad7da16e4"
+BASE_TESTS_UNIT_MIN=37
+BASE_DOCTEST_MIN=2
+BASE_JVM_TESTS_MIN=23
 
 PASS=0
 FAIL=0
@@ -41,12 +44,11 @@ bad()  { echo "❌ FAIL  $1"; FAIL=$((FAIL + 1)); }
 warn() { echo "⚠️  WARN  $1"; WARN=$((WARN + 1)); }
 
 run() {
-  # 运行命令并把退出码落到全局 RC；不触发 set -e 退出。
   RC=0
   "$@" || RC=$?
 }
 
-dep_block() { # $1=artifactId $2=pom：提取该 <dependency> 块文本（空则未声明）
+dep_block() { # $1=artifactId $2=pom
   awk -v a="$1" '
     /<dependency>/ { buf=$0; inblk=1; next }
     inblk { buf=buf "\n" $0 }
@@ -61,53 +63,81 @@ TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/egm-verify-XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "=========================================================="
-echo " EGM verify — $(date '+%Y-%m-%d %H:%M:%S %Z')"
+echo " EGM verify (pure SDK) — $(date '+%Y-%m-%d %H:%M:%S %Z')"
 echo " root: $ROOT"
 echo "=========================================================="
 
 # ---------- 1. Rust 构建 ----------
 echo
-echo "== 1/6 cargo build --workspace --offline =="
+echo "== 1/9 cargo build --workspace --offline =="
 run cargo build --workspace --offline
 [ "$RC" -eq 0 ] && ok "cargo build --workspace --offline" || bad "cargo build --workspace --offline"
 
-# ---------- 2. Rust 测试（解析 test result 计数） ----------
+# ---------- 2. Rust 测试 ----------
 echo
-echo "== 2/6 cargo test --workspace --offline（解析 passed/failed/doctest） =="
+echo "== 2/9 cargo test --workspace --offline（解析 passed/failed/doctest） =="
 TEST_LOG="$TMP_DIR/cargo-test.log"
 RC=0
 cargo test --workspace --offline >"$TEST_LOG" 2>&1 || RC=$?
 cat "$TEST_LOG"
-# 解析：Doc-tests 段之后的 test result 计入 doctest；其余计入单测。
-read -r UNIT_PASSED DOCTEST_PASSED TEST_FAILED < <(gawk '
-  /^[[:space:]]*Doc-tests/ { in_doc=1; next }
-  /test result:/ {
-    match($0, /[0-9]+ passed/); p=substr($0,RSTART,RLENGTH); gsub(/[^0-9]/,"",p)
-    match($0, /[0-9]+ failed/);  f=substr($0,RSTART,RLENGTH); gsub(/[^0-9]/,"",f)
-    if (in_doc) doctest+=p; else unit+=p
-    fail+=f; in_doc=0
-  }
-  END { print unit+0, doctest+0, fail+0 }
-' "$TEST_LOG")
-echo "  解析：单测 passed=$UNIT_PASSED，doctest passed=$DOCTEST_PASSED，failed=$TEST_FAILED"
+EVAL_OUT="$(python3 - "$TEST_LOG" <<'PYTEST'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+unit = doc = fail = 0
+in_doc = False
+for line in text.splitlines():
+    if re.match(r"^\s*Doc-tests", line):
+        in_doc = True
+        continue
+    m = re.search(r"test result:\s+(\w+)\.\s+(\d+) passed;\s+(\d+) failed;", line)
+    if m:
+        passed, failed = int(m.group(2)), int(m.group(3))
+        if in_doc:
+            doc += passed
+        else:
+            unit += passed
+        fail += failed
+        in_doc = False
+print(f"UNIT_PASSED={unit} DOCTEST_PASSED={doc} TEST_FAILED={fail}")
+PYTEST
+)"
+eval "$EVAL_OUT"
+echo "  解析：单测/集成 passed=$UNIT_PASSED，doctest passed=$DOCTEST_PASSED，failed=$TEST_FAILED"
 [ "$RC" -eq 0 ] || bad "cargo test --workspace --offline 退出码非 0"
 [ "$TEST_FAILED" -eq 0 ] || bad "cargo test 存在失败用例（failed=$TEST_FAILED）"
 [ "$UNIT_PASSED" -ge "$BASE_TESTS_UNIT_MIN" ] || bad "单测 passed=$UNIT_PASSED < 基线 $BASE_TESTS_UNIT_MIN"
 [ "$DOCTEST_PASSED" -ge "$BASE_DOCTEST_MIN" ] || bad "doctest passed=$DOCTEST_PASSED < 基线 $BASE_DOCTEST_MIN"
 if [ "$RC" -eq 0 ] && [ "$TEST_FAILED" -eq 0 ] && [ "$UNIT_PASSED" -ge "$BASE_TESTS_UNIT_MIN" ] && [ "$DOCTEST_PASSED" -ge "$BASE_DOCTEST_MIN" ]; then
-  ok "cargo test：单测 $UNIT_PASSED ≥ $BASE_TESTS_UNIT_MIN，doctest $DOCTEST_PASSED ≥ $BASE_DOCTEST_MIN，failed=0"
+  ok "cargo test：单测/集成 $UNIT_PASSED ≥ $BASE_TESTS_UNIT_MIN，doctest $DOCTEST_PASSED ≥ $BASE_DOCTEST_MIN，failed=0"
 fi
 
 # ---------- 3. Rust 文档 ----------
 echo
-echo "== 3/6 cargo doc --workspace --no-deps --offline =="
+echo "== 3/9 cargo doc --workspace --no-deps --offline =="
 run cargo doc --workspace --no-deps --offline
 [ "$RC" -eq 0 ] && ok "cargo doc --workspace --no-deps --offline" || bad "cargo doc --workspace --no-deps --offline"
 
-# ---------- 4. 打包清单核对（cargo package --list，不落 .crate） ----------
+# ---------- 4. 格式与 lint ----------
 echo
-echo "== 4/6 cargo package --list（清单无多余文件） =="
-CRATES=(egm-core egm-middleware egm-host egm-jni egm-demo-server)
+echo "== 4/9 cargo fmt --check / cargo clippy =="
+run cargo fmt --all -- --check
+[ "$RC" -eq 0 ] && ok "cargo fmt --all -- --check" || bad "cargo fmt --all -- --check"
+CLIPPY_LOG="$TMP_DIR/clippy.log"
+RC=0
+cargo clippy --workspace --offline --all-targets >"$CLIPPY_LOG" 2>&1 || RC=$?
+CLIPPY_ERR="$(grep -c '^error' "$CLIPPY_LOG" || true)"
+CLIPPY_WARN="$(grep -c '^warning: ' "$CLIPPY_LOG" || true)"
+if [ "$RC" -eq 0 ] && [ "$CLIPPY_ERR" -eq 0 ]; then
+  ok "cargo clippy --workspace --offline --all-targets（0 error，$CLIPPY_WARN 条 warning）"
+else
+  bad "cargo clippy 失败（rc=$RC, error=$CLIPPY_ERR）"
+  tail -30 "$CLIPPY_LOG"
+fi
+
+# ---------- 5. 打包清单与 .crate ----------
+echo
+echo "== 5/9 cargo package（清单 + .crate） =="
+CRATES=(egm-core egm-host egm-jni)
 for c in "${CRATES[@]}"; do
   run cargo package -p "$c" --no-verify --allow-dirty --offline --registry crates-io --list
   if [ "$RC" -eq 0 ]; then
@@ -116,52 +146,45 @@ for c in "${CRATES[@]}"; do
     bad "cargo package --list $c"
   fi
 done
-
-# ---------- 5. 实际出 .crate ----------
-echo
-echo "== 5/6 cargo package（.crate 产物） =="
 rm -rf target/package
-# 叶子 crate（无内部 sibling 依赖）可离线出 .crate。
-for c in egm-middleware egm-host; do
+# egm-host 无内部 sibling 依赖，可离线出 .crate。
+run cargo package -p egm-host --no-verify --allow-dirty --offline --registry crates-io
+if [ "$RC" -eq 0 ] && ls target/package/egm-host-$VERSION.crate >/dev/null 2>&1; then
+  ok "cargo package egm-host → target/package/egm-host-$VERSION.crate"
+else
+  bad "cargo package egm-host"
+fi
+# egm-core / egm-jni 依赖内部 sibling，离线注册索引无法解析（发布期约束）。
+for c in egm-core egm-jni; do
   run cargo package -p "$c" --no-verify --allow-dirty --offline --registry crates-io
-  if [ "$RC" -eq 0 ] && ls target/package/${c}-0.3.0.crate >/dev/null 2>&1; then
-    ok "cargo package $c → target/package/${c}-0.3.0.crate"
-  else
-    bad "cargo package $c"
-  fi
-done
-# 内部依赖 crate：打包时 path 被剥离为版本依赖，离线环境 sibling 未发布到注册索引，
-# 属 monorepo 发布期约束（先发布叶子与中间 crate 后再打包本 crate），记 WARN 而非失败。
-for c in egm-core egm-jni egm-demo-server; do
-  run cargo package -p "$c" --no-verify --allow-dirty --offline --registry crates-io
-  if [ "$RC" -eq 0 ] && ls target/package/${c}-0.3.0.crate >/dev/null 2>&1; then
-    ok "cargo package $c → target/package/${c}-0.3.0.crate"
+  if [ "$RC" -eq 0 ] && ls target/package/${c}-$VERSION.crate >/dev/null 2>&1; then
+    ok "cargo package $c → target/package/${c}-$VERSION.crate"
   else
     warn "cargo package $c：sibling 未在注册索引，离线无法解析（发布期约束，非代码缺陷）"
   fi
 done
 
-# ---------- 6. Android 产物核对 ----------
+# ---------- 6. Android AAR / maven / POM / 摘要 ----------
 if [ "$SKIP_ANDROID" -eq 1 ]; then
   echo
-  echo "== 6/6 Android 产物核对（--skip-android，已跳过） =="
+  echo "== 6/9 Android AAR / maven 核对（--skip-android，已跳过） =="
+  echo "== 7/9 Android JVM 测试结果（--skip-android，已跳过） =="
+  echo "== 8/9 发布集与校验单（--skip-android，已跳过） =="
 else
   echo
-  echo "== 6/6 Android 产物核对 =="
+  echo "== 6/9 Android AAR / maven / POM / 摘要核对 =="
   AAR="android/egm/build/outputs/aar/egm-release.aar"
-  MVN_DIR="android/maven/com/elegantgeek/egm/egm/0.3.0"
-  MVN_AAR="$MVN_DIR/egm-0.3.0.aar"
-  MVN_POM="$MVN_DIR/egm-0.3.0.pom"
-  APK="android/demo/build/outputs/apk/debug/demo-debug.apk"
+  MVN_DIR="android/maven/com/elegantgeek/egm/egm/$VERSION"
+  MVN_AAR="$MVN_DIR/egm-$VERSION.aar"
+  MVN_POM="$MVN_DIR/egm-$VERSION.pom"
+  MVN_META="android/maven/com/elegantgeek/egm/egm/maven-metadata.xml"
 
-  # 精确条目匹配（不用子串 grep，避免嵌套路径误命中）。
   zip_entry_exists() {
     local archive="$1" entry="$2"
     unzip -l "$archive" 2>/dev/null | awk -v e="$entry" 'NR>3 { if ($4 == e) found=1 } END { exit (found ? 0 : 1) }'
   }
 
-  # 基线硬比对：大小 + sha256。$1=文件 $2=期望大小 $3=期望 sha $4=标签
-  check_baseline() {
+  check_baseline() { # $1=file $2=exp_size $3=exp_sha $4=label
     local file="$1" exp_size="$2" exp_sha="$3" label="$4"
     local size sha
     size="$(stat -c '%s' "$file")"
@@ -171,26 +194,44 @@ else
     ok "$label 大小 $size B / sha256 $sha 与基线一致"
   }
 
-  # .so 元信息：大小基线 + ELF64/AArch64/DYN + 6 个 JNI 导出符号。$1=so 文件 $2=标签
-  check_so_meta() {
+  check_so_meta() { # $1=so $2=label
     local so="$1" label="$2"
-    local size symbols
+    local size sha symbols elf_class elf_type elf_machine
     size="$(stat -c '%s' "$so")"
+    sha="$(sha256sum "$so" | awk '{print $1}')"
     [ "$size" = "$BASE_SO_SIZE" ] || { bad "$label .so 大小 $size ≠ 基线 $BASE_SO_SIZE"; return 1; }
-    local elf_class elf_type elf_machine
+    [ "$sha" = "$BASE_SO_SHA" ] || { bad "$label .so sha256 $sha ≠ 基线 $BASE_SO_SHA"; return 1; }
     elf_class="$(readelf -h "$so" | awk '/Class:/{print $2}')"
     elf_type="$(readelf -h "$so"  | awk '/Type:/{print $2}')"
     elf_machine="$(readelf -h "$so" | awk '/Machine:/{print $2}')"
-    [ "$elf_class" = "ELF64" ]  || { bad "$label .so Class=$elf_class（期望 ELF64）"; return 1; }
+    [ "$elf_class" = "ELF64" ]   || { bad "$label .so Class=$elf_class（期望 ELF64）"; return 1; }
     [ "$elf_machine" = "AArch64" ] || { bad "$label .so Machine=$elf_machine（期望 AArch64）"; return 1; }
-    [ "$elf_type" = "DYN" ]    || { bad "$label .so Type=$elf_type（期望 DYN）"; return 1; }
+    [ "$elf_type" = "DYN" ]      || { bad "$label .so Type=$elf_type（期望 DYN）"; return 1; }
     symbols="$(nm -D --defined-only "$so" | grep -c 'Java_com_elegantgeek_egm_EgmNative_' || true)"
     [ "$symbols" -eq 6 ] || { bad "$label .so JNI 符号数 $symbols ≠ 6"; return 1; }
     ok "$label .so：$size B，ELF64 / AArch64 / DYN，6 个 JNI 符号导出"
   }
 
-  extract_so() { # $1=archive $2=zip entry $3=目标路径
+  extract_so() {
     unzip -o -j "$1" "$2" -d "$3" >/dev/null 2>&1
+  }
+
+  check_aar_classes() { # $1=classes.jar $2=label
+    local jar="$1" label="$2" c missing=0
+    unzip -Z1 "$jar" > "$TMP_DIR/classes.txt"
+    for c in EgmServer EgmNetworks EgmStatus EgmToken ToolRegistry EgmTool EgmToolParam; do
+      if grep -qx "com/elegantgeek/egm/$c.class" "$TMP_DIR/classes.txt"; then
+        :
+      else
+        bad "$label classes.jar 缺公共类 $c"; missing=1
+      fi
+    done
+    [ "$missing" -eq 0 ] && ok "$label classes.jar 含核心公共类型（EgmServer/EgmNetworks/EgmStatus/EgmToken/ToolRegistry/EgmTool/EgmToolParam）"
+    if grep -qE 'EgmClientPrompt|EgmTargetProcess' "$TMP_DIR/classes.txt"; then
+      bad "$label classes.jar 仍含已移除类型 EgmClientPrompt / EgmTargetProcess"
+    else
+      ok "$label classes.jar 已收敛（无已移除辅助类型）"
+    fi
   }
 
   if [ -f "$AAR" ]; then
@@ -205,6 +246,11 @@ else
       bad "AAR 清单缺 INTERNET 权限"
     fi
     check_baseline "$AAR" "$BASE_AAR_SIZE" "$BASE_AAR_SHA" "release AAR"
+    if unzip -p "$AAR" classes.jar > "$TMP_DIR/aar-classes.jar" 2>/dev/null; then
+      check_aar_classes "$TMP_DIR/aar-classes.jar" "AAR"
+    else
+      bad "无法读取 AAR classes.jar"
+    fi
     extract_so "$AAR" "jni/arm64-v8a/libegm_jni.so" "$TMP_DIR/aar-so"
     check_so_meta "$TMP_DIR/aar-so/libegm_jni.so" "AAR"
   else
@@ -216,12 +262,17 @@ else
     zip_entry_exists "$MVN_AAR" "classes.jar" \
       && ok "maven AAR 含 classes.jar" || bad "maven AAR 缺 classes.jar"
     zip_entry_exists "$MVN_AAR" "jni/arm64-v8a/libegm_jni.so" \
-      && ok "maven AAR 含 arm64-v8a libegm_jni.so" || bad "maven AAR 缺 arm64-v8a .so"
+      && ok "maven AAR 含 arm64-v8a libegm_jni.so" || bad "maven AAR 缺 arm64-v8a libegm_jni.so"
     check_baseline "$MVN_AAR" "$BASE_AAR_SIZE" "$BASE_AAR_SHA" "maven AAR"
     if [ -f "$AAR" ]; then
       AAR_SUM=$(sha256sum "$AAR" | awk '{print $1}')
       MVN_SUM=$(sha256sum "$MVN_AAR" | awk '{print $1}')
       [ "$AAR_SUM" = "$MVN_SUM" ] && ok "maven AAR 与 release AAR 摘要一致" || bad "maven AAR 与 release AAR 摘要不一致"
+    fi
+    if unzip -p "$MVN_AAR" classes.jar > "$TMP_DIR/mvn-classes.jar" 2>/dev/null; then
+      check_aar_classes "$TMP_DIR/mvn-classes.jar" "maven AAR"
+    else
+      bad "无法读取 maven AAR classes.jar"
     fi
     extract_so "$MVN_AAR" "jni/arm64-v8a/libegm_jni.so" "$TMP_DIR/mvn-so"
     check_so_meta "$TMP_DIR/mvn-so/libegm_jni.so" "maven AAR"
@@ -229,14 +280,14 @@ else
     bad "maven AAR 缺失: $MVN_AAR"
   fi
 
-  # --- POM 坐标 / 依赖 / license 断言 ---
   if [ -f "$MVN_POM" ]; then
     ok "maven POM 存在: $MVN_POM"
+    check_baseline "$MVN_POM" "$BASE_POM_SIZE" "$BASE_POM_SHA" "maven POM"
     grep -q '<groupId>com.elegantgeek.egm</groupId>' "$MVN_POM" \
       && grep -q '<artifactId>egm</artifactId>' "$MVN_POM" \
-      && grep -q '<version>0.3.0</version>' "$MVN_POM" \
-      && ok "POM 坐标 com.elegantgeek.egm:egm:0.3.0" \
-      || bad "POM 坐标不符（期望 com.elegantgeek.egm:egm:0.3.0）"
+      && grep -q "<version>$VERSION</version>" "$MVN_POM" \
+      && ok "POM 坐标 com.elegantgeek.egm:egm:$VERSION" \
+      || bad "POM 坐标不符（期望 com.elegantgeek.egm:egm:$VERSION）"
     pom_dep_ok=0
     for dep in kotlin-stdlib kotlin-reflect; do
       blk="$(dep_block "$dep" "$MVN_POM")"
@@ -249,7 +300,7 @@ else
       fi
     done
     if [ "$pom_dep_ok" -eq 0 ]; then
-      ok "POM 依赖 kotlin-stdlib + kotlin-reflect 2.4.20（按 dependency 块逐项绑定 api scope）"
+      ok "POM 依赖 kotlin-stdlib + kotlin-reflect 2.4.20（api scope）"
     else
       bad "POM 依赖 kotlin-stdlib / kotlin-reflect 版本 2.4.20 或 api scope 绑定不符"
     fi
@@ -259,8 +310,19 @@ else
     bad "maven POM 缺失: $MVN_POM"
   fi
 
-  # --- maven 校验和：md5 / sha1 / sha256 / sha512 复算比对（AAR + POM） ---
-  verify_checksum_file() { # $1=被校验文件 $2=校验和文件 $3=算法 $4=标签
+  if [ -f "$MVN_META" ]; then
+    if grep -q "<latest>$VERSION</latest>" "$MVN_META" \
+      && grep -q "<release>$VERSION</release>" "$MVN_META" \
+      && grep -q "<version>$VERSION</version>" "$MVN_META"; then
+      ok "maven-metadata latest/release/versions 含 $VERSION"
+    else
+      bad "maven-metadata 未指向 $VERSION"
+    fi
+  else
+    bad "maven-metadata.xml 缺失"
+  fi
+
+  verify_checksum_file() { # $1=file $2=sumfile $3=algo $4=label
     local file="$1" sumfile="$2" algo="$3" label="$4"
     [ -f "$sumfile" ] || { bad "$label 缺校验和文件 $(basename "$sumfile")"; return 1; }
     local expect actual
@@ -271,69 +333,197 @@ else
   }
   for art in aar pom; do
     case "$art" in
-      aar) src="$MVN_AAR"; base="egm-0.3.0.aar" ;;
-      pom) src="$MVN_POM"; base="egm-0.3.0.pom" ;;
+      aar) src="$MVN_AAR"; base="egm-$VERSION.aar" ;;
+      pom) src="$MVN_POM"; base="egm-$VERSION.pom" ;;
     esac
     [ -f "$src" ] || continue
     verify_checksum_file "$src" "$MVN_DIR/$base.md5"     md5     "$base"
     verify_checksum_file "$src" "$MVN_DIR/$base.sha1"    sha1    "$base"
     verify_checksum_file "$src" "$MVN_DIR/$base.sha256"  sha256  "$base"
-    verify_checksum_file "$src" "$MVN_DIR/$base.sha512"   sha512  "$base"
+    verify_checksum_file "$src" "$MVN_DIR/$base.sha512"  sha512  "$base"
   done
 
-  if [ -f "$APK" ]; then
-    ok "demo APK 存在: $APK"
-    zip_entry_exists "$APK" "lib/arm64-v8a/libegm_jni.so" \
-      && ok "APK 含 lib/arm64-v8a/libegm_jni.so" || bad "APK 缺 arm64-v8a .so"
-    # 仅允许 arm64-v8a 原生库，不应夹带其他 ABI / 多余 .so。
-    NATIVE_LIBS=$(unzip -l "$APK" | awk '/\.so$/{print $4}')
-    OTHER_ABI=$(echo "$NATIVE_LIBS" | grep -v '^lib/arm64-v8a/' || true)
-    [ -z "$OTHER_ABI" ] && ok "APK 无多余 ABI / 原生库" || bad "APK 含其他原生库: $OTHER_ABI"
-    check_baseline "$APK" "$BASE_APK_SIZE" "$BASE_APK_SHA" "demo APK"
-    # APK INTERNET 权限：优先 aapt2，回退 AXML UTF-16LE 字符串池扫描。
-    AAPT2="$(command -v aapt2 || true)"
-    if [ -z "$AAPT2" ]; then
-      AAPT2="$(ls ~/android-sdk/build-tools/*/aapt2 2>/dev/null | tail -1 || true)"
-    fi
-    if [ -n "$AAPT2" ]; then
-      "$AAPT2" dump permissions "$APK" 2>/dev/null | grep -q 'android.permission.INTERNET' \
-        && ok "APK 含 INTERNET 权限（aapt2）" || bad "APK 缺 INTERNET 权限（aapt2）"
-    else
-      unzip -p "$APK" AndroidManifest.xml 2>/dev/null | strings -e l | grep -q 'android.permission.INTERNET' \
-        && ok "APK 含 INTERNET 权限（AXML 字符串池）" || bad "APK 缺 INTERNET 权限"
-    fi
-    extract_so "$APK" "lib/arm64-v8a/libegm_jni.so" "$TMP_DIR/apk-so"
-    check_so_meta "$TMP_DIR/apk-so/libegm_jni.so" "APK"
+  # ---------- 7. Android JVM 测试结果 ----------
+  echo
+  echo "== 7/9 Android JVM 测试结果（JUnit XML） =="
+  JVM_DIR="android/egm/build/test-results/testDebugUnitTest"
+  JVM_XMLS=("$JVM_DIR"/TEST-*.xml)
+  if [ ! -f "${JVM_XMLS[0]}" ]; then
+    bad "未找到 JVM 测试结果: $JVM_DIR/TEST-*.xml"
   else
-    bad "demo APK 缺失: $APK"
+    JVM_SUMMARY="$(python3 - "${JVM_XMLS[@]}" <<'PYJVM'
+import re, sys
+tests = failures = errors = skipped = suites = 0
+for path in sys.argv[1:]:
+    head = open(path, encoding="utf-8", errors="replace").read(4096)
+    m = re.search(r'<testsuite\b[^>]*\btests="(\d+)"[^>]*\bskipped="(\d+)"[^>]*\bfailures="(\d+)"[^>]*\berrors="(\d+)"', head)
+    if not m:
+        m = re.search(r'<testsuite\b[^>]*\btests="(\d+)"[^>]*\bfailures="(\d+)"[^>]*\berrors="(\d+)"', head)
+        if m:
+            tests += int(m.group(1)); failures += int(m.group(2)); errors += int(m.group(3)); suites += 1
+        continue
+    tests += int(m.group(1)); skipped += int(m.group(2)); failures += int(m.group(3)); errors += int(m.group(4)); suites += 1
+print(f"JVM_TESTS={tests} JVM_FAIL={failures} JVM_ERR={errors} JVM_SKIP={skipped} JVM_SUITES={suites}")
+PYJVM
+)"
+    eval "$JVM_SUMMARY"
+    echo "  解析：suites=$JVM_SUITES，tests=$JVM_TESTS，failures=$JVM_FAIL，errors=$JVM_ERR，skipped=$JVM_SKIP"
+    if [ "$JVM_SUITES" -ge 4 ] && [ "$JVM_TESTS" -ge "$BASE_JVM_TESTS_MIN" ] && [ "$JVM_FAIL" -eq 0 ] && [ "$JVM_ERR" -eq 0 ]; then
+      ok "JVM 测试：$JVM_TESTS 例 ≥ $BASE_JVM_TESTS_MIN，failures=0，errors=0"
+    else
+      bad "JVM 测试未达标（tests=$JVM_TESTS < $BASE_JVM_TESTS_MIN 或有失败/错误）"
+    fi
+    if [ -f "$JVM_DIR/TEST-com.elegantgeek.egm.JvmSmokeTest.xml" ] \
+      && grep -q '\[smoke\] PASS' "$JVM_DIR/TEST-com.elegantgeek.egm.JvmSmokeTest.xml"; then
+      ok "JvmSmokeTest 记录 [smoke] PASS"
+    else
+      bad "JvmSmokeTest 缺少 [smoke] PASS 标记"
+    fi
+  fi
+
+  # ---------- 8. 纯 SDK 发布集与校验单 ----------
+  echo
+  echo "== 8/9 发布集与校验单 =="
+  DIST="$ROOT/dist"
+  DIST_AAR="$DIST/EGM-$VERSION.aar"
+  DIST_MZIP="$DIST/EGM-$VERSION-maven.zip"
+  DIST_SRC="$DIST/EGM-$VERSION-src.tar.gz"
+  DIST_NOTE="$DIST/EGM-CHANGELOG-v$VERSION.md"
+  DIST_SUMS="$DIST/EGM-SHA256SUMS-v$VERSION.txt"
+  EXPECTED="EGM-$VERSION.aar EGM-$VERSION-maven.zip EGM-$VERSION-src.tar.gz EGM-CHANGELOG-v$VERSION.md EGM-SHA256SUMS-v$VERSION.txt"
+  if [ ! -d "$DIST" ]; then
+    bad "发布目录缺失: $DIST（先执行 bash scripts/package-release.sh）"
+  else
+    ACTUAL="$(cd "$DIST" && ls -1 | sort | tr '\n' ' ' | sed 's/ $//')"
+    EXPECTED_SORTED="$(printf '%s\n' $EXPECTED | sort | tr '\n' ' ' | sed 's/ $//')"
+    if [ "$ACTUAL" = "$EXPECTED_SORTED" ]; then
+      ok "dist 恰好包含 5 件纯 SDK 发布资产"
+    else
+      bad "dist 文件集不符（期望: $EXPECTED_SORTED；实际: $ACTUAL）"
+    fi
+    if [ -f "$DIST_SUMS" ] && (cd "$DIST" && sha256sum -c "EGM-SHA256SUMS-v$VERSION.txt" >/dev/null 2>&1); then
+      ok "EGM-SHA256SUMS-v$VERSION.txt 校验全部通过"
+    else
+      bad "SHA-256 校验单校验失败"
+    fi
+    if [ -f "$DIST_AAR" ] && [ -f "$AAR" ]; then
+      D_SUM=$(sha256sum "$DIST_AAR" | awk '{print $1}')
+      A_SUM=$(sha256sum "$AAR" | awk '{print $1}')
+      [ "$D_SUM" = "$A_SUM" ] && ok "dist AAR 与 release AAR 摘要一致" || bad "dist AAR 与 release AAR 不一致"
+    else
+      bad "dist AAR 缺失"
+    fi
+    if [ -f "$DIST_MZIP" ]; then
+      MZ_OK=1
+      for e in "com/elegantgeek/egm/egm/$VERSION/egm-$VERSION.aar" \
+               "com/elegantgeek/egm/egm/$VERSION/egm-$VERSION.pom" \
+               "com/elegantgeek/egm/egm/$VERSION/egm-$VERSION.aar.sha256" \
+               "com/elegantgeek/egm/egm/$VERSION/egm-$VERSION.pom.sha256" \
+               "com/elegantgeek/egm/egm/maven-metadata.xml"; do
+        zip_entry_exists "$DIST_MZIP" "$e" || { bad "maven zip 缺条目: $e"; MZ_OK=0; }
+      done
+      [ "$MZ_OK" -eq 1 ] && ok "maven zip 含 0.4.0 AAR/POM/校验和与 metadata"
+      if unzip -tq "$DIST_MZIP" >/dev/null 2>&1; then ok "maven zip 完整性通过"; else bad "maven zip 损坏"; fi
+    else
+      bad "maven zip 缺失"
+    fi
+    if [ -f "$DIST_SRC" ]; then
+      tar -tzf "$DIST_SRC" > "$TMP_DIR/dist-src-list.txt"
+      if grep -v '^EGM/' "$TMP_DIR/dist-src-list.txt" | grep -q .; then
+        bad "源码包存在非 EGM/ 顶层条目"
+      else
+        ok "源码包单一根 EGM/ 正确"
+      fi
+      if grep -Eq 'EGM/(RELEASE\.md|\.egr-cloud\.json)$|EGM/(\.git|target|dist)/|EGM/android/(\.gradle|\.kotlin|build)/|EGM/android/egm/build/' "$TMP_DIR/dist-src-list.txt"; then
+        bad "源码包含私有材料或构建产物"
+      else
+        ok "源码包无私有材料 / 构建产物"
+      fi
+      for need in 'EGM/README\.md$' 'EGM/CHANGELOG\.md$' 'EGM/Cargo\.toml$' 'EGM/skills/egm/SKILL\.md$' 'EGM/android/egm/src/main/jniLibs/arm64-v8a/libegm_jni\.so$'; do
+        grep -Eq "$need" "$TMP_DIR/dist-src-list.txt" || bad "源码包缺必要文件: $need"
+      done
+      ok "源码包关键文件清单检查完成"
+    else
+      bad "源码包缺失"
+    fi
+    if [ -f "$DIST_NOTE" ] && grep -q "EGM $VERSION 发布说明" "$DIST_NOTE"; then
+      ok "发布说明 EGM-CHANGELOG-v$VERSION.md 存在"
+    else
+      bad "发布说明缺失或格式不符"
+    fi
   fi
 fi
 
-# ---------- 7. 证据计数（与基线比对） ----------
+# ---------- 9. 文档 / 版本 / skill ----------
 echo
-echo "== 证据文件计数 docs/evidence（基线比对） =="
-declare -A BASE_EVIDENCE=(
-  [egm-proto]=31 [m2-core]=110 [m2-libs]=7 [interop]=192 [m3]=85 [mt-mcp]=179
+echo "== 9/9 文档 / 版本 / skill 双副本一致性 =="
+REQUIRED_DOCS=(
+  README.md CHANGELOG.md
+  docs/SPEC.md docs/CORE-API.md docs/ANDROID.md docs/NETWORK-ACCESS.md
+  egm-core/README.md egm-host/README.md egm-jni/README.md
+  android/egm/README.md skills/egm/SKILL.md
 )
-EVIDENCE_TOTAL=0
-for d in docs/evidence/*/; do
-  name="$(basename "$d")"
-  n="$(find "$d" -type f | wc -l | tr -d ' ')"
-  EVIDENCE_TOTAL=$((EVIDENCE_TOTAL + n))
-  if [ -n "${BASE_EVIDENCE[$name]:-}" ]; then
-    if [ "$n" = "${BASE_EVIDENCE[$name]}" ]; then
-      ok "证据 $name: $n 个（基线 ${BASE_EVIDENCE[$name]}）"
-    else
-      bad "证据 $name: $n 个 ≠ 基线 ${BASE_EVIDENCE[$name]}"
-    fi
-  else
-    echo "    - $name: $n（无基线，仅记录）"
-  fi
+missing_docs=0
+for f in "${REQUIRED_DOCS[@]}"; do
+  if [ ! -f "$f" ]; then bad "缺少必需文档: $f"; missing_docs=1; fi
 done
-echo "  docs/evidence 合计 $EVIDENCE_TOTAL 个（基线 $BASE_EVIDENCE_TOTAL）"
-[ "$EVIDENCE_TOTAL" = "$BASE_EVIDENCE_TOTAL" ] \
-  && ok "证据总数 $EVIDENCE_TOTAL 与基线一致" \
-  || bad "证据总数 $EVIDENCE_TOTAL ≠ 基线 $BASE_EVIDENCE_TOTAL"
+[ "$missing_docs" -eq 0 ] && ok "必需文档清单齐全（${#REQUIRED_DOCS[@]} 个）"
+
+LEGACY_RE='信封|nextActions|审计|middleware|中间件|分页|乐观锁|preview|EgmClientPrompt|EgmTargetProcess|MT-MCP|MT MCP|MT 管理器|docs/evidence|docs/review|interop/|M3-ANDROID|MIDDLEWARE-HOST|INTERFACES\.md|ENV-REPORT|SKILL-DEV|ACCEPTANCE\.md|REVIEW\.md|RELEASE\.md|\.egr-cloud\.json'
+LEGACY_HITS="$(grep -rnE "$LEGACY_RE" \
+  README.md docs/*.md egm-core/README.md egm-host/README.md egm-jni/README.md \
+  android/egm/README.md skills/egm/SKILL.md 2>/dev/null || true)"
+if [ -z "$LEGACY_HITS" ]; then
+  ok "对外文档 / skill 无已移除能力与历史项目引用"
+else
+  bad "对外文档 / skill 仍含已移除能力或历史引用："
+  echo "$LEGACY_HITS" | head -20
+fi
+
+if grep -q "^version = \"$VERSION\"" Cargo.toml \
+  && grep -q "version = \"$VERSION\"" android/egm/build.gradle.kts \
+  && grep -q "V$SKILL_VERSION" skills/egm/SKILL.md \
+  && grep -q "version: \"$SKILL_VERSION\"" skills/egm/SKILL.md; then
+  ok "版本口径一致：workspace / AAR $VERSION、skill V$SKILL_VERSION"
+else
+  bad "版本口径不一致（期望 workspace/AAR $VERSION、skill V$SKILL_VERSION）"
+fi
+
+LINK_OUT="$(python3 - <<'PYLINK'
+import pathlib, re
+root = pathlib.Path('.')
+files = [root/'README.md', root/'CHANGELOG.md', *root.glob('docs/*.md'), *root.glob('egm-*/README.md'),
+         root/'android/egm/README.md']
+bad = []
+for f in files:
+    txt = f.read_text(encoding='utf-8')
+    for m in re.finditer(r'\[[^\]]*\]\(([^)]+)\)', txt):
+        t = m.group(1).split('#')[0].strip()
+        if not t or t.startswith(('http://', 'https://', 'mailto:')):
+            continue
+        if not (f.parent / t).resolve().exists():
+            bad.append(f"{f}: {t}")
+print("\n".join(bad))
+PYLINK
+)"
+if [ -z "$LINK_OUT" ]; then
+  ok "Markdown 相对链接全部有效"
+else
+  bad "Markdown 存在坏链："
+  echo "$LINK_OUT" | head -10
+fi
+
+REPO_SKILL="skills/egm/SKILL.md"
+USER_SKILL="/home/user/.doubao/agent_mode/workspace/.user_skills/egm/SKILL.md"
+if [ -f "$USER_SKILL" ]; then
+  if cmp -s "$REPO_SKILL" "$USER_SKILL"; then
+    ok "skill 双副本字节一致（$(wc -c < "$REPO_SKILL") B，sha256 $(sha256sum "$REPO_SKILL" | awk '{print $1}')）"
+  else
+    bad "skill 双副本不一致: $REPO_SKILL vs $USER_SKILL"
+  fi
+else
+  warn "外部 skill 副本不存在（$USER_SKILL），仅校验仓库内副本"
+fi
 
 # ---------- 汇总 ----------
 echo

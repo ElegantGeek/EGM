@@ -1,7 +1,0 @@
-data: 
-id: 0/5
-retry: 3000
-
-data: {"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"{\"data\":null,\"error\":{\"code\":\"NOT_FOUND\",\"diagnostics\":null,\"issuesTruncated\":false,\"message\":\"tool_not_found: no_such_tool_xyz\",\"recoverable\":false,\"retrySameArguments\":false,\"severity\":\"fatal\"},\"nextActions\":[],\"ok\":false}"}],"structuredContent":{"data":null,"error":{"code":"NOT_FOUND","diagnostics":null,"issuesTruncated":false,"message":"tool_not_found: no_such_tool_xyz","recoverable":false,"retrySameArguments":false,"severity":"fatal"},"nextActions":[],"ok":false},"isError":true}}
-id: 1/5
-

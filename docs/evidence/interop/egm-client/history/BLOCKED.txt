@@ -1,6 +1,0 @@
-EGM demo server 启动即退出 code=101（HTTP 传输 panic，见 INTEROP.md F1）
-
-thread 'main' (42856) panicked at egm-core/src/server.rs:219:14:
-Adding a route_layer before any routes is a no-op. Add the routes you want the layer to apply to first.
-note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
-

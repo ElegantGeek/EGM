@@ -10,6 +10,8 @@ import org.json.JSONObject
  *   应放在后台线程 / 协程（IO 调度器）执行，结果回主线程刷新 UI，避免 ANR。
  * - 资源：实现 [Closeable]，close() 等价 stop()；进程退出前建议调用 [destroy] 释放 native 句柄与全局引用。
  * - 鉴权：强制 Bearer token；未显式配置时启动自动生成高熵随机 token（[bearerToken] 可读），不允许匿名访问。
+ * - 工具结果：工具方法返回值由 Rust 侧映射为原生 MCP `CallToolResult`（Map → structuredContent；
+ *   String / 标量 / 列表 → text；Kotlin 异常 → `isError=true` 的原生错误结果），SDK 不额外封装结果载荷。
  */
 class EgmServer private constructor(private val builder: Builder) : AutoCloseable {
 
@@ -136,8 +138,6 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         val auth = JSONObject()
             .put("enabled", true)
             .put("token", token)
-        val audit = JSONObject().put("enabled", true).put("ringSize", builder.auditRingSize)
-        builder.auditPersistPath?.let { audit.put("persistPath", it) }
         val session = JSONObject()
             .put("maxConcurrent", builder.maxConcurrent)
             .put("shutdownTimeoutMs", builder.shutdownTimeoutMs)
@@ -146,7 +146,6 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
             .put("bind", bind)
             .put("network", network)
             .put("auth", auth)
-            .put("audit", audit)
             .put("session", session)
             .put("tasks", JSONObject().put("enabled", builder.taskEnabled))
             .toString()
@@ -158,7 +157,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var name: String = "egm-android"
 
         /** MCP 实现版本（`serverInfo.version`）。 */
-        var version: String = "0.3.0"
+        var version: String = "0.4.0"
 
         /** 发给客户端的使用说明；可空。 */
         var instructions: String? = null
@@ -177,12 +176,6 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
 
         /** MCP 端点路径，默认 `/mcp`。 */
         var path: String = "/mcp"
-
-        /** 审计环形缓冲容量（条数）。 */
-        var auditRingSize: Int = 1024
-
-        /** 审计持久化文件路径；null = 仅内存环形缓冲。 */
-        var auditPersistPath: String? = null
 
         /** 是否启用 Tasks 扩展（默认关闭）。 */
         var taskEnabled: Boolean = false
@@ -227,7 +220,6 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
             }
             if (maxConcurrent <= 0) throw EgmException("builder.maxConcurrent 必须为正整数，实际 $maxConcurrent")
             if (shutdownTimeoutMs <= 0) throw EgmException("builder.shutdownTimeoutMs 必须为正整数（毫秒），实际 $shutdownTimeoutMs")
-            if (auditRingSize <= 0) throw EgmException("builder.auditRingSize 必须为正整数，实际 $auditRingSize")
         }
     }
 }

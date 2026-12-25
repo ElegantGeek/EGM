@@ -1,7 +1,0 @@
-data: 
-id: 0/3
-retry: 3000
-
-data: {"jsonrpc":"2.0","id":5,"result":{"content":[{"type":"text","text":"{\"data\":{\"count\":2,\"entries\":[{\"detail\":{\"eventKind\":\"tool_call\",\"meta\":true,\"ok\":true},\"latencyMs\":0,\"method\":\"egm_server_status\",\"result\":\"ok\",\"seq\":1,\"ts\":\"2026-12-20T15:02:37.559Z\"},{\"detail\":{\"eventKind\":\"tool_call\",\"meta\":true,\"ok\":true},\"latencyMs\":0,\"method\":\"egm_audit_tail\",\"result\":\"ok\",\"seq\":2,\"ts\":\"2026-12-20T15:02:37.581Z\"}]},\"error\":null,\"nextActions\":[],\"ok\":true}"}],"structuredContent":{"data":{"count":2,"entries":[{"detail":{"eventKind":"tool_call","meta":true,"ok":true},"latencyMs":0,"method":"egm_server_status","result":"ok","seq":1,"ts":"2026-12-20T15:02:37.559Z"},{"detail":{"eventKind":"tool_call","meta":true,"ok":true},"latencyMs":0,"method":"egm_audit_tail","result":"ok","seq":2,"ts":"2026-12-20T15:02:37.581Z"}]},"error":null,"nextActions":[],"ok":true},"isError":false}}
-id: 1/3
-

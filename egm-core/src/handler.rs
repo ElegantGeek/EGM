@@ -4,34 +4,35 @@
 
 //! EGM 协议处理器：把动态注册表映射为 rmcp `ServerHandler`。
 //!
-//! 协议方法覆盖 SPEC §5；元工具（`egm_server_status`、`egm_audit_tail`）由 Core 内置，
-//! 可经 `metaTools` 配置关闭。
+//! 协议方法覆盖 MCP 标准：tools / resources / templates / prompts / completions /
+//! logging / tasks 通用骨架；工具结果一律返回原生 MCP `CallToolResult`，
+//! 宿主状态通过 [`EgmHandler::status_json`] 查询，不以协议工具暴露。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::net::SocketAddrV4;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rmcp::ErrorData as McpError;
-use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CompleteRequestParams, CompleteResult,
-    GetPromptRequestParams, GetPromptResponse, GetPromptResult, GetTaskParams, GetTaskResult,
-    InputRequiredResult, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
-    ListToolsResult, PromptMessage, ReadResourceRequestParams, ReadResourceResponse,
-    ReadResourceResult, Reference, Resource, ResourceContents, ResourceTemplate,
-    SetLevelRequestParams, Task, TaskPayload, Tool, UpdateTaskParams, CancelTaskParams,
-    DetailedTask, TaskStatus, InputRequests,
-};
-use rmcp::service::RequestContext;
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
-use serde_json::{json, Map, Value};
+use rmcp::model::CallToolResult;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CancelTaskParams, CompleteRequestParams,
+    CompleteResult, ContentBlock, DetailedTask, GetPromptRequestParams, GetPromptResponse,
+    GetPromptResult, GetTaskParams, GetTaskResult, InputRequests, ListPromptsResult,
+    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PromptMessage,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Reference, Resource,
+    ResourceContents, ResourceTemplate, SetLevelRequestParams, Task, TaskPayload, TaskStatus, Tool,
+    UpdateTaskParams,
+};
+use rmcp::service::RequestContext;
+use serde_json::{Map, Value, json};
 
-use crate::audit::AuditLog;
 use crate::config::EgmConfig;
-use crate::host::{self, AuditEventKind, ConcurrencyGate};
-use crate::middleware::{self, Envelope, ErrorObject, Severity};
-use crate::registry::{SharedRegistry, ToolEntry, ToolFuture};
+use crate::host;
+use crate::host::ConcurrencyGate;
+use crate::registry::{SharedRegistry, ToolEntry};
 
 /// `Value` 归一化为 JSON 对象（非对象返回空对象）。
 fn into_object(v: Value) -> Map<String, Value> {
@@ -55,7 +56,6 @@ struct TaskEntry {
 pub struct EgmHandler {
     config: Arc<EgmConfig>,
     registry: Arc<SharedRegistry>,
-    audit: Arc<AuditLog>,
     gate: Arc<ConcurrencyGate>,
     started_at: Instant,
     actual_addrs: Arc<Mutex<Vec<SocketAddrV4>>>,
@@ -65,17 +65,14 @@ pub struct EgmHandler {
 
 impl EgmHandler {
     /// 构造处理器（通常由 `EgmServerBuilder` 包成 `Arc`）。
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: Arc<EgmConfig>,
         registry: Arc<SharedRegistry>,
-        audit: Arc<AuditLog>,
         gate: Arc<ConcurrencyGate>,
     ) -> Self {
         Self {
             config,
             registry,
-            audit,
             gate,
             started_at: Instant::now(),
             actual_addrs: Arc::new(Mutex::new(Vec::new())),
@@ -89,12 +86,16 @@ impl EgmHandler {
         *self.actual_addrs.lock().expect("addr lock poisoned") = addrs;
     }
 
-    /// 供 `egm_server_status` 与 JNI 状态查询使用的快照 JSON。
+    /// 供 JNI 状态查询使用的快照 JSON。
     ///
     /// `mode`（`loopback`|`selected`|`all`）、`addrs`（实际绑定的全部
     /// `ip:port`，统一端口）与 `path`；`addr`/`port` 保留为主地址兼容字段。
     pub fn status_json(&self) -> Value {
-        let addrs = self.actual_addrs.lock().expect("addr lock poisoned").clone();
+        let addrs = self
+            .actual_addrs
+            .lock()
+            .expect("addr lock poisoned")
+            .clone();
         let (host, port) = addrs
             .first()
             .map(|a| (a.ip().to_string(), a.port()))
@@ -105,16 +106,12 @@ impl EgmHandler {
                 Err(_) => vec![format!("{host}:{port}")],
             }
         } else {
-            addrs.iter().map(|a| host::format_socket(*a.ip(), a.port())).collect()
+            addrs
+                .iter()
+                .map(|a| host::format_socket(*a.ip(), a.port()))
+                .collect()
         };
-        let mut tools = self.registry.tool_names();
-        tools.extend(
-            Self::meta_descriptors(&self.config)
-                .into_iter()
-                .map(|e| e.name),
-        );
-        tools.sort();
-        tools.dedup();
+        let tools = self.registry.tool_names();
         json!({
             "status": "running",
             "name": self.config.name,
@@ -128,7 +125,6 @@ impl EgmHandler {
             "endpoint": format!("{}{}", host, self.config.bind_path),
             "tools": tools,
             "toolCount": tools.len(),
-            "audit": { "entries": self.audit.len(), "capacity": self.audit.store().capacity() },
             "concurrentRequests": self.gate.in_flight(),
             "maxConcurrent": self.gate.max(),
             "uptimeMs": self.started_at.elapsed().as_millis() as u64,
@@ -155,52 +151,11 @@ impl EgmHandler {
             .output_schema
             .clone()
             .map(|v| Arc::new(into_object(v)));
-        tool.annotations = entry.annotations.as_ref().and_then(|v| serde_json::from_value(v.clone()).ok());
-        if let Some(mw) = &entry.middleware {
-            let mut meta = rmcp::model::MetaObject::new();
-            meta.insert("middleware".to_string(), mw.clone());
-            tool.meta = Some(meta);
-        }
+        tool.annotations = entry
+            .annotations
+            .as_ref()
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
         tool
-    }
-
-    /// 内置元工具描述符（按配置开关）。
-    ///
-    /// 元工具的实际执行由 [`EgmHandler::call_meta_tool`] 兜底分发；描述符里的
-    /// handler 占位不会被调用。
-    fn meta_descriptors(config: &EgmConfig) -> Vec<ToolEntry> {
-        let stub: crate::registry::ToolHandler = Arc::new(|_: Value| -> ToolFuture {
-            Box::pin(async { Err("meta tool dispatched by handler".to_string()) })
-        });
-        let mut out = Vec::new();
-        if config.meta_tools.status_enabled {
-            out.push(ToolEntry {
-                name: "egm_server_status".to_string(),
-                title: Some("服务器状态".to_string()),
-                description: "返回服务器运行状态、工具清单、审计与并发统计。".to_string(),
-                input_schema: json!({ "type": "object", "properties": {} }),
-                output_schema: None,
-                annotations: Some(json!({ "readOnlyHint": true, "idempotentHint": true })),
-                middleware: None,
-                handler: stub.clone(),
-            });
-        }
-        if config.meta_tools.audit_tail_enabled {
-            out.push(ToolEntry {
-                name: "egm_audit_tail".to_string(),
-                title: Some("审计尾记录".to_string()),
-                description: "返回最近 N 条已脱敏审计记录。".to_string(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 200 } },
-                }),
-                output_schema: None,
-                annotations: Some(json!({ "readOnlyHint": true })),
-                middleware: None,
-                handler: stub,
-            });
-        }
-        out
     }
 }
 
@@ -215,10 +170,8 @@ impl ServerHandler for EgmHandler {
         if self.config.tasks_enabled {
             builder = builder.enable_tasks();
         }
-        let info = rmcp::model::Implementation::new(
-            self.config.name.clone(),
-            self.config.version.clone(),
-        );
+        let info =
+            rmcp::model::Implementation::new(self.config.name.clone(), self.config.version.clone());
         let config = rmcp::model::ServerConfig::new(builder.build()).with_server_info(info);
         match &self.config.instructions {
             Some(inst) => config.with_instructions(inst.clone()),
@@ -226,7 +179,9 @@ impl ServerHandler for EgmHandler {
         }
     }
 
-    fn supported_protocol_versions(&self) -> std::borrow::Cow<'static, [rmcp::model::ProtocolVersion]> {
+    fn supported_protocol_versions(
+        &self,
+    ) -> std::borrow::Cow<'static, [rmcp::model::ProtocolVersion]> {
         static VERSIONS: [rmcp::model::ProtocolVersion; 5] = [
             rmcp::model::ProtocolVersion::V_2024_11_05,
             rmcp::model::ProtocolVersion::V_2025_03_26,
@@ -242,13 +197,10 @@ impl ServerHandler for EgmHandler {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         _ctx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        // 注册表快照 + 内置元工具（去重）。
-        let mut entries = self.registry.tools_snapshot();
-        entries.extend(Self::meta_descriptors(&self.config));
-        let mut seen = HashSet::new();
-        let tools: Vec<Tool> = entries
+        let tools: Vec<Tool> = self
+            .registry
+            .tools_snapshot()
             .into_iter()
-            .filter(|e| seen.insert(e.name.clone()))
             .map(|e| Self::tool_to_rmcp(&e))
             .collect();
         Ok(ListToolsResult {
@@ -266,16 +218,17 @@ impl ServerHandler for EgmHandler {
         params: CallToolRequestParams,
         _ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let entry = match self.registry.get_tool(&params.name) {
-            Some(e) => e,
-            None => return self.call_meta_tool(params).await,
+        let Some(entry) = self.registry.get_tool(&params.name) else {
+            return Ok(CallToolResponse::Complete(CallToolResult::error(vec![
+                ContentBlock::text(format!("tool_not_found: {}", params.name)),
+            ])));
         };
 
         let mut args: Value = Value::Object(params.arguments.clone().unwrap_or_default());
         if args.is_null() {
             args = json!({});
         }
-        // MRTR 回填：把 input_responses 合并进 arguments。
+        // MRTR 回填：把 input_responses 合并进 arguments（通用处理，不限定工具名）。
         if let Some(responses) = params.input_responses.clone() {
             if let Value::Object(map) = &mut args {
                 for (k, v) in responses {
@@ -284,71 +237,12 @@ impl ServerHandler for EgmHandler {
             }
         }
 
-        // 1) Schema 校验（SPEC §8.1）。
-        if self.config.middleware.schema_validation {
-            let issues = middleware::validate_args(&entry.input_schema, &args);
-            if !issues.is_empty() {
-                let env = middleware::invalid_argument_envelope(
-                    issues,
-                    self.config.quota.max_issues,
-                    self.config.quota.max_issues_codepoints,
-                );
-                self.audit.record(
-                    AuditEventKind::ToolCall,
-                    Some(&params.name),
-                    json!({ "ok": false, "reason": "invalid_argument" }),
-                );
-                return Ok(CallToolResponse::Complete(env.to_call_tool_result()));
-            }
-        }
-
-        // 2) 演示 MRTR：需要确认但未回填 → input_required。
-        let responses_confirmed = params
-            .input_responses
-            .as_ref()
-            .and_then(|r| r.get("confirm"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let confirmed = args
-            .get("confirm")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-            || responses_confirmed;
-        if params.name == "demo_confirm_write" && !confirmed {
-            let task_id = "demo-confirm".to_string();
-            self.tasks.lock().expect("tasks lock poisoned").insert(
-                task_id.clone(),
-                TaskEntry {
-                    status: TaskStatus::InputRequired,
-                    result: None,
-                    error: None,
-                    input_requests: None,
-                    updated_ms: host::now_ms(),
-                },
-            );
-            let required = InputRequiredResult::from_request_state(&task_id);
-            self.audit.record(
-                AuditEventKind::ToolCall,
-                Some(params.name.as_ref()),
-                json!({ "ok": true, "mrtr": "input_required" }),
-            );
-            return Ok(CallToolResponse::InputRequired(required));
-        }
-
-        // 3) 调用宿主回调。
-        let t0 = Instant::now();
-        let outcome = entry.call(args).await;
-        let latency_ms = t0.elapsed().as_millis() as u64;
-        let env = match outcome {
-            Ok(data) => Envelope::success(data),
-            Err(msg) => Envelope::failure(ErrorObject::new("INTERNAL", msg, Severity::Fatal, false)),
+        // 调用宿主回调：Ok 原样返回原生 CallToolResult；Err 映射为 isError=true 文本结果。
+        let result = match entry.call(args).await {
+            Ok(result) => result,
+            Err(msg) => CallToolResult::error(vec![ContentBlock::text(msg)]),
         };
-        self.audit.record(
-            AuditEventKind::ToolCall,
-            Some(&params.name),
-            json!({ "ok": env.ok, "latencyMs": latency_ms }),
-        );
-        Ok(CallToolResponse::Complete(env.to_call_tool_result()))
+        Ok(CallToolResponse::Complete(result))
     }
 
     async fn list_resources(
@@ -387,7 +281,9 @@ impl ServerHandler for EgmHandler {
             Some(reg) => {
                 let contents = ResourceContents::text(reg.content, reg.uri.clone())
                     .with_mime_type(reg.mime_type.unwrap_or_else(|| "text/plain".to_string()));
-                Ok(ReadResourceResponse::Complete(ReadResourceResult::new(vec![contents])))
+                Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
+                    vec![contents],
+                )))
             }
             None => Err(McpError::invalid_params(
                 format!("resource_not_found: {}", params.uri),
@@ -438,7 +334,11 @@ impl ServerHandler for EgmHandler {
                     .iter()
                     .filter_map(|a| serde_json::from_value(a.clone()).ok())
                     .collect();
-                let mut prompt = rmcp::model::Prompt::from_raw(p.name.clone(), p.description.clone(), Some(arguments));
+                let mut prompt = rmcp::model::Prompt::from_raw(
+                    p.name.clone(),
+                    p.description.clone(),
+                    Some(arguments),
+                );
                 prompt.title = p.title;
                 prompt
             })
@@ -472,7 +372,8 @@ impl ServerHandler for EgmHandler {
                     })
                     .collect();
                 Ok(GetPromptResponse::Complete(
-                    GetPromptResult::new(messages).with_description(reg.description.unwrap_or_default()),
+                    GetPromptResult::new(messages)
+                        .with_description(reg.description.unwrap_or_default()),
                 ))
             }
             None => Err(McpError::invalid_params(
@@ -508,30 +409,6 @@ impl ServerHandler for EgmHandler {
         Ok(())
     }
 
-    async fn on_progress(
-        &self,
-        notification: rmcp::model::ProgressNotificationParam,
-        _ctx: rmcp::service::NotificationContext<RoleServer>,
-    ) {
-        self.audit.record(
-            AuditEventKind::Protocol,
-            Some("progress"),
-            json!({ "token": notification.progress_token, "progress": notification.progress }),
-        );
-    }
-
-    async fn on_cancelled(
-        &self,
-        notification: rmcp::model::CancelledNotificationParam,
-        _ctx: rmcp::service::NotificationContext<RoleServer>,
-    ) {
-        self.audit.record(
-            AuditEventKind::Protocol,
-            Some("cancelled"),
-            json!({ "token": notification.request_id }),
-        );
-    }
-
     async fn get_task(
         &self,
         params: GetTaskParams,
@@ -539,7 +416,10 @@ impl ServerHandler for EgmHandler {
     ) -> Result<GetTaskResult, McpError> {
         let tasks = self.tasks.lock().expect("tasks lock poisoned");
         let Some(entry) = tasks.get(&params.task_id) else {
-            return Err(McpError::invalid_params(format!("task_not_found: {}", params.task_id), None));
+            return Err(McpError::invalid_params(
+                format!("task_not_found: {}", params.task_id),
+                None,
+            ));
         };
         let now = host::now_ms();
         let payload = match entry.status {
@@ -555,7 +435,12 @@ impl ServerHandler for EgmHandler {
             },
             TaskStatus::Working | _ => TaskPayload::Working,
         };
-        let task = Task::new(params.task_id.clone(), entry.status, now.to_string(), entry.updated_ms.to_string());
+        let task = Task::new(
+            params.task_id.clone(),
+            entry.status,
+            now.to_string(),
+            entry.updated_ms.to_string(),
+        );
         Ok(GetTaskResult::new(DetailedTask::new(task, payload)))
     }
 
@@ -566,7 +451,10 @@ impl ServerHandler for EgmHandler {
     ) -> Result<(), McpError> {
         let mut tasks = self.tasks.lock().expect("tasks lock poisoned");
         let Some(entry) = tasks.get_mut(&params.task_id) else {
-            return Err(McpError::invalid_params(format!("task_not_found: {}", params.task_id), None));
+            return Err(McpError::invalid_params(
+                format!("task_not_found: {}", params.task_id),
+                None,
+            ));
         };
         entry.input_requests = None;
         entry.updated_ms = host::now_ms();
@@ -581,7 +469,10 @@ impl ServerHandler for EgmHandler {
     ) -> Result<(), McpError> {
         let mut tasks = self.tasks.lock().expect("tasks lock poisoned");
         let Some(entry) = tasks.get_mut(&params.task_id) else {
-            return Err(McpError::invalid_params(format!("task_not_found: {}", params.task_id), None));
+            return Err(McpError::invalid_params(
+                format!("task_not_found: {}", params.task_id),
+                None,
+            ));
         };
         entry.status = TaskStatus::Cancelled;
         entry.updated_ms = host::now_ms();
@@ -590,51 +481,7 @@ impl ServerHandler for EgmHandler {
 }
 
 impl EgmHandler {
-    /// 内置元工具调用兜底。
-    async fn call_meta_tool(&self, params: CallToolRequestParams) -> Result<CallToolResponse, McpError> {
-        let known = matches!(params.name.as_ref(), "egm_server_status" | "egm_audit_tail");
-        self.audit.record(
-            AuditEventKind::ToolCall,
-            Some(&params.name),
-            json!({ "ok": known, "meta": true }),
-        );
-        match params.name.as_ref() {
-            "egm_server_status" => {
-                let env = Envelope::success(self.status_json());
-                Ok(CallToolResponse::Complete(env.to_call_tool_result()))
-            }
-            "egm_audit_tail" => {
-                let limit = params
-                    .arguments
-                    .as_ref()
-                    .and_then(|a| a.get("limit"))
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize)
-                    .unwrap_or(50)
-                    .min(200);
-                let entries = self.audit.tail(limit);
-                let env = Envelope::success(json!({ "count": entries.len(), "entries": entries }));
-                Ok(CallToolResponse::Complete(env.to_call_tool_result()))
-            }
-            _ => {
-                let err = ErrorObject::new(
-                    "NOT_FOUND",
-                    format!("tool_not_found: {}", params.name),
-                    Severity::Fatal,
-                    false,
-                );
-                let env = Envelope::failure(err);
-                Ok(CallToolResponse::Complete(env.to_call_tool_result()))
-            }
-        }
-    }
-
-    /// 审计句柄（供宿主/测试读取）。
-    pub fn audit(&self) -> Arc<AuditLog> {
-        self.audit.clone()
-    }
-
-    /// 当前日志级别（demo 触发机制读取）。
+    /// 当前日志级别（供宿主查询）。
     pub fn logger_level(&self) -> Option<rmcp::model::LoggingLevel> {
         *self.logger_level.lock().expect("level lock poisoned")
     }

@@ -44,7 +44,7 @@ internal class ToolRegistry {
                     val toolName = ann.name.ifBlank { m.name }
                     if (tools.containsKey(toolName)) throw EgmException("duplicate tool: $toolName")
                     if (m.kotlinFunction?.isSuspend == true) {
-                        throw EgmException("工具方法 '$toolName' 是 suspend 函数，M3 不支持；请改为普通阻塞方法")
+                        throw EgmException("工具方法 '$toolName' 是 suspend 函数，SDK 不支持；请改为普通阻塞方法")
                     }
                     val params = buildParamSpecs(m)
                     val descriptor = buildDescriptor(toolName, ann, params)
@@ -91,7 +91,7 @@ internal class ToolRegistry {
         return m.parameters.mapIndexed { i, p ->
             val kp = kps?.getOrNull(i)
             if (kp?.isVararg == true) {
-                throw EgmException("工具参数 '${kp?.name ?: p.name}' 为 vararg，M3 不支持；请改为普通数组/集合参数")
+                throw EgmException("工具参数 '${kp?.name ?: p.name}' 为 vararg，SDK 不支持；请改为普通数组/集合参数")
             }
             val paramAnn = p.getAnnotation(EgmToolParam::class.java)
             val reflectOptional = kp?.let { it.isOptional || it.type.isMarkedNullable } ?: false
@@ -128,7 +128,6 @@ internal class ToolRegistry {
             .put("inputSchema", inputSchema)
             .put("outputSchema", JSONObject.NULL)
             .put("annotations", annotations)
-            .put("middleware", JSONObject.NULL)
             .toString()
     }
 

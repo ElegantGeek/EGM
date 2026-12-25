@@ -11,10 +11,10 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        // 本地 maven：发布后的 :egm AAR 供 demo 引用
+        // 本地 maven：发布产物输出目录
         maven { url = uri("${rootProject.projectDir}/maven") }
     }
 }
 
 rootProject.name = "egm-android"
-include(":egm", ":demo")
+include(":egm")

@@ -3,110 +3,77 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## 0.3.0 (2026-12-25)
+## 0.4.0 (2026-12-25)
 
-> **破坏性变更（IPv6 移除）**：本版本彻底砍掉 IPv6 支持，仅监听 IPv4。旧的 IPv6 配置、地址选择器与
-> 双栈绑定分支不再被接受；下文「Breaking changes」列出迁移点。0.2.0 曾为双栈实现（历史口径），0.3.0 已移除。
+> **定位收敛**：EGM 从“带业务中间件的 MCP 服务封装”收敛为**纯粹、通用的 MCP Server SDK**
+> （Streamable HTTP + stdio）。SDK 只提供标准 MCP 服务端能力与基础宿主件；业务封装、审计、分页、
+> 乐观锁、预览-提交、领域协议等一律由宿主自行实现。下文 Breaking / Removed 列出迁移点。
 
 ### Changed
 
-- **网络三模式改为纯 IPv4**：`loopback` / `selected` / `all` 互斥，默认 `loopback`，绑定语义与统一端口、回读、
-  `preferred..preferred+4` 重试、失败整组回滚等既有行为不变，但全部只走 IPv4。
-  - `loopback`：只绑 `127.0.0.1`（不再绑 `::1`）。
-  - `selected`：只绑回环 `127.0.0.1` + 勾选 IPv4 地址（去重；空列表退化为仅回环）；只接受严格点分十进制 IPv4 字面量。
-  - `all`：仅绑 `0.0.0.0` 单个 listener（不再绑 `[::]`，无 IPv6 降级分支）。
-- **配置 / 状态 JSON 纯 IPv4**：`network{mode, selectedIps}` 的勾选 IP 仅 IPv4；status JSON 的 `addrs`
-  仅为 IPv4 `ip:port`（`loopback` 恰为 `["127.0.0.1:P"]`，`all` 恰为 `["0.0.0.0:P"]`，`selected` 为
-  `127.0.0.1:P` + 勾选 IPv4）；字段 `mode` / `addrs` / `path` / `addr` / `port` / `endpoint` 不变，不回显 token。
-- **legacy 配置推导纯 IPv4**：缺 `network` 时由 `bind.address` 推导——`""` / `127.0.0.1` / `localhost` → `loopback`；
-  `0.0.0.0` → `all`；其余 → `selected` 并回灌 IPv4 校验。`{"bind":{"address":"::1"}}`、`"::"` 在 `from_json_str` 直接报错。
-- **Android 提示词 / 枚举纯 IPv4**：`EgmClientPrompt` 在 `all` 模式过滤 `0.0.0.0`（无 `::`），输出端点全为 IPv4；
-  `EgmNetworks` 只枚举 IPv4，`loopback()` 枚举不到时固定 `127.0.0.1`。
-- **Demo UI 去地址族标签**：地址勾选文案为 `接口名 · IPv4地址`（无 IPv4/IPv6 族标签）；三模式单选、风险提示、
-  复制 AI 配置提示词、复制 Token、脱敏、后台线程保护等其余交互不变。
-- 版本口径：Rust workspace / 全部 crate `0.3.0`；Android AAR 坐标 `com.elegantgeek.egm:egm:0.3.0`；
-  demo `versionName 0.3.0` / `versionCode 3`；`egm` skill `V1.3.0`。
+- **工具回调返回原生 MCP 结果**：工具 handler 直接返回 `rmcp::model::CallToolResult`，不再由 SDK 包
+  统一信封。`ToolFuture` 为 `Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>`；
+  `egm-core` 重导出 `CallToolResult`、`ContentBlock`。
+  - `Ok(result)` 原样返回给客户端；
+  - `Err(msg)` 自动转为 `CallToolResult::error(vec![ContentBlock::text(msg)])`（`isError = true`）；
+  - 未知工具返回 `CallToolResult::error`，文本为 `tool_not_found: <name>`。
+- **登记模型精简**：`ToolRegistration` 字段为 `name` / `title` / `description` /
+  `input_schema` / `output_schema` / `annotations` / `handler`，不再有中间件相关字段。
+- **网络与鉴权口径保持纯 IPv4 + 强制 Bearer**：三模式 `loopback` / `selected` / `all`；
+  `loopback` 仅 `127.0.0.1`，`selected` 仅勾选 IPv4 + 回环，`all` 仅 `0.0.0.0`（带风险提示）；
+  强制 Bearer，匿名 / `auth.enabled=false` / `allowAnonymous` 被拒绝；token 留空自动生成
+  `egm_` + base64url(32B)；状态 JSON、日志与提示词均不回显明文 token。
+- **宿主状态查询保留但不暴露为 MCP 工具**：`status_json()` / `EgmStatus` 供宿主进程内查询使用，
+  SDK 不再把状态信息注册为对内/对外的 MCP tool；状态 JSON 不含审计段。
+- **交付物收敛为纯 SDK**：移除 Android 验证应用模块、示例工程与部署专项材料；仓库与发布集只保留
+  Rust crate、Kotlin AAR、本地 maven 产物、源码包、CHANGELOG 与校验单。
+- 版本口径：Rust workspace 全部 crate（`egm-core` / `egm-host` / `egm-jni`）`0.4.0`；
+  Android AAR 坐标 `com.elegantgeek.egm:egm:0.4.0`；`egm` skill `V1.4.1`。
 
-### Removed
+### Removed / Breaking changes
 
-- Rust 侧：删除 `bind_unspecified_listeners` 与 `ipv6_loopback_available`。
-- Kotlin 侧：删除 `EgmIpFamily`（`IPV4` / `IPV6`）；`EgmNetworkAddress` 删除 `family` 与 `urlHost` 字段。
-- 移除 IPv6 绑定 / 解析相关实现：`IPV6_V6ONLY`、双栈监听、方括号 authority / 主机解析、IPv6 不可用时的降级分支；
-  不再接受 IPv6 字面量、带方括号的 IPv6 地址或主机名。
-- 配置 / 校验层拒绝 IPv6 字面量、链路本地 `169.254.0.0/16`、组播 `224.0.0.0/4`、广播 `255.255.255.255`、
-  未指定地址 `0.0.0.0`（仅 `all` 模式可作为绑定目标）。
+- **删除 `egm-middleware` crate**：信封、分页、乐观锁、预览-提交、建议动作与手写 Schema 校验整体移除。
+  被移除的类型与函数（均不再作为 SDK 公共 API）：`Envelope` / `ErrorObject` / `Issue` /
+  `IssueCode` / `Severity` / `Diagnostics` / `NextAction` / `NextActionPurpose` /
+  `PaginationRequest` / `PaginateResult` / `PageInfo` / `CursorPayload` / `CursorError` /
+  `PreviewMode` / `ChangeItem` / `PreviewPlan` / `VersionMismatch`，以及 `paginate` /
+  `query_fingerprint` / `encode_cursor` / `decode_cursor` / `check_target_version` /
+  `new_target_version` / `version_mismatch_envelope` / `validate_args` / `invalid_argument_envelope`
+  / `cap_issues` 等中间件函数；`MiddlewareConfig` / `QuotaConfig` 一并删除。
+- **删除审计能力**：Rust 侧 `AuditLog` / `AuditConfig` / `auditRingSize` / `auditPersistPath` 与
+  host 侧 `AuditStore` / `AuditEntry` / 审计持久化与脱敏落盘移除；Kotlin Builder 不再提供审计相关配置。
+- **删除内置元工具**：注册进 MCP 服务的 `egm_server_status`、`egm_audit_tail` 工具移除；
+  相关配置 `MetaToolsConfig` 删除。
+- **删除 SDK 内 Kotlin 辅助类型**：`EgmClientPrompt`、`EgmTargetProcess`、`Holder` 不再属于 AAR 公共
+  API；提示词拼装、进程判断与单例持有等宿主辅助由宿主自行实现，不随 SDK 提供。
+- **host 层精简**：`egm-host` 保留 IPv4 绑定辅助、`TokenVault`、`AccessPolicy` /
+  `AccessPolicyConfig`、`ConcurrencyGate`、`now_ms`；审计相关类型与函数移除。
+- **JNI 结果映射对齐原生 `CallToolResult`**：Kotlin 工具返回 `Map` → `CallToolResult::structured`
+  （content JSON + structuredContent）；`String` → 文本成功结果；其他标量 / 列表 → 文本成功结果；
+  `Unit` / `null` → 空 content；Kotlin 异常 → `isError = true` 文本结果。
 
-### Breaking changes
+### 发布资产（0.4.0）
 
-**Rust 公共 API（egm-host）**
+完成 Rust 与 Android 构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
 
-- `BoundHttpListeners.listeners` 类型改为 `Vec<(Ipv4Addr, TcpListener)>`。
-- `bind_http_listeners(ips: &[Ipv4Addr], preferred_port: u16, max_tries: u16) -> Result<BoundHttpListeners, BindError>`
-  （入参由 `IpAddr` 改为 `Ipv4Addr`）。
-- `format_socket(ip: Ipv4Addr, port: u16) -> String`：只输出 `ip:port`。
-- 保留 `pick_free_port(host)`、`bind_http_listener(host, preferred_port, max_tries)`，两者 `host` 仅接受 IPv4 字面量（IPv6 / 方括号 / 主机名 / 空串返回 `InvalidInput`）；`bind_one` 为私有（`Ipv4Addr`、`Domain::IPV4`）。
-- `AccessPolicy::evaluate_host` / `AccessPolicyConfig.allowed_hosts` 保留；`parse_authority` 只支持 `host` 或 `host:port`，
-  不再解析方括号 IPv6 authority。
+- `EGM-0.4.0.aar`
+- `EGM-0.4.0-maven.zip`
+- `EGM-0.4.0-src.tar.gz`
+- `EGM-CHANGELOG-v0.4.0.md`
+- `EGM-SHA256SUMS-v0.4.0.txt`
 
-**Rust 公共 API（egm-core）**
+验收命令：`bash scripts/verify.sh`（纯 SDK 全量验收，FAIL=0 为通过）。
 
-- `validate_selected_ip(raw: &str) -> anyhow::Result<std::net::Ipv4Addr>`；`EgmConfig::resolve_listen_ips(&self)
-  -> anyhow::Result<Vec<std::net::Ipv4Addr>>`；`EgmHandler::set_actual_addrs(&self, addrs: Vec<std::net::SocketAddrV4>)`。
-- `EgmServerBuilder::bind_addr` 仅解析单冒号 `host:port`（IPv4 / localhost）；不再解析 `SocketAddr` / 方括号 IPv6
-  （`[::1]:8080`、`::1` 保持原文、port=0，启动校验报错）。
-- `start_http` 所有模式统一 `resolve_listen_ips()?` → `bind_http_listeners(&ips, bind_port, 5)`。
-- `EgmServer::token()`、`RunningServer::{token, addrs, mode}` 保留；`addrs` 仅 IPv4 `ip:port`。
+## 0.3.0 (2026-12-25)
 
-**Kotlin 公共 API（AAR）**
+- **纯 IPv4**：移除 IPv6 监听、双栈绑定与方括号解析；网络三模式、状态 JSON 与网卡枚举全部只走 IPv4。
+- 拒绝 IPv6 字面量、链路本地、组播、广播与主机名；`loopback` 只绑 `127.0.0.1`，`all` 只绑 `0.0.0.0`。
 
-- `EgmNetworkAddress` 新签名：`data class EgmNetworkAddress(val address: String, val interfaceName: String,
-  val displayName: String, val isLoopback: Boolean)`；`endpoint(port, path)` 直接输出 `http://$address:$port$path`（无方括号）。
-- `EgmNetworkMode.Selected.ips` 为 IPv4 字面量列表；`EgmNetworks.validateIpLiteral(raw)` 仅接受严格点分十进制 IPv4
-  （不剥方括号、不解析 IPv6 / 主机名、拒绝特殊地址），异常消息含 `builder.networkMode.ips` 与原值；`isSelectableAddress`
-  非 `Inet4Address` 直接 false。
-- `EgmServer.Builder.version` 默认 `0.3.0`；`EgmServer.addrs` / `EgmStatus.addrs` 仅 IPv4 `host:port`。
-- 旧 0.1.0 / 0.2.0 写法中涉及 IPv6 选择器、`family` / `urlHost`、双栈配置的部分需迁移到上述 IPv4 口径。
+## 0.2.0 (2026-12-25)
 
-### Fixed / Internal
+- **强制 Bearer 鉴权**：匿名访问被禁止；token 缺省时由 SDK 自动生成高熵 token。
+- 引入 `loopback` / `selected` / `all` 网络接入模式与 Host / 路径 / Origin 访问策略。
 
-- 测试与验收（2026-12-25 本机 Linux x86_64 + 云端 Android 构建）：
-  - `bash scripts/verify.sh` → PASS=47 / FAIL=0 / WARN=3；`--skip-android` → 17 / 0 / 3。
-  - `cargo test --workspace --offline`：单测 **65**（egm-core 21 + egm-host 22 + egm-middleware 22）+ doctest **3**，0 failed；
-    build / doc / clippy 通过（clippy 0 error）。
-  - JVM 单测 **31** 全绿：JvmSmokeTest 1 + RegistryReflectionTest 13 + EgmNetworksTest 6 + EgmClientPromptTest 5 +
-    EgmTargetProcessTest 3 + EgmTokenTest 3；JvmSmokeTest 断言 `status.mode=="loopback"`、`addrs == ["127.0.0.1:<port>"]`
-    （size 1，无 IPv6 / 方括号），提示词含固定头 / 回环端点 / bearerToken 且不含 IPv6 形式；5 场景 HTTP 200；stop 释放端口。
-  - 证据总数仍 604（egm-proto 31 / m2-core 110 / m2-libs 7 / interop 192 / m3 85 / mt-mcp 179）；jvm-smoke 15 个
-    请求 / 响应文件被 0.3.0 覆盖重写；`TEST-*.xml` 已更新为 0.3.0；无 token 落盘。
-- 既有 0.2.0 能力保持不变：强制 Bearer（`auth.enabled=false` / `allowAnonymous=true` 启动即报错；token 缺省 / 空白自动生成
-  `egm_` + base64url(32B)；token 不进 status / 日志 / 证据）；loopback / selected Host 白名单由绑定 IPv4 + localhost 推导，
-  policy → auth → concurrency → rmcp 顺序先于鉴权；all 关闭 Host 白名单（缓解：强制 token / Origin 白名单 / 可信网络）；
-  rmcp 默认请求体 4 MiB（413）；`tokenTtlMs` 预留未生效。
-- 0.3.0 产物：AAR 2,702,039 B（sha256 `c86161d9…cd8ac7f`）；maven AAR 同大小 / 同摘要，POM 1,087 B
-  （sha256 `ad805d2e…2a028`）；demo APK 13,684,918 B（sha256 `5e08f7f8…2a11`）；
-  `libegm_jni.so`（arm64-v8a）9,070,016 B（sha256 `59c785fd…47271`，ELF64 / AArch64 / DYN，6 个 JNI 符号）。
-- **0.3.0 未真机实测**（未用 adb）：IPv4-only loopback / selected / all 真机连通、demo 新 UI、强制 token 真机链路、
-  LSPosed 注入均未实测；m2-core 证据为 v0.1.0 历史快照未重生成。
+## 0.1.0 (2026-12-24)
 
-## 0.2.0 (2026-12-22) — 历史
-
-> 历史版本（双栈实现）。下列内容保留作对照，当前口径以 0.3.0 纯 IPv4 为准。
-
-- 网络三模式：loopback / selected / all 多地址统一端口绑定，失败整组回滚；本版实现含 IPv4 + IPv6 双栈（0.3.0 已移除）。
-- 强制 Bearer 鉴权：不允许匿名；token 缺省自动生成高熵 `egm_`+base64url(32B)；状态 JSON 不回显 token。
-- Host / Origin / DNS-rebinding 加固：loopback / selected 校验 Host 白名单（先于鉴权），all 关闭 Host 白名单。
-- Kotlin 新增 `EgmNetworkMode` / `EgmNetworks` / `EgmClientPrompt` / `EgmToken` / `EgmTargetProcess`；
-  `EgmStatus` 新增 `addrs` / `mode` / `path`。
-- LSPosed 场景文档与接入模板落地（`docs/LSPOSED.md`、`examples/lsposed/`）。
-- 验收：`verify.sh` PASS=47 / FAIL=0 / WARN=3；Rust 单测 65（core 22 + host 21 + middleware 22）+ doctest 3；
-  JVM 单测 30；未真机实测。
-
-## 0.1.0 (2026-12-20) — 历史
-
-> 初始发布（历史版本）。
-
-- 首个可用版本：rmcp 3.16 server 侧接入；动态工具 / 资源 / 资源模板 / 提示 / 补全登记；Streamable HTTP（单端点 `/mcp`）
-  与 stdio 双传输；统一信封、分页 cursor、乐观锁 `targetVersion`、preview→apply、MRTR elicitation、Tasks（get / update / cancel）、
-  进度与取消通知、审计落盘 + 脱敏；两个可选内置元工具 `egm_server_status` / `egm_audit_tail`。
-- Android JNI 单桥（`libegm_jni.so`，6 个 JNI 导出符号）+ Kotlin 门面 AAR；arm64-v8a 出包；本地 maven 产物与 demo APK。
-- 真机记录：安装启动无崩溃、UI 三控件在屏、交互式 HTTP 5/5（历史证据 `device-smoke-run4/`）。
+- 初始版本：基于 rmcp 的 Rust MCP 服务端内核、JNI 单桥与 Kotlin AAR 门面。

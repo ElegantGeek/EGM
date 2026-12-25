@@ -1,7 +1,0 @@
-data: 
-id: 0/6
-retry: 3000
-
-data: {"jsonrpc":"2.0","id":8,"result":{"content":[{"type":"text","text":"{\"data\":{\"addr\":\"127.0.0.1\",\"audit\":{\"capacity\":1024,\"entries\":4},\"capabilities\":{\"completion\":true,\"elicitation\":true,\"logging\":true,\"prompts\":true,\"resources\":true,\"tasks\":false,\"tools\":true},\"concurrentRequests\":0,\"endpoint\":\"127.0.0.1/mcp\",\"maxConcurrent\":16,\"name\":\"egm-demo-server\",\"port\":7310,\"status\":\"running\",\"toolCount\":6,\"tools\":[\"demo_confirm_write\",\"demo_doc_read\",\"demo_doc_write\",\"demo_items_list\",\"egm_audit_tail\",\"egm_server_status\"],\"transport\":\"streamable-http\",\"uptimeMs\":2139,\"version\":\"0.1.0\"},\"error\":null,\"nextActions\":[],\"ok\":true}"}],"structuredContent":{"data":{"addr":"127.0.0.1","audit":{"capacity":1024,"entries":4},"capabilities":{"completion":true,"elicitation":true,"logging":true,"prompts":true,"resources":true,"tasks":false,"tools":true},"concurrentRequests":0,"endpoint":"127.0.0.1/mcp","maxConcurrent":16,"name":"egm-demo-server","port":7310,"status":"running","toolCount":6,"tools":["demo_confirm_write","demo_doc_read","demo_doc_write","demo_items_list","egm_audit_tail","egm_server_status"],"transport":"streamable-http","uptimeMs":2139,"version":"0.1.0"},"error":null,"nextActions":[],"ok":true},"isError":false}}
-id: 1/6
-

@@ -1,8 +1,0 @@
-HTTP/1.1 200
-date: Fri, 25 Dec 2026 02:31:26 GMT
-: HTTP/1.1 200 OK
-transfer-encoding: chunked
-x-accel-buffering: no
-mcp-session-id: decfaffd-2217-4da7-a637-d2c42b945c6a
-content-type: text/event-stream
-cache-control: no-cache
