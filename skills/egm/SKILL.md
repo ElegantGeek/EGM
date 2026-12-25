@@ -1,14 +1,14 @@
 ---
 name: egm
-description: "V1.4.1 · 仅处理 EGM 服务端 SDK（0.4.0，纯 IPv4）的接入、配置、构建与排障：Gradle/AAR 集成、@EgmTool 业务工具、Rust EgmServerBuilder、网络三模式与强制 Bearer token、状态查询、verify 验收与 HTTP 探针、JNI/原生构建排障。触发词：EGM、Elegant Geek MCP Server SDK、egm-core、egm-jni、@EgmTool、@EgmToolParam、EgmServer、EgmNetworkMode、EgmNetworks、EgmToken、Android 接入 MCP 服务端、EGM AAR 排障。仅当任务对接、开发或排查 EGM 服务端 SDK 时使用；通用 MCP 协议知识查 MCP 规范文档。"
+description: "V1.4.2 · 仅处理 EGM 服务端 SDK（0.4.0，纯 IPv4）的接入、配置、构建与排障：Gradle/AAR 集成、@EgmTool 业务工具、Rust EgmServerBuilder、网络三模式与强制 Bearer token、状态查询、verify 验收与 HTTP 探针、JNI/原生构建排障。触发词：EGM、Elegant Geek MCP Server SDK、egm-core、egm-jni、@EgmTool、@EgmToolParam、EgmServer、EgmNetworkMode、EgmNetworks、EgmToken、Android 接入 MCP 服务端、EGM AAR 排障。仅当任务对接、开发或排查 EGM 服务端 SDK 时使用；通用 MCP 协议知识查 MCP 规范文档。"
 metadata:
-  version: "1.4.1"
+  version: "1.4.2"
   category: "workflow"
   tags: "egm, mcp, sdk, android, rust, server"
   owner: "ElegantGeek"
 ---
 
-# EGM — Elegant Geek MCP Server SDK v0.4.0（skill V1.4.1）
+# EGM — Elegant Geek MCP Server SDK v0.4.0（skill V1.4.2）
 
 职责边界：纯通用 MCP Server SDK，只做 MCP 服务端能力（tools/resources/templates/prompts/completions、Streamable HTTP + stdio、IPv4 绑定/端口、强制 Bearer、Host/Origin、4MiB、并发控制、状态查询）；业务封装由宿主 App 自行实现，SDK 不内置业务工具，不绑定部署场景。
 
@@ -28,8 +28,8 @@ metadata:
   - `EgmNetworkMode.Loopback`（默认）：只绑 `127.0.0.1`，外部不可达。
   - `EgmNetworkMode.Selected(ips)`：只绑勾选 IPv4 地址 + `127.0.0.1`，端口统一，未勾选 IP 不开；空列表退化仅回环；`ips` 只接受合法 IPv4 字面量（经 `EgmNetworks.validateIpLiteral()`），拒绝 IPv6/方括号/主机名/`0.0.0.0`/`169.254.0.0/16`/`224.0.0.0/4`/`255.255.255.255`。
   - `EgmNetworkMode.All`：显式开启，只绑 `0.0.0.0`；UI/文档必须带风险提示，仅可信网络使用。
-- 网卡枚举：`EgmNetworks.list()`（接口名 + IPv4 地址）/ `allAddresses()` / `loopback()` / `validateIpLiteral()` / `isSelectableAddress()`；`EgmNetworkAddress(address, interfaceName, displayName, isLoopback)`；`EgmNetworkInterface`；端点由宿主按 `status()` 地址组装。
-- 状态：`EgmServer.status()` 返回 `EgmStatus`（`addrs/mode/path`；`addrs` 为纯 IPv4 `ip:port` 列表，loopback 仅 `127.0.0.1:P`，all 仅 `0.0.0.0:P`）；`EgmStatus.status_json()`；宿主状态查询走此 API，不通过 MCP 工具。
+- 网卡枚举：`EgmNetworks.list()`（接口名 + IPv4 地址）/ `allAddresses()` / `loopback()` / `validateIpLiteral()`（只枚举 IPv4，过滤 down/回环/未指定/链路本地/组播/广播）；`EgmNetworkAddress(address, interfaceName, displayName, isLoopback)`（含 `endpoint(port, path)`）；`EgmNetworkInterface`；端点由宿主按 `status()` 地址或 `endpoint()` 组装。
+- 状态：`EgmServer.status()` 返回 `EgmStatus`（`addrs/mode/path`；`addrs` 为纯 IPv4 `ip:port` 列表，loopback 仅 `127.0.0.1:P`，all 仅 `0.0.0.0:P`）；`EgmStatus` 另含 `addr/port/running/tools/raw`、`EgmStatus.fromJson(String)`；宿主状态查询走此 API，不通过 MCP 工具。
 - Host/Origin 防护：Host/Origin 白名单先于鉴权；loopback/selected 的 Host 白名单由绑定 IPv4 + localhost 推导；all 关闭 Host 白名单（缓解：强制 token、配 Origin 白名单、仅可信网络）；请求体上限 4 MiB，超限 413；绑定整组失败回滚；`tokenTtlMs` 预留未生效。
 - 工具结果契约（原生 MCP `CallToolResult`）：
   - Rust `ToolFuture` 返回 `Result<CallToolResult, String>`；egm-core 重导出原生 `CallToolResult`/`ContentBlock`。
