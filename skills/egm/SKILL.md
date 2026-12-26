@@ -1,14 +1,14 @@
 ---
 name: egm
-description: "V1.4.2 · 仅处理 EGM 服务端 SDK（0.4.0，纯 IPv4）的接入、配置、构建与排障：Gradle/AAR 集成、@EgmTool 业务工具、Rust EgmServerBuilder、网络三模式与强制 Bearer token、状态查询、verify 验收与 HTTP 探针、JNI/原生构建排障。触发词：EGM、Elegant Geek MCP Server SDK、egm-core、egm-jni、@EgmTool、@EgmToolParam、EgmServer、EgmNetworkMode、EgmNetworks、EgmToken、Android 接入 MCP 服务端、EGM AAR 排障。仅当任务对接、开发或排查 EGM 服务端 SDK 时使用；通用 MCP 协议知识查 MCP 规范文档。"
+description: "V1.4.3 · 仅处理 EGM 服务端 SDK（0.4.0，纯 IPv4）的接入、配置、构建与排障：Gradle/AAR 集成、@EgmTool 业务工具、Rust EgmServerBuilder、网络三模式与强制 Bearer token、状态查询、verify 验收与 HTTP 探针、JNI/原生构建排障。触发词：EGM、Elegant Geek MCP Server SDK、egm-core、egm-jni、@EgmTool、@EgmToolParam、EgmServer、EgmNetworkMode、EgmNetworks、EgmToken、Android 接入 MCP 服务端、EGM AAR 排障。仅当任务对接、开发或排查 EGM 服务端 SDK 时使用；通用 MCP 协议知识查 MCP 规范文档。"
 metadata:
-  version: "1.4.2"
+  version: "1.4.3"
   category: "workflow"
   tags: "egm, mcp, sdk, android, rust, server"
   owner: "ElegantGeek"
 ---
 
-# EGM — Elegant Geek MCP Server SDK v0.4.0（skill V1.4.2）
+# EGM — Elegant Geek MCP Server SDK v0.4.0（skill V1.4.3）
 
 职责边界：纯通用 MCP Server SDK，只做 MCP 服务端能力（tools/resources/templates/prompts/completions、Streamable HTTP + stdio、IPv4 绑定/端口、强制 Bearer、Host/Origin、4MiB、并发控制、状态查询）；业务封装由宿主 App 自行实现，SDK 不内置业务工具，不绑定部署场景。
 
@@ -36,7 +36,7 @@ metadata:
   - Kotlin `@EgmTool` 方法返回值经 JNI 变为原生 `CallToolResult`：Map → structuredContent + JSON text；String/标量/列表 → text；Unit/null → 空 content；Kotlin 异常 → `isError=true` 文本结果；未知工具 → `isError=true` 文本 `tool_not_found: <name>`。
   - 业务错误/文本由工具方法自行处理，返回原生 `CallToolResult`。
 - 公共 API：Kotlin `EgmServer(.Builder)` / `EgmStatus` / `EgmException` / `EgmNetworkMode` / `EgmNetworkAddress` / `EgmNetworkInterface` / `EgmNetworks` / `EgmToken` / `@EgmTool` / `@EgmToolParam`；Rust `EgmServerBuilder` / `EgmServer` / `RunningServer` / `EgmHandler` / `ToolRegistration`；`EgmServer.Builder.version` 默认 `0.4.0`。
-- 限制（不得承诺）：Tasks 默认关、无 `tasks/list`、存进程内存；`logging/setLevel` 仅记录等级、不产生客户端日志输出；HTTP 批量 JSON-RPC 数组 400；Origin 默认不校验；`suspend`/`vararg` 不支持；数据类/自定义对象无结构化 Schema；无 `tools/list_changed` 推送；其余预留配置以源码为准。
+- 限制（不得承诺）：Builder 字段 `taskEnabled` 仍存在（默认 `false`，`docs/ANDROID.md` 表未列，以源码为准），Tasks 默认关、无 `tasks/list`、存进程内存；`logging/setLevel` 仅记录等级、不产生客户端日志输出；HTTP 批量 JSON-RPC 数组 400；Origin 默认不校验；`suspend`/`vararg` 不支持；数据类/自定义对象无结构化 Schema；无 `tools/list_changed` 推送；其余预留配置以源码为准。
 
 ## 流程
 
@@ -45,7 +45,7 @@ metadata:
 3. **Android 接入**：`A` 仓库源加 `maven { url = uri("<R>/android/maven") }`，依赖 `com.elegantgeek.egm:egm:$V`（或 `files("libs/egm-0.4.0.aar")`）；核对 minSdk ≥ 24、compileSdk 35、JDK 17、`abiFilters += "arm64-v8a"`、merged manifest 含 `INTERNET`。出口：工程可编译。
 4. **宿主嵌入**：在宿主 App 自身进程（需要暴露 MCP 服务的那个进程）装配并启动；多进程 App 只在目标进程拉一次，进程判定、单例 / 防重复、保活与生命周期由宿主自行实现。SDK 不绑定部署场景，也不提供进程判断或单例辅助类型；token 不 hardcode、不写日志，提示词由宿主自行拼装。出口：服务在宿主进程内按需启停。
 5. **写业务工具**：宿主类写 `@EgmTool(name, title, description, readOnly, …)` + `@EgmToolParam(description, required)`；返回值按工具结果契约映射；禁 `suspend`/`vararg`；工具名同服务唯一；回调在工作线程，必须线程安全；改工具/描述须重启服务生效。出口：`tools/list` 可见且可调用。
-6. **装配与启停**：`EgmServer.Builder().apply { name; version; instructions; token; networkMode; port; path; maxConcurrent; shutdownTimeoutMs; addTool(...) }.build()`；`build()` 非法抛 `EgmException`（端口越界、path 空/非 `/` 开头、Selected 填非 IPv4 字面量、并发/超时非正）；`start()/stop()/destroy()` 阻塞，禁主线程 → 后台线程 / IO 协程，UI 刷新回主线程；退出调 `destroy()`；运行状态读 `server.status()`。出口：服务可起停且读到地址与 token。
+6. **装配与启停**：`EgmServer.Builder().apply { name; version; instructions; token; networkMode; port; path; taskEnabled; maxConcurrent; shutdownTimeoutMs; addTool(...) }.build()`；`build()` 非法抛 `EgmException`（端口越界、path 空/非 `/` 开头、Selected 填非 IPv4 字面量、并发/超时非正）；`start()/stop()/destroy()` 阻塞，禁主线程 → 后台线程 / IO 协程，UI 刷新回主线程；退出调 `destroy()`；运行状态读 `server.status()`。出口：服务可起停且读到地址与 token。
 7. **Rust 侧**：`EgmServerBuilder::new(name, version, instructions)` → `register_tool/resource/template/prompt/completion` → `build()` → `serve_stdio` / `serve_http` / `start_http` → `RunningServer::{addr, port, addrs, status_json, wait, shutdown}`；配置项见 `R/egm-core/src/config.rs` 与源码；CLI / 启动入口由宿主实现。出口：编译并跑通。
 8. **配置与安全**：token 只从运行配置 / `server.bearerToken` 取，不写死、不写日志；UI 只展示 `EgmToken.mask(...)` 脱敏值，复制为用户主动操作；`all` 模式必须在 UI/文档给风险提示并评估缓解；配置 path/Origin 白名单；并发闸门限并发。出口：配置项逐项确认。
 9. **构建打包（改 EGM 仓库 / 出 SDK 产物时）**：Rust `cargo build --workspace --offline`、`cargo test --workspace --offline`、`cargo doc --workspace --no-deps --offline`、`cargo clippy --workspace --offline --all-targets`、`cargo ndk -t arm64-v8a --release build -p egm-jni`、`cd R/android && ./build-rust.sh`；Gradle `:egm:testDebugUnitTest`、`:egm:assembleRelease`、`:egm:publishReleasePublicationToMavenRepository`；发布集 `bash R/scripts/package-release.sh` 生成到 `R/dist/`（`EGM-0.4.0.aar` / `EGM-0.4.0-maven.zip` / `EGM-0.4.0-src.tar.gz` / `EGM-CHANGELOG-v0.4.0.md` / `EGM-SHA256SUMS-v0.4.0.txt`）；宿主接入只跑宿主自身 Gradle 构建。出口：产物落盘。
