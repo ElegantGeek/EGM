@@ -27,7 +27,7 @@ async fn setup() -> (RunningServer, u16) {
         Box::pin(async { Err("intentional test failure".to_string()) })
     });
 
-    let mut builder = EgmServerBuilder::new("interop-test", "0.5.0", "protocol interop test")
+    let mut builder = EgmServerBuilder::new("interop-test", "0.5.1", "protocol interop test")
         .bind_addr("127.0.0.1:0")
         .bearer_token(TEST_TOKEN);
 

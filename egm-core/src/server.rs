@@ -449,53 +449,53 @@ mod tests {
 
     #[test]
     fn bind_addr_parses_host_port_and_rejects_ipv6() {
-        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("127.0.0.1:0");
+        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("127.0.0.1:0");
         assert_eq!(b.config.bind_address, "127.0.0.1");
         assert_eq!(b.config.bind_port, 0);
 
-        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("localhost:7310");
+        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("localhost:7310");
         assert_eq!(b.config.bind_address, "localhost");
         assert_eq!(b.config.bind_port, 7310);
 
         // 方括号 / 裸 IPv6 不得解析成有效绑定：保持原文、port=0。
-        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("[::1]:8080");
+        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("[::1]:8080");
         assert_eq!(b.config.bind_address, "[::1]:8080");
         assert_eq!(b.config.bind_port, 0);
-        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("::1");
+        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("::1");
         assert_eq!(b.config.bind_address, "::1");
         assert_eq!(b.config.bind_port, 0);
     }
 
     #[test]
     fn bind_addr_invalid_keeps_host_port_zero() {
-        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("bad:port:80");
+        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("bad:port:80");
         assert_eq!(b.config.bind_address, "bad:port:80");
         assert_eq!(b.config.bind_port, 0);
 
-        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("127.0.0.1:abc");
+        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("127.0.0.1:abc");
         assert_eq!(b.config.bind_address, "127.0.0.1");
         assert_eq!(b.config.bind_port, 0);
     }
 
     #[test]
     fn bind_addr_derives_network_mode() {
-        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("127.0.0.1:0");
+        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("127.0.0.1:0");
         assert_eq!(b.config.network.mode, NetworkMode::Selected);
         assert_eq!(b.config.network.selected_ips, vec!["127.0.0.1".to_string()]);
-        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("localhost:7310");
+        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("localhost:7310");
         assert_eq!(b.config.network.mode, NetworkMode::Selected);
         assert_eq!(b.config.network.selected_ips, vec!["127.0.0.1".to_string()]);
-        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("0.0.0.0:7310");
+        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("0.0.0.0:7310");
         assert_eq!(b.config.network.mode, NetworkMode::All);
         assert!(b.config.network.selected_ips.is_empty());
-        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("192.168.1.5:7310");
+        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("192.168.1.5:7310");
         assert_eq!(b.config.network.mode, NetworkMode::Selected);
         assert_eq!(
             b.config.network.selected_ips,
             vec!["192.168.1.5".to_string()]
         );
         // 默认构造器 = Selected(["127.0.0.1"])，不再存在独立 Loopback 模式。
-        let b = EgmServerBuilder::new("t", "0.5.0", "d");
+        let b = EgmServerBuilder::new("t", "0.5.1", "d");
         assert_eq!(b.config.network.mode, NetworkMode::Selected);
         assert_eq!(b.config.network.selected_ips, vec!["127.0.0.1".to_string()]);
     }
@@ -527,7 +527,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_default_selected_binds_only_loopback_and_enforces_token_and_host() {
-        let server = EgmServerBuilder::new("t", "0.5.0", "d")
+        let server = EgmServerBuilder::new("t", "0.5.1", "d")
             .bearer_token("test-token")
             .build();
         let mut running = server.start_http().await.unwrap();
@@ -602,7 +602,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_selected_binds_only_selected_ips_dedup_without_auto_loopback() {
-        let server = EgmServerBuilder::new("t", "0.5.0", "d")
+        let server = EgmServerBuilder::new("t", "0.5.1", "d")
             .bearer_token("test-token")
             .listen_selected(["127.0.0.2", "127.0.0.2"])
             .build();
@@ -651,7 +651,7 @@ mod tests {
         running.shutdown().await;
 
         // 空 selected 报错，不再退化为仅回环。
-        let server = EgmServerBuilder::new("t", "0.5.0", "d")
+        let server = EgmServerBuilder::new("t", "0.5.1", "d")
             .bearer_token("test-token")
             .listen_selected(Vec::<String>::new())
             .build();
@@ -661,7 +661,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_all_mode_binds_unspecified_and_serves() {
-        let server = EgmServerBuilder::new("t", "0.5.0", "d")
+        let server = EgmServerBuilder::new("t", "0.5.1", "d")
             .bearer_token("test-token")
             .listen_all()
             .build();
@@ -710,7 +710,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_auto_generates_token_when_missing_or_blank() {
         for blank in [None, Some("   ")] {
-            let mut builder = EgmServerBuilder::new("t", "0.5.0", "d");
+            let mut builder = EgmServerBuilder::new("t", "0.5.1", "d");
             if let Some(t) = blank {
                 builder = builder.bearer_token(t);
             }
@@ -750,14 +750,14 @@ mod tests {
 
     #[tokio::test]
     async fn start_http_rejects_invalid_or_unbindable_selected_ip() {
-        let server = EgmServerBuilder::new("t", "0.5.0", "d")
+        let server = EgmServerBuilder::new("t", "0.5.1", "d")
             .bearer_token("t")
             .listen_selected(["0.0.0.0"])
             .build();
         let err = server.start_http().await.err().expect("应拒绝 0.0.0.0");
         assert!(err.to_string().contains("unspecified"), "err={err}");
 
-        let server = EgmServerBuilder::new("t", "0.5.0", "d")
+        let server = EgmServerBuilder::new("t", "0.5.1", "d")
             .bearer_token("t")
             .listen_selected(["192.0.2.1"])
             .build();
@@ -766,7 +766,7 @@ mod tests {
 
         // IPv6（裸写 / 方括号 / 链路本地）在启动校验阶段拒绝，错误信息指明需 IPv4。
         for bad in ["::1", "[::1]", "fe80::1", "2001:db8::1"] {
-            let server = EgmServerBuilder::new("t", "0.5.0", "d")
+            let server = EgmServerBuilder::new("t", "0.5.1", "d")
                 .bearer_token("t")
                 .listen_selected([bad])
                 .build();

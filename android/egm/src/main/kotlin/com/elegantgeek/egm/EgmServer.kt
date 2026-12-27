@@ -1,5 +1,6 @@
 package com.elegantgeek.egm
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -123,7 +124,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         return generated
     }
 
-    private fun buildConfigJson(token: String): String {
+    internal fun buildConfigJson(token: String): String {
         val server = JSONObject().put("name", builder.name).put("version", builder.version)
         builder.instructions?.let { server.put("instructions", it) }
         val bind = JSONObject()
@@ -142,7 +143,12 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
                     "builder.networkMode.ips 不能为空：Selected 模式至少需要一个 IPv4 地址，实际 ${mode.ips}",
                 )
             }
-            network.put("selectedIps", normalizedIps)
+            // Android 的 org.json.JSONObject.put(String, Object) 遇到 Kotlin/Java List 会直接
+            // 调用 List.toString()，序列化成字符串 "[\"127.0.0.1\"]" 而不是 JSON 数组；JVM 版
+            // org.json 不会暴露该差异。这里必须显式构造 JSONArray 并逐个 put 字符串。
+            val selectedIpsJson = JSONArray()
+            normalizedIps.forEach { selectedIpsJson.put(it) }
+            network.put("selectedIps", selectedIpsJson)
         }
         val auth = JSONObject()
             .put("enabled", true)
@@ -166,7 +172,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var name: String = "egm-android"
 
         /** MCP 实现版本（`serverInfo.version`）。 */
-        var version: String = "0.5.0"
+        var version: String = "0.5.1"
 
         /** 发给客户端的使用说明；可空。 */
         var instructions: String? = null

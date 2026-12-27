@@ -45,7 +45,7 @@ class JvmSmokeTest {
     fun jvmSmoke() {
         val builder: EgmServer.Builder = EgmServer.Builder()
         builder.name = "egm-jvm-smoke"
-        builder.version = "0.5.0"
+        builder.version = "0.5.1"
         builder.instructions = "JVM 冒烟验证"
         builder.token = "dev-token"
         builder.addTool(TestTools())
@@ -66,9 +66,60 @@ class JvmSmokeTest {
             check(st.addrs == listOf("127.0.0.1:$port")) { "status.addrs 应为 127.0.0.1:$port: ${st.addrs}" }
 
             val prompt = EgmClientPrompt.build(server)
-            check(prompt.startsWith(EgmClientPrompt.HEADER)) { "提示词缺少固定头: $prompt" }
-            check(prompt.contains("http://127.0.0.1:$port/mcp")) { "提示词缺少实际端点: $prompt" }
-            check(prompt.contains("Bearer dev-token")) { "提示词缺少 token: $prompt" }
+            val expectedPrompt = """
+                请帮我配置这个 MCP 服务（Streamable HTTP）：
+                端点：http://127.0.0.1:$port/mcp
+                Authorization: Bearer dev-token
+            """.trimIndent()
+            check(prompt == expectedPrompt) { "Selected 提示词应恰为固定头+端点+Authorization: $prompt" }
+            listOf(
+                "0.0.0.0",
+                "网络模式",
+                "可达",
+                "占位",
+                "<本机局域网 IPv4>",
+                "端口：",
+                "路径：",
+                "请求头：",
+                "Content-Type",
+                "Accept",
+                "Streamable HTTP MCP 协议接入",
+                "initialize",
+                "Mcp-Session-Id",
+            ).forEach { forbidden ->
+                check(!prompt.contains(forbidden)) { "Selected 提示词不应包含 '$forbidden': $prompt" }
+            }
+
+            val allPrompt = EgmClientPrompt.build(
+                mode = "all",
+                addrs = listOf("0.0.0.0:41227"),
+                port = 41227,
+                path = "/mcp",
+                token = "all-token",
+            )
+            val expectedAllPrompt = """
+                请帮我配置这个 MCP 服务（Streamable HTTP）：
+                端点：http://0.0.0.0:41227/mcp
+                Authorization: Bearer all-token
+            """.trimIndent()
+            check(allPrompt == expectedAllPrompt) { "All 提示词应恰为固定头+0.0.0.0 端点+Authorization: $allPrompt" }
+            listOf(
+                "127.0.0.1",
+                "占位",
+                "<本机局域网 IPv4>",
+                "网络模式",
+                "可达",
+                "端口：",
+                "路径：",
+                "请求头：",
+                "Content-Type",
+                "Accept",
+                "Streamable HTTP MCP 协议接入",
+                "initialize",
+                "Mcp-Session-Id",
+            ).forEach { forbidden ->
+                check(!allPrompt.contains(forbidden)) { "All 提示词不应包含 '$forbidden': $allPrompt" }
+            }
 
             val base = "http://127.0.0.1:$port/mcp"
 

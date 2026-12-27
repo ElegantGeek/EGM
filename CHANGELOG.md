@@ -3,6 +3,59 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## 0.5.1 (2026-12-27)
+
+> **修复 0.5.0 `EgmClientPrompt` 过于啰嗦**：输出极简化为“固定头 + 端点 + Authorization”，
+> 端点严格按 `addrs` 集合去重、保序原样输出，不再按网络模式分支、不再过滤 / 替换 `0.0.0.0`、
+> 不再生成占位或附加任何解释文字。其余 0.5.0 纯 SDK 网络两模式、地址统一入口与强制鉴权口径不变。
+>
+> **修复 Android 真机 Selected 模式启动失败**：`EgmServer` 生成 JNI 配置时改用显式
+> `org.json.JSONArray` 写入 `selectedIps`，避免 Android `org.json` 将 Kotlin `List`
+> 序列化成字符串导致 Rust 报 `network.selectedIps must be an array of strings`。
+
+### Changed
+
+- **`EgmClientPrompt` 输出极简化**：
+  - 第一行固定 `请帮我配置这个 MCP 服务（Streamable HTTP）：`。
+  - 端点严格按 `addrs` 输出（去重、保持顺序）：`Selected` 勾选了哪些 IPv4 就只出现哪些 IP；
+    `All` 原样出现 `http://0.0.0.0:<port><path>`，不过滤 `0.0.0.0`、不生成 `<本机局域网 IPv4>`
+    占位、不额外出现任何其它 IP。
+  - 单个端点写成 `端点：http://<addr>:<port><path>`；多个端点写成 `端点：` 后逐行列出每个 URL。
+  - 最后一行仅保留 `Authorization: Bearer <token>`。
+  - 删除网络模式说明、可达性说明、替换占位说明、`端口：`、`路径：`、`请求头：` 块、
+    `Content-Type`、`Accept`、协议接入步骤（`initialize` / `Mcp-Session-Id`）及任何其它解释文字。
+- **`build(server)`**：直接使用实际 `status().addrs`（仅当 `addrs` 为空时由 `addr` / `port` 兜底）。
+- **`build(mode, addrs, port, path, token)`**：保留签名兼容，但不再对 `mode` 做特殊分支，只按
+  `addrs` 输出端点。
+- **修复 Android 真机 `Selected` 模式网络配置序列化**：
+  - `EgmServer.buildConfigJson`（改为 `internal` 便于单测）不再把 `normalizedIps` 直接传给
+    `JSONObject.put`，改为显式构造 `JSONArray` 并逐个 `put(String)` 写入 `selectedIps`。
+  - 原因：Android 系统 `org.json.JSONObject.put(String, Object)` 对 Kotlin / Java `List`
+    会按 `List.toString()` 序列化成字符串，而本地 JVM `org.json` 不暴露该差异，导致真机
+    Rust 侧报 `network.selectedIps must be an array of strings`。
+  - `All` 模式仍只写 `mode=all`，不发送 `selectedIps`。
+  - 新增 `EgmServerConfigJsonTest` 回归：断言 `Selected` 单 / 多 IP（含去重保序）生成的
+    `selectedIps` 为 `JSONArray` 且原始 JSON 为数组形态，`All` 不输出 `selectedIps`。
+- 新增 / 更新单测：`EgmClientPromptTest` 与 JvmSmokeTest 精确断言 `All` 输出为
+  `端点：http://0.0.0.0:<port>/mcp` + `Authorization`，且 `Selected` 单 / 多地址只出现勾选 IP，
+  不出现占位、网络模式、可达性、端口 / 路径 / 请求头 / 协议说明等额外文字。
+- 版本口径：Rust workspace 全部 crate（`egm-core` / `egm-host` / `egm-jni`）`0.5.1`；
+  Android AAR 坐标 `com.elegantgeek.egm:egm:0.5.1`；`EgmServer.Builder.version` 默认 `0.5.1`；
+  `egm` skill `V1.5.1`。
+- 本地 maven 只保留 `0.5.1`（删除 `0.5.0` 目录并重写 metadata / 校验和），零历史版本残留。
+
+### 发布资产（0.5.1）
+
+完成 Rust 与 Android 构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
+
+- `EGM-0.5.1.aar`
+- `EGM-0.5.1-maven.zip`
+- `EGM-0.5.1-src.tar.gz`
+- `EGM-CHANGELOG-v0.5.1.md`
+- `EGM-SHA256SUMS-v0.5.1.txt`
+
+验收命令：`bash scripts/verify.sh`（纯 SDK 全量验收，FAIL=0 为通过）。
+
 ## 0.5.0 (2026-12-27)
 
 > **纯 SDK 网络口径收敛**：网络模式只保留 `Selected(ips)` / `All` 两种，彻底移除独立

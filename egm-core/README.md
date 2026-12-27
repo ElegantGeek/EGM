@@ -38,7 +38,7 @@ let reg = ToolRegistration {
     handler,
 };
 
-let mut builder = EgmServerBuilder::new("egm-embed", "0.5.0", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.5.1", "embedded server")
     .bind_addr("127.0.0.1:0") // 兼容推导为 Selected(["127.0.0.1"])
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
@@ -71,5 +71,5 @@ let _server = builder.build();
 
 ## 版本与许可证
 
-- 版本 `0.5.0`；许可证 Apache-2.0。
+- 版本 `0.5.1`；许可证 Apache-2.0。
 - 测试与验收以 `bash scripts/verify.sh` 实测为准。

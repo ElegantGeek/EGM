@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | 0.5.0（2026-12-27） |
+| 版本 | 0.5.1（2026-12-27） |
 | 定位 | 纯粹、通用的 Android / JVM / Rust **MCP Server SDK**（Streamable HTTP + stdio），无任何 UI |
 | 协议基线 | MCP 规范 2026-07-28，兼容 2025-11-25；JSON-RPC 2.0 |
 | 内核底座 | 官方 Rust SDK `rmcp` 3.x（server 侧），不自研协议 / Schema / 传输栈 |
@@ -21,7 +21,8 @@
 - **宿主基础件**：强制 Bearer 鉴权、网络两模式（`Selected` / `All`，纯 IPv4）与访问策略
   （Host / 路径 / Origin）、并发在途上限、优雅关闭、空闲端口探测与回读。
 - **宿主控制与提示**：`start()` / `stop()` / `isRunning` / `status()` 启停与状态 API；
-  Kotlin `EgmClientPrompt` 一键 AI 接入提示词（纯文本，无 UI）。
+  Kotlin `EgmClientPrompt` 极简 AI 接入提示词（纯文本，无 UI）：固定头 + 端点 + Authorization，
+  端点严格按实际绑定地址输出（`Selected` 只含勾选 IP，`All` 原样 `0.0.0.0`），无额外说明文字。
 - **交付形态**：Rust crate（`egm-core` / `egm-host` / `egm-jni`）、JNI 单桥、Kotlin AAR；对外发布集为纯 SDK。
 
 ## 2. 不提供的能力
@@ -95,7 +96,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 
 - 验收以 `bash scripts/verify.sh` 实测为准（FAIL=0 为通过）；测试计数、产物大小与校验和
   以脚本输出为准，不写死在文档中。协议互操作验证并入 Rust 集成测试与 Android JVM 测试。
-- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.5.0.aar`、
-  `EGM-0.5.0-maven.zip`、`EGM-0.5.0-src.tar.gz`、`EGM-CHANGELOG-v0.5.0.md`、
-  `EGM-SHA256SUMS-v0.5.0.txt`。
-- 0.5.0 **尚未在真机实测**：真机连通与强制 token 真机链路尚未验证。
+- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.5.1.aar`、
+  `EGM-0.5.1-maven.zip`、`EGM-0.5.1-src.tar.gz`、`EGM-CHANGELOG-v0.5.1.md`、
+  `EGM-SHA256SUMS-v0.5.1.txt`。
+- 0.5.1 **尚未在真机实测**：真机连通与强制 token 真机链路尚未验证。

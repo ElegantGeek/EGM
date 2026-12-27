@@ -1,6 +1,6 @@
 # 网络接入与访问控制（NETWORK-ACCESS）
 
-> 适用版本 0.5.0。网络口径：纯 IPv4；只保留 `Selected` / `All` 两种模式；强制 Bearer 鉴权。
+> 适用版本 0.5.1。网络口径：纯 IPv4；只保留 `Selected` / `All` 两种模式；强制 Bearer 鉴权。
 > 本文只描述 SDK 对外可观察的行为与边界。
 
 ## 1. 网络两模式
@@ -54,7 +54,7 @@
 - `{"network":{"mode":"all"}}` 或 `all` 同时带 `selectedIps`：忽略并清空选择列表，仅绑定 `0.0.0.0`。
 - `{"network":{"mode":"loopback"}}`（0.4.0 及更早写法）：**明确报错并给出迁移提示**，提示改用
   `network.mode="selected"` + `network.selectedIps=["127.0.0.1"]`，或省略 `network` 使用默认值。
-  0.5.0 不再接受 `loopback` 作为模式名。
+  0.5.0 起不再接受 `loopback` 作为模式名。
 - 未配置 `network` 时保留旧 `bind.address` 兼容推导：
   `127.0.0.1` / `localhost` → `selected["127.0.0.1"]`；`0.0.0.0` → `all`；
   其他具体 IPv4 → `selected[该地址]`；非法地址（如 IPv6 / 主机名）报错。
@@ -97,12 +97,12 @@
 - HTTP 响应为 `text/event-stream`（SSE）：首个事件可能是仅含空 `data:` 与 `id` / `retry` 的预热事件，客户端须按 SSE 聚合连续 `data:` 行、跳过空事件后再解析 JSON-RPC。
 - stdio：响应可能并发乱序，客户端 MUST 按 JSON-RPC `id` 关联请求 / 响应。
 - HTTP 请求不接受批量 JSON-RPC 数组。
-- 宿主可用 `EgmClientPrompt.build(server)`（或纯函数重载）生成一段通用、可直接复制给 AI 的
-  Streamable HTTP 接入提示词；`All` 模式仅上报 `0.0.0.0` 时，提示词会给出本机局域网 IPv4
-  占位端点与可达性说明。
+- 宿主可用 `EgmClientPrompt.build(server)`（或纯函数重载）生成极简接入提示词：固定头 + 端点 +
+  Authorization；端点严格按实际 `status().addrs` 去重保序输出（`Selected` 只出现勾选 IP，
+  `All` 原样出现 `0.0.0.0`），不做占位替换、不附加模式 / 可达性 / 请求头 / 协议说明。
 
 ## 6. 风险边界
 
 - `all` 模式关闭 Host 白名单，暴露面最大；必须在可信网络下显式开启，并配合强制 token 与 Origin 白名单。
 - SDK 不做网络隔离、不做 NAT / 端口转发；跨设备可达性依赖宿主所在网络环境。
-- 0.5.0 尚未在真机验证两模式连通性，真机结果以实测为准。
+- 0.5.1 尚未在真机验证两模式连通性，真机结果以实测为准。

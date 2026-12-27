@@ -1,6 +1,6 @@
 # Android 层（Kotlin AAR）说明
 
-> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.5.0`。本文描述对外公共 API、
+> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.5.1`。本文描述对外公共 API、
 > 引用方式与 JNI 契约。内部类型（`EgmNative` / 回调 / 注册表实现 / Base64 工具）不对外暴露。
 > SDK 为纯 SDK：**无任何 UI / Compose 组件**，启停与地址选择界面由宿主自行实现。
 
@@ -17,12 +17,12 @@
 ```kotlin
 // 发布坐标
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.5.0")
+    implementation("com.elegantgeek.egm:egm:0.5.1")
 }
 
 // 或直接引用本地 AAR
 dependencies {
-    implementation(files("libs/egm-0.5.0.aar"))
+    implementation(files("libs/egm-0.5.1.aar"))
 }
 ```
 
@@ -47,7 +47,7 @@ val server = EgmServer.Builder().apply {
 }.build()
 
 server.start()   // 阻塞至监听就绪，必须在后台线程调用
-val prompt = EgmClientPrompt.build(server) // 一键复制给 AI 的接入提示词
+val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端点 + Authorization
 // 退出前：server.destroy()
 ```
 
@@ -71,7 +71,7 @@ val prompt = EgmClientPrompt.build(server) // 一键复制给 AI 的接入提示
 | 属性 | 说明 |
 | --- | --- |
 | `name` | MCP 实现名称（`serverInfo.name`），默认 `egm-android`。 |
-| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.5.0`。 |
+| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.5.1`。 |
 | `instructions` | 发给客户端的使用说明，可空。 |
 | `token` | 静态 Bearer token；留空则启动时自动生成 `egm_` + Base64Url(32B)。强制 Bearer，不允许匿名。 |
 | `networkMode` | `EgmNetworkMode`，默认 `Selected(listOf("127.0.0.1"))`。 |
@@ -99,19 +99,28 @@ IP 字面量与并发 / 超时配置；`Selected` 空列表、非法 IP 均抛 `
   不再提供 `loopback()` / `allAddresses()` 独立入口。只枚举 IPv4，跳过 down / 未指定 / 链路本地 /
   组播 / 广播，保留 `127.0.0.1` 与 Wi-Fi / 蜂窝 / VPN / tun 等虚拟接口地址。
 
-### 一键 AI 接入提示词：`EgmClientPrompt`
+### 极简 AI 接入提示词：`EgmClientPrompt`
 
-纯 SDK 文本模板，无 UI、无 Compose，也不发起网络访问；只提供这一种通用 Streamable HTTP MCP
-接入提示词：
+纯 SDK 文本模板，无 UI、无 Compose，也不发起网络访问；只输出固定头、端点与 Authorization：
 
-- `EgmClientPrompt.HEADER`：固定首行。
-- `EgmClientPrompt.build(server: EgmServer): String`：按运行中服务器的实际 `status()` 生成；
-  服务器未启动 / 状态为空抛 `EgmException`。端点取 `status().addrs`（`All` 模式若仅上报
-  `0.0.0.0:port`，输出本机局域网 IPv4 占位端点并提示可达性）。
-- `EgmClientPrompt.build(mode, addrs, port, path, token): String`：纯函数重载，便于测试或无
-  服务器对象时按实际模式 / 入参生成。
-- 输出包含端点 / 地址、端口、路径、Bearer token 与必需的 HTTP 请求头，可直接复制粘贴给 AI。
-  不提供 JSON 配置模板或其它模板。
+- `EgmClientPrompt.HEADER`：固定首行 `请帮我配置这个 MCP 服务（Streamable HTTP）：`。
+- `EgmClientPrompt.build(server: EgmServer): String`：直接使用运行中服务器的实际 `status().addrs`
+  （仅当 `addrs` 为空时由 `addr` / `port` 兜底）；服务器未启动 / 状态为空抛 `EgmException`。
+- `EgmClientPrompt.build(mode, addrs, port, path, token): String`：保留签名兼容，不按 `mode`
+  做任何分支，仅严格按 `addrs` 输出去重、保序的端点；`Selected` 只出现勾选 IP，`All` 原样出现
+  `0.0.0.0`，不过滤、不生成占位、不出现其它 IP。
+- 输出格式：单个端点写 `端点：http://<addr>:<port><path>`；多个端点先写 `端点：` 再逐行列出每个
+  URL；最后一行仅为 `Authorization: Bearer <token>`。不输出网络模式、可达性、占位替换、端口 /
+  路径 / 请求头块、`Content-Type`、`Accept` 或协议步骤等任何额外文字。
+- 不提供 JSON 配置模板或其它模板。
+
+示例（`All`，固定 3 行）：
+
+```text
+请帮我配置这个 MCP 服务（Streamable HTTP）：
+端点：http://0.0.0.0:41227/mcp
+Authorization: Bearer egm_all_token
+```
 
 ### 令牌与状态
 
@@ -156,7 +165,7 @@ IP 字面量与并发 / 超时配置；`Selected` 空列表、非法 IP 均抛 `
 - 不支持 `suspend` 函数与 `vararg` 参数；类型不匹配由 `EgmException` 包装上抛。
 - 数据类 / 自定义对象未做结构化 Schema 映射，请用 `Map` / `List` / 原始类型。
 - 前台保活服务、通知渠道由宿主 App 按需实现；SDK 不内置前台服务。
-- 0.5.0 尚未在真机实测，详见 [`SPEC.md`](SPEC.md) §8。
+- 0.5.1 尚未在真机实测，详见 [`SPEC.md`](SPEC.md) §8。
 
 ## 8. 宿主嵌入
 

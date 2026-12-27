@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# EGM（Elegant Geek MCP Server SDK）0.5.0 纯 SDK 验收脚本。
+# EGM（Elegant Geek MCP Server SDK）0.5.1 纯 SDK 验收脚本。
 # 步骤：Rust build / test（计数基线）/ doc / fmt+clippy / package；
 # Android AAR 与本地 maven（POM、校验和、metadata、AAR 公共类收敛、.so ELF/JNI 符号）；
 # Android JVM 测试结果；纯 SDK 发布集与 SHA-256 校验单；文档 / 版本 / skill 双副本一致性。
@@ -22,19 +22,19 @@ for arg in "$@"; do
   esac
 done
 
-# ---------- 0.5.0 基线快照（2026-12-27 纯 SDK 重建） ----------
-VERSION="0.5.0"
+# ---------- 0.5.1 基线快照（2026-12-27 极简 EgmClientPrompt 修复） ----------
+VERSION="0.5.1"
 SKILL_VERSION="$(sed -n 's/^  version: "\(.*\)"/\1/p' skills/egm/SKILL.md | head -1)"
 [ -n "$SKILL_VERSION" ] || { echo "ERROR: 无法从 skills/egm/SKILL.md 读取 version" >&2; exit 2; }
-BASE_AAR_SIZE=2591166
-BASE_AAR_SHA="b2a42ff242d48e27948eba81911edeef892a968ab60e69f7764c4675e86f6ae2"
+BASE_AAR_SIZE=2589811
+BASE_AAR_SHA="ef0a19aa42cd6f18e8217ddd2c301c493daceae7795af7f976b09e6a886f730f"
 BASE_POM_SIZE=1087
-BASE_POM_SHA="873be08990bb5b0378343f6e0a8105b5f2e77fbfad2c109dc34d8b33f30fae96"
-BASE_SO_SIZE=8769400
-BASE_SO_SHA="c05fb1e4131a03761f357017c43747e3d311afd256d0eb3e34fcba0bf6a0e499"
+BASE_POM_SHA="cd9bda7517a8bd43add13a8e3eefdc68326db26e0ba01cbf6a16009221a106f4"
+BASE_SO_SIZE=8768472
+BASE_SO_SHA="26efc79ecb783aeeed9476a093ff372a60f766a44f21a7206ab6b22a6a6e237b"
 BASE_TESTS_UNIT_MIN=38
 BASE_DOCTEST_MIN=2
-BASE_JVM_TESTS_MIN=29
+BASE_JVM_TESTS_MIN=32
 
 PASS=0
 FAIL=0
