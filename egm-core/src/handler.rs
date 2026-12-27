@@ -88,7 +88,7 @@ impl EgmHandler {
 
     /// 供 JNI 状态查询使用的快照 JSON。
     ///
-    /// `mode`（`loopback`|`selected`|`all`）、`addrs`（实际绑定的全部
+    /// `mode`（`selected`|`all`）、`addrs`（实际绑定的全部
     /// `ip:port`，统一端口）与 `path`；`addr`/`port` 保留为主地址兼容字段。
     pub fn status_json(&self) -> Value {
         let addrs = self

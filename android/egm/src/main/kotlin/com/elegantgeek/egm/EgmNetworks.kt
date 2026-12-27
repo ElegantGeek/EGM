@@ -5,12 +5,12 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 
 /**
- * 单个可选网卡地址（仅 IPv4）。
+ * 单个可选 IPv4 地址。
  *
  * @property address 规范化 IPv4 字面量（点分十进制）。
- * @property interfaceName 网卡名（如 `wlan0`、`tun0`）。
+ * @property interfaceName 网卡名（如 `wlan0`、`tun0`、`lo`）。
  * @property displayName 网卡展示名；拿不到时退回 [interfaceName]。
- * @property isLoopback 是否为本机回环地址。
+ * @property isLoopback 是否为本机回环地址（仅作展示标记，`127.0.0.1` 仍是普通可选地址）。
  */
 data class EgmNetworkAddress(
     val address: String,
@@ -31,7 +31,7 @@ data class EgmNetworkAddress(
 }
 
 /**
- * 一张网卡及其可选地址列表。
+ * 一张网卡及其可选 IPv4 地址列表。
  *
  * @property name 网卡名。
  * @property displayName 展示名。
@@ -44,82 +44,69 @@ data class EgmNetworkInterface(
 )
 
 /**
- * 本机网卡与地址枚举工具：供 `selected` 模式勾选、`all` 模式枚举当前 IP、以及 IP 字面量校验。
+ * 本机网卡与可选 IPv4 地址的统一枚举工具：供 `Selected` 模式勾选与 IPv4 字面量校验。
  *
  * 说明：
+ * - 唯一地址枚举入口为 [list]：返回全部可选 IPv4 地址（含本机 `127.0.0.1` 选项，按地址去重、不重复）；
+ *   不再提供独立的回环枚举入口，也不在别处隐式追加回环地址。
  * - 枚举基于 [NetworkInterface]，不发起任何 DNS 查询。
- * - 仅枚举 IPv4 地址；跳过未启用、回环、未指定、链路本地、组播、广播地址；保留 Wi-Fi / 热点 /
- *   蜂窝 / VPN / EasyTier 等 tun 虚拟接口上的 IPv4 地址。
- * - 枚举过程抛异常时返回空列表，不把异常抛给宿主。
+ * - 仅枚举 IPv4 地址；跳过未启用、未指定、链路本地、组播、广播地址；保留 `127.0.0.1`
+ *   以及 Wi-Fi / 热点 / 蜂窝 / VPN / EasyTier 等 tun 虚拟接口上的 IPv4 地址。
+ * - 枚举过程抛异常时至少返回含 `127.0.0.1` 的安全最小列表，不把异常抛给宿主。
  */
 object EgmNetworks {
 
     /**
-     * 枚举本机可用网卡（不含回环）。
+     * 枚举本机全部可选 IPv4 地址（含本机 `127.0.0.1`，按地址去重）。
      *
-     * @return 按网卡名排序的接口列表；接口内地址按字符串排序。枚举异常时返回空列表。
+     * `127.0.0.1` 是普通可选地址；即使系统未枚举到回环接口也会补齐该选项，且全局不重复。
+     *
+     * @return 按网卡名排序的接口列表；接口内地址按字符串排序。枚举异常时返回仅含 `127.0.0.1` 的列表。
      */
     fun list(): List<EgmNetworkInterface> {
         return try {
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.let { enumeration ->
+                val items = mutableListOf<NetworkInterface>()
+                val iterator = enumeration.asIterator()
+                while (iterator.hasNext()) items.add(iterator.next())
+                items.filter { it.isUp }.sortedBy { it.name }
+            } ?: emptyList()
+
+            val seenAddresses = mutableSetOf<String>()
             val result = mutableListOf<EgmNetworkInterface>()
-            val iterator = interfaces.asIterator()
-            while (iterator.hasNext()) {
-                val ni = iterator.next()
-                if (!ni.isUp) continue
-                if (ni.isLoopback) continue
+            for (ni in interfaces) {
                 val addresses = ni.inetAddresses.asSequence()
                     .filter { isSelectableAddress(it) }
-                    .map { it.toEgmAddress(ni, isLoopback = false) }
+                    .map { it.toEgmAddress(ni) }
                     .sortedBy { it.address }
+                    .filter { seenAddresses.add(it.address) }
                     .toList()
                 if (addresses.isNotEmpty()) {
                     result.add(EgmNetworkInterface(ni.name, ni.displayName ?: ni.name, addresses))
                 }
             }
+            if ("127.0.0.1" !in seenAddresses) {
+                result.add(
+                    EgmNetworkInterface(
+                        name = "lo",
+                        displayName = "lo",
+                        addresses = listOf(EgmNetworkAddress("127.0.0.1", "lo", "lo", isLoopback = true)),
+                    ),
+                )
+            }
             result.sortedBy { it.name }
         } catch (_: Throwable) {
-            emptyList()
+            fallbackLoopback()
         }
-    }
-
-    /**
-     * 本机回环 IPv4 地址。
-     *
-     * 优先只读枚举回环接口上的真实 IPv4 地址；若当前环境枚举不到回环接口，固定返回 `127.0.0.1`。
-     */
-    fun loopback(): List<EgmNetworkAddress> {
-        val enumerated = try {
-            NetworkInterface.getNetworkInterfaces()?.asSequence()
-                ?.filter { it.isLoopback }
-                ?.flatMap { ni ->
-                    ni.inetAddresses.asSequence().filter { it is Inet4Address }
-                        .map { it.toEgmAddress(ni, isLoopback = true) }
-                }
-                ?.filter { it.isLoopback }
-                ?.toList()
-        } catch (_: Throwable) {
-            null
-        }
-        if (!enumerated.isNullOrEmpty()) return enumerated.distinctBy { it.address }
-        return listOf(
-            EgmNetworkAddress("127.0.0.1", "lo", "lo", isLoopback = true),
-        )
-    }
-
-    /** 所有可用 IPv4 地址（[list] 展平 + 回环），按地址去重。 */
-    fun allAddresses(): List<EgmNetworkAddress> {
-        val merged = list().flatMap { it.addresses } + loopback()
-        return merged.distinctBy { it.address }
     }
 
     /**
      * 严格校验 IPv4 字面量（禁止 DNS 查询、禁止主机名、禁止 IPv6 字面量）。
      *
-     * 仅接受点分十进制 IPv4：去除首尾空白后，拒绝未指定地址（`0.0.0.0`）、链路本地
-     * （`169.254.0.0/16`）、组播（`224.0.0.0/4`）、广播（`255.255.255.255`）；
-     * 同时拒绝主机名、IPv6 字面量（如 `::1`、`[::1]`、`2001:db8::1`、`fe80::1`）。
-     * 非法值抛 [EgmException]，消息含字段名与原值。
+     * 仅接受点分十进制 IPv4（含 `127.0.0.1` 等本机回环地址）：去除首尾空白后，拒绝未指定地址
+     * （`0.0.0.0`）、链路本地（`169.254.0.0/16`）、组播（`224.0.0.0/4`）、广播
+     * （`255.255.255.255`）；同时拒绝主机名、IPv6 字面量（如 `::1`、`[::1]`、`2001:db8::1`、
+     * `fe80::1`）。非法值抛 [EgmException]，消息含字段名与原值。
      *
      * @return 规范化后的 IPv4 字面量。
      */
@@ -136,13 +123,13 @@ object EgmNetworks {
     }
 
     /**
-     * 地址是否可作为 `selected` 监听目标（internal，供 JVM 单测直接覆盖过滤规则）。
+     * 地址是否可作为 `Selected` 监听目标（internal，供 JVM 单测直接覆盖过滤规则）。
      *
-     * 非 IPv4 地址一律不可选；再排除回环、未指定、链路本地、组播、广播地址。
+     * 非 IPv4 地址一律不可选；排除未指定、链路本地、组播、广播地址；允许本机回环地址
+     * （`127.0.0.1` 作为普通可选选项）。
      */
     internal fun isSelectableAddress(addr: InetAddress): Boolean {
         if (addr !is Inet4Address) return false
-        if (addr.isLoopbackAddress) return false
         if (addr.isAnyLocalAddress) return false
         if (addr.isLinkLocalAddress) return false
         if (addr.isMulticastAddress) return false
@@ -150,10 +137,23 @@ object EgmNetworks {
         return true
     }
 
-    private fun InetAddress.toEgmAddress(ni: NetworkInterface, isLoopback: Boolean): EgmNetworkAddress {
+    private fun InetAddress.toEgmAddress(ni: NetworkInterface): EgmNetworkAddress {
         val raw = hostAddress?.substringBefore('%').orEmpty()
-        return EgmNetworkAddress(raw, ni.name, ni.displayName ?: ni.name, isLoopback)
+        return EgmNetworkAddress(
+            address = raw,
+            interfaceName = ni.name,
+            displayName = ni.displayName ?: ni.name,
+            isLoopback = isLoopbackAddress,
+        )
     }
+
+    private fun fallbackLoopback(): List<EgmNetworkInterface> = listOf(
+        EgmNetworkInterface(
+            name = "lo",
+            displayName = "lo",
+            addresses = listOf(EgmNetworkAddress("127.0.0.1", "lo", "lo", isLoopback = true)),
+        ),
+    )
 
     private fun rejectV4Special(v4: String, raw: String) {
         if (v4 == "0.0.0.0") {

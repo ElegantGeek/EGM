@@ -1,6 +1,6 @@
 //! 端口探测与绑定（SPEC §7.2）：实际监听地址/端口 MUST 回读。
 //!
-//! 仅支持 IPv4：按 `loopback` / `selected` / `all` 三种网络模式一次性绑定全部候选 IPv4
+//! 仅支持 IPv4：按 `selected` / `all` 两种网络模式一次性绑定全部候选 IPv4
 //! 地址；任一地址失败即回滚已绑监听并返回带 `ip:port` 的清晰错误。
 
 use std::fmt;

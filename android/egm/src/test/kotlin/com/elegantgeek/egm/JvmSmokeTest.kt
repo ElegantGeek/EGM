@@ -45,7 +45,7 @@ class JvmSmokeTest {
     fun jvmSmoke() {
         val builder: EgmServer.Builder = EgmServer.Builder()
         builder.name = "egm-jvm-smoke"
-        builder.version = "0.4.0"
+        builder.version = "0.5.0"
         builder.instructions = "JVM 冒烟验证"
         builder.token = "dev-token"
         builder.addTool(TestTools())
@@ -58,9 +58,17 @@ class JvmSmokeTest {
             println("[smoke] server up port=$port mode=${server.networkMode.wireName} addrs=${server.addrs}")
 
             val st = server.status()
-            check(st?.mode == "loopback") { "status.mode 应为 loopback，实际 ${st?.mode}" }
-            check(st.addrs.size == 1) { "status.addrs 应仅含单个回环地址: ${st.addrs}" }
+            check(server.networkMode == EgmNetworkMode.Selected(listOf("127.0.0.1"))) {
+                "默认网络模式应为 Selected(127.0.0.1)，实际 ${server.networkMode}"
+            }
+            check(st?.mode == "selected") { "status.mode 应为 selected，实际 ${st?.mode}" }
+            check(st.addrs.size == 1) { "status.addrs 应仅含单个已选地址: ${st.addrs}" }
             check(st.addrs == listOf("127.0.0.1:$port")) { "status.addrs 应为 127.0.0.1:$port: ${st.addrs}" }
+
+            val prompt = EgmClientPrompt.build(server)
+            check(prompt.startsWith(EgmClientPrompt.HEADER)) { "提示词缺少固定头: $prompt" }
+            check(prompt.contains("http://127.0.0.1:$port/mcp")) { "提示词缺少实际端点: $prompt" }
+            check(prompt.contains("Bearer dev-token")) { "提示词缺少 token: $prompt" }
 
             val base = "http://127.0.0.1:$port/mcp"
 

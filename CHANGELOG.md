@@ -3,6 +3,70 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## 0.5.0 (2026-12-27)
+
+> **纯 SDK 网络口径收敛**：网络模式只保留 `Selected(ips)` / `All` 两种，彻底移除独立
+> `Loopback` 模式；`Selected` 只绑定勾选的 IPv4 地址（去重），不再自动叠加 `127.0.0.1`；
+> 默认值为 `Selected(["127.0.0.1"])`。恢复纯 SDK 的 `EgmClientPrompt` 一键 AI 接入提示词 API。
+> SDK 仍保持纯 SDK：无任何 UI / Compose，无 demo / 示例工程 / 安装包。
+
+### Added
+
+- **恢复 `EgmClientPrompt`（纯 SDK，无 UI）**：位于 `com.elegantgeek.egm` 公共包，提供
+  `build(server)` 与纯函数重载 `build(mode, addrs, port, path, token)`；输出一段通用、可直接
+  复制粘贴给 AI 的 Streamable HTTP MCP 接入提示词（含端点 / 地址、路径、Token，以及 `All`
+  模式的可达性提示）。不依赖任何网卡枚举 API；仅此一个通用模板，不提供 JSON 配置模板。
+- `EgmNetworks.list()` 成为唯一 IPv4 地址枚举入口：包含本机 `127.0.0.1` 普通选项，
+  全局按地址去重；枚举异常时至少返回含 `127.0.0.1` 的安全列表。
+
+### Changed / Breaking changes
+
+- **Rust `NetworkMode` 只剩 `Selected` / `All`**：默认 `Selected` + `selected_ips=["127.0.0.1"]`；
+  `resolve_listen_ips()` 对 `Selected` 只返回勾选地址（校验、去重，**不再自动加 `127.0.0.1`**），
+  空列表或非法 IP 报错；`All` 只返回 `0.0.0.0` 并忽略 / 清空 `selected_ips`。
+- **Kotlin `EgmNetworkMode` 只剩 `Selected(ips)` / `All`**：`EgmServer.Builder.networkMode`
+  默认 `Selected(listOf("127.0.0.1"))`；`build()` 校验 `Selected` 非空且均为合法 IPv4 字面量；
+  `All` 忽略选择列表（宿主可隐藏地址选择行，SDK 不提供 UI）；`status().mode` 只上报
+  `selected` / `all`；`EgmServer.Builder.version` 默认 `0.5.0`。
+- **配置 JSON**：`network.mode` 只接受 `selected` / `all`；显式 `network.mode="loopback"` 会
+  返回明确迁移错误（提示改用 `network.mode="selected"` + `network.selectedIps=["127.0.0.1"]`）。
+  `network.mode="selected"` 显式给出空 `selectedIps: []` 直接报错；省略 `selectedIps` 沿用默认
+  `["127.0.0.1"]`；`network.mode="all"` 忽略并清空 `selectedIps`。未配置 `network` 时旧
+  `bind.address` 兼容推导保留：`127.0.0.1` / `localhost` → `selected["127.0.0.1"]`，
+  `0.0.0.0` → `all`，其他 IPv4 → `selected[该地址]`。
+- **Host 白名单语义同步**：`Selected` 模式只由实际绑定 IP 推导 Host 白名单，仅当绑定地址含
+  `127.0.0.1` 时才允许 `localhost` 别名；`All` 模式沿用关闭 Host 白名单的风险策略（强制
+  Bearer token + 可选 Origin 白名单缓解）。
+- **`EgmNetworks` 统一入口**：删除 `loopback()` 与 `allAddresses()` 独立入口；`list()` 现在
+  包含 `127.0.0.1` 且不重复；`isSelectableAddress()` 允许 IPv4 回环地址；`validateIpLiteral()`
+  保留严格 IPv4 校验（接受 `127.0.0.1`，拒绝 IPv6 / 主机名 / `0.0.0.0` / 链路本地 / 组播 / 广播）。
+- 版本口径：Rust workspace 全部 crate（`egm-core` / `egm-host` / `egm-jni`）`0.5.0`；
+  Android AAR 坐标 `com.elegantgeek.egm:egm:0.5.0`；`egm` skill `V1.5.0`。
+- 本地 maven 只保留 `0.5.0`（移除 `0.4.0` 目录并重写 metadata / 校验和），零历史版本残留。
+
+### Migration
+
+- JSON 配置 `{"network":{"mode":"loopback"}}` → 改为
+  `{"network":{"mode":"selected","selectedIps":["127.0.0.1"]}}`，或直接省略 `network`
+  （默认即 `Selected(["127.0.0.1"])`）。
+- Kotlin `EgmNetworkMode.Loopback` → `EgmNetworkMode.Selected(listOf("127.0.0.1"))`（即默认值）。
+- Rust `.listen_loopback()` → 不调用（默认即 `Selected(["127.0.0.1"])`）或显式
+  `.listen_selected(["127.0.0.1"])`。
+- `EgmNetworks.loopback()` / `allAddresses()` → 统一使用 `EgmNetworks.list()` 并按需展平
+  `addresses`。
+
+### 发布资产（0.5.0）
+
+完成 Rust 与 Android 构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
+
+- `EGM-0.5.0.aar`
+- `EGM-0.5.0-maven.zip`
+- `EGM-0.5.0-src.tar.gz`
+- `EGM-CHANGELOG-v0.5.0.md`
+- `EGM-SHA256SUMS-v0.5.0.txt`
+
+验收命令：`bash scripts/verify.sh`（纯 SDK 全量验收，FAIL=0 为通过）。
+
 ## 0.4.0 (2026-12-25)
 
 > **定位收敛**：EGM 从“带业务中间件的 MCP 服务封装”收敛为**纯粹、通用的 MCP Server SDK**

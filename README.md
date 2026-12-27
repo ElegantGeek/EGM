@@ -1,13 +1,14 @@
 # EGM — Elegant Geek MCP Server SDK
 
 EGM 是一个纯粹、通用的 **MCP Server SDK**（Streamable HTTP + stdio），面向 Android，兼顾桌面与测试。
-SDK 只提供标准 MCP 服务端能力与基础宿主件，**不内置任何业务工具**；业务工具由宿主 App / 上层集成方注册。
+SDK 只提供标准 MCP 服务端能力与基础宿主件，**不内置任何业务工具，也不提供任何 UI**；
+业务工具、界面与生命周期编排由宿主 App / 上层集成方自行注册与实现。
 
 - 协议底座：官方 Rust SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) 3.x（server 侧），
   不自研 JSON-RPC / Schema / 传输，不 fork rmcp。
 - 形态：Rust workspace（`egm-core` / `egm-host` / `egm-jni`）+ Kotlin AAR（`com.elegantgeek.egm:egm`）。
-- 许可证：Apache-2.0；当前版本 `0.4.0`（Rust crate / Android AAR 同版本；`egm` skill `V1.4.4`）。
-- 网络口径：纯 IPv4；强制 Bearer 鉴权。
+- 许可证：Apache-2.0；当前版本 `0.5.0`（Rust crate / Android AAR 同版本；`egm` skill `V1.5.0`）。
+- 网络口径：纯 IPv4；只保留 `Selected(ips)` / `All` 两种模式，默认 `Selected(["127.0.0.1"])`；强制 Bearer 鉴权。
 
 ## 仓库结构
 
@@ -29,7 +30,7 @@ EGM/
 
 ```toml
 [dependencies]
-egm-core = { path = "egm-core", version = "0.4.0" }
+egm-core = { path = "egm-core", version = "0.5.0" }
 ```
 
 ### Android（本地 maven / Maven 坐标）
@@ -37,12 +38,12 @@ egm-core = { path = "egm-core", version = "0.4.0" }
 ```kotlin
 // 模块依赖（发布坐标）
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.4.0")
+    implementation("com.elegantgeek.egm:egm:0.5.0")
 }
 
 // 或直接引用本地 AAR
 dependencies {
-    implementation(files("libs/egm-0.4.0.aar"))
+    implementation(files("libs/egm-0.5.0.aar"))
 }
 ```
 
@@ -80,8 +81,8 @@ async fn main() -> anyhow::Result<()> {
         handler,
     };
 
-    let mut builder = EgmServerBuilder::new("egm-embed", "0.4.0", "embedded MCP server")
-        .bind_addr("127.0.0.1:0")
+    let mut builder = EgmServerBuilder::new("egm-embed", "0.5.0", "embedded MCP server")
+        .bind_addr("127.0.0.1:0") // 兼容推导为 Selected(["127.0.0.1"])
         .bearer_token("egm_local_token");
     builder.register_tool(reg)?;
 
@@ -103,13 +104,18 @@ class MyTools {
 val server = EgmServer.Builder().apply {
     name = "my-app-mcp"
     version = "1.0.0"
-    networkMode = EgmNetworkMode.Loopback   // 默认仅回环；Selected(ips) / All 显式开启
+    // 默认即 Selected(listOf("127.0.0.1"))；只绑勾选 IPv4，不自动叠加 127.0.0.1
+    networkMode = EgmNetworkMode.Selected(listOf("127.0.0.1"))
+    // 或显式开启所有 IPv4 网卡：networkMode = EgmNetworkMode.All（宿主隐藏地址选择列表）
     token = "egm_local_token"               // 留空则启动自动生成 egm_… 高熵 token；强制 Bearer
     addTool(MyTools())
 }.build()
 
 server.start()                   // 阻塞至监听就绪（勿在主线程调用）
 println("${server.addrs}  token=${server.bearerToken}")
+
+// 一键生成可直接复制粘贴给 AI 的 Streamable HTTP MCP 接入提示词
+val prompt = EgmClientPrompt.build(server)
 // 退出前：server.destroy()
 ```
 
@@ -138,26 +144,26 @@ bash scripts/verify.sh --skip-android   # 仅 Rust 侧
 ```
 
 > 测试计数、产物大小与校验和以 `bash scripts/verify.sh` 实测输出为准，本文件不写死。
-> 0.4.0 **尚未在真机实测**；真机连通与强制 token 真机链路尚未验证。
+> 0.5.0 **尚未在真机实测**；真机连通与强制 token 真机链路尚未验证。
 
 ## 版本与发布
 
-- 当前版本：SDK `0.4.0`（Rust workspace `egm-core` / `egm-host` / `egm-jni`、Android AAR `com.elegantgeek.egm:egm:0.4.0`）；`egm` skill `V1.4.4`（`skills/egm/SKILL.md`）。
+- 当前版本：SDK `0.5.0`（Rust workspace `egm-core` / `egm-host` / `egm-jni`、Android AAR `com.elegantgeek.egm:egm:0.5.0`）；`egm` skill `V1.5.0`（`skills/egm/SKILL.md`）。
 - 仓库：<https://github.com/ElegantGeek/EGM>（main）
-- 已发布最新：[v0.4.0 · EGM 0.4.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.4.0)（纯 MCP Server SDK；资产 `EGM-0.4.0.aar`、`EGM-0.4.0-maven.zip`、`EGM-0.4.0-src.tar.gz`、`EGM-CHANGELOG-v0.4.0.md`、`EGM-SHA256SUMS-v0.4.0.txt`）。
-- 历史发布：[v0.3.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.3.0)、[v0.2.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.2.0)、[v0.1.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.1.0)。
+- 已发布最新：[v0.5.0 · EGM 0.5.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.0)（纯 MCP Server SDK；资产 `EGM-0.5.0.aar`、`EGM-0.5.0-maven.zip`、`EGM-0.5.0-src.tar.gz`、`EGM-CHANGELOG-v0.5.0.md`、`EGM-SHA256SUMS-v0.5.0.txt`）。
+- 历史发布：[v0.4.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.4.0)、[v0.3.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.3.0)、[v0.2.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.2.0)、[v0.1.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.1.0)。
 
-## 发布资产（0.4.0）
+## 发布资产（0.5.0）
 
-发布集为纯 SDK，不含应用安装包或示例工程；完成构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
+发布集为纯 SDK，不含应用安装包、示例工程或 UI；完成构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
 
 | 资产 | 说明 |
 | --- | --- |
-| `EGM-0.4.0.aar` | Android SDK AAR |
-| `EGM-0.4.0-maven.zip` | 本地 maven 0.4.0 仓库产物（AAR + POM + 校验和 + metadata） |
-| `EGM-0.4.0-src.tar.gz` | 源码包（单一根 `EGM/`） |
-| `EGM-CHANGELOG-v0.4.0.md` | 本版发布说明 |
-| `EGM-SHA256SUMS-v0.4.0.txt` | 校验单（覆盖上列除自身外 4 件） |
+| `EGM-0.5.0.aar` | Android SDK AAR |
+| `EGM-0.5.0-maven.zip` | 本地 maven 0.5.0 仓库产物（AAR + POM + 校验和 + metadata） |
+| `EGM-0.5.0-src.tar.gz` | 源码包（单一根 `EGM/`） |
+| `EGM-CHANGELOG-v0.5.0.md` | 本版发布说明 |
+| `EGM-SHA256SUMS-v0.5.0.txt` | 校验单（覆盖上列除自身外 4 件） |
 
 ## 文档索引
 
@@ -167,7 +173,7 @@ bash scripts/verify.sh --skip-android   # 仅 Rust 侧
 | [`docs/SPEC.md`](docs/SPEC.md) | 协议 / 能力 / 边界规格。 |
 | [`docs/CORE-API.md`](docs/CORE-API.md) | `egm-core` Rust 公共 API 参考。 |
 | [`docs/ANDROID.md`](docs/ANDROID.md) | Android 层（AAR）公共 API、引用方式、JNI 契约与宿主嵌入。 |
-| [`docs/NETWORK-ACCESS.md`](docs/NETWORK-ACCESS.md) | 网络三模式、鉴权、Host / Origin 加固与边界。 |
+| [`docs/NETWORK-ACCESS.md`](docs/NETWORK-ACCESS.md) | 网络两模式、鉴权、Host / Origin 加固与迁移规则。 |
 | [`egm-core/README.md`](egm-core/README.md) | `egm-core` crate 说明。 |
 | [`egm-host/README.md`](egm-host/README.md) | `egm-host` crate 说明。 |
 | [`egm-jni/README.md`](egm-jni/README.md) | `egm-jni` crate 说明。 |
@@ -177,7 +183,9 @@ bash scripts/verify.sh --skip-android   # 仅 Rust 侧
 
 - **提供**：标准 MCP 服务端骨架（tools / resources / resource templates / prompts /
   completions、初始化与协议能力协商、任务协议通用方法、MRTR 参数合并、日志等级），
-  Bearer 鉴权、网络三模式与访问策略、并发上限、优雅关闭。
-- **不提供**：业务工具、业务封装、领域协议以及超出标准 MCP 的额外服务端约定；这些由宿主自行实现。
+  Bearer 鉴权、网络两模式（`Selected` / `All`）与访问策略、并发上限、优雅关闭、
+  Kotlin 一键 AI 接入提示词（`EgmClientPrompt`）。
+- **不提供**：业务工具、业务封装、领域协议、任何 UI / Compose 组件，以及超出标准 MCP 的额外服务端约定；这些由宿主自行实现。
 - **宿主嵌入**：由宿主应用在自身进程装配并启动服务；多进程应用只在需要暴露 MCP 服务的进程启动一次。
-  SDK 不绑定特定部署场景，也不提供进程判定、单例持有或保活辅助类型。
+  SDK 不绑定特定部署场景，也不提供进程判定、单例持有或保活辅助类型。`start()` / `stop()` / `isRunning` /
+  `status()` 仅供宿主控制启停与读取状态，界面由宿主自行实现。

@@ -75,7 +75,8 @@ impl EgmServerBuilder {
 
     /// 设置 HTTP 绑定地址（`host:port`，仅 IPv4；支持 `localhost:7310` 与 `127.0.0.1:7310`）。
     /// 无法解析时保留 host 原值、port=0；IPv6 字面量（裸写或带方括号）不解析为绑定地址。
-    /// 同时按旧地址推导网络模式：`127.0.0.1`/`localhost` → loopback，`0.0.0.0` → all，其余具体 IPv4 → selected。
+    /// 同时按旧地址推导网络模式：`127.0.0.1`/`localhost` → `selected` + `["127.0.0.1"]`，
+    /// `0.0.0.0` → `all`，其余具体 IPv4 → `selected` + `[该地址]`。
     pub fn bind_addr(mut self, addr: impl Into<String>) -> Self {
         let addr = addr.into();
         if let Some((host, port)) = split_host_port(&addr) {
@@ -89,19 +90,16 @@ impl EgmServerBuilder {
         self
     }
 
-    /// 设置网络接入配置（v0.2.0）：`loopback` / `selected` / `all` 三选一互斥。
-    pub fn network(mut self, network: NetworkConfig) -> Self {
+    /// 设置网络接入配置（仅 `selected` / `all` 二选一互斥；`all` 会清空勾选列表）。
+    pub fn network(mut self, mut network: NetworkConfig) -> Self {
+        if network.mode == NetworkMode::All {
+            network.selected_ips.clear();
+        }
         self.config.network = network;
         self
     }
 
-    /// 仅监听本机回环（默认；安全默认值）。
-    pub fn listen_loopback(mut self) -> Self {
-        self.config.network = NetworkConfig::default();
-        self
-    }
-
-    /// 允许全部网卡：绑定 `0.0.0.0`（显式调用才会开启；仅 IPv4）。
+    /// 允许全部网卡：只绑定 `0.0.0.0`，忽略并清空勾选列表（显式调用才会开启；仅 IPv4）。
     pub fn listen_all(mut self) -> Self {
         self.config.network = NetworkConfig {
             mode: NetworkMode::All,
@@ -110,7 +108,8 @@ impl EgmServerBuilder {
         self
     }
 
-    /// 按网卡勾选：只监听指定 IP + 本机回环（未勾选 IP 端口不开）。
+    /// 按网卡勾选：只监听指定 IPv4 地址（去重），不自动叠加 `127.0.0.1`；
+    /// 空列表在配置/启动校验时报错；未勾选 IP 端口不开。
     pub fn listen_selected<I, S>(mut self, ips: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -260,10 +259,11 @@ impl EgmServer {
     /// 启动 HTTP 服务并返回运行句柄（端口 `0` 由系统分配并回读）。
     ///
     /// - 强制 Bearer 鉴权：`auth.enabled=false` 或 `auth.allowAnonymous=true` 直接报错，不允许匿名启动。
-    /// - 按网络模式（`loopback`/`selected`/`all`）一次性绑定全部候选地址到统一端口；
+    /// - 按网络模式（`selected`/`all`）一次性绑定全部候选地址到统一端口；
+    ///   `selected` 只绑勾选 IPv4（去重、空列表报错、不自动叠加回环）；`all` 只绑 `0.0.0.0`；
     ///   任一地址失败即回滚已绑监听并返回带 `ip:port` 的错误。
-    /// - `selected`/`loopback` 的 Host 白名单由实际绑定 IP 推导（防 DNS rebinding）；
-    ///   `all` 模式显式关闭 Host 白名单（需用户显式开启，依赖强制 token + 可选 Origin 白名单缓解）。
+    /// - `selected` 的 Host 白名单由实际绑定 IP 推导（防 DNS rebinding；仅当绑定含 `127.0.0.1`
+    ///   时允许 `localhost`）；`all` 模式显式关闭 Host 白名单（需用户显式开启，依赖强制 token + 可选 Origin 白名单缓解）。
     pub async fn start_http(self) -> anyhow::Result<RunningServer> {
         if !self.config.auth.enabled || self.config.auth.allow_anonymous {
             anyhow::bail!(
@@ -286,14 +286,19 @@ impl EgmServer {
         }
         self.handler.set_actual_addrs(addrs.clone());
 
-        // Host 白名单：loopback/selected 由实际绑定 IP + localhost 推导（防 DNS rebinding）；
-        // all 模式客户端可经任意本机地址访问 → 留空（rmcp 侧显式关闭），
+        // Host 白名单：selected 由实际绑定 IP 推导（防 DNS rebinding）；仅当绑定含 127.0.0.1
+        // 时允许 localhost 别名。all 模式客户端可经任意本机地址访问 → 留空（rmcp 侧显式关闭），
         // 风险由强制 Bearer token、可选 Origin 白名单与用户显式开启共同缓解。
         let allowed_hosts: Vec<String> = match mode {
             NetworkMode::All => Vec::new(),
-            NetworkMode::Loopback | NetworkMode::Selected => {
+            NetworkMode::Selected => {
                 let mut hosts: Vec<String> = addrs.iter().map(|a| a.ip().to_string()).collect();
-                hosts.push("localhost".to_string());
+                if addrs
+                    .iter()
+                    .any(|a| *a.ip() == std::net::Ipv4Addr::LOCALHOST)
+                {
+                    hosts.push("localhost".to_string());
+                }
                 hosts.sort();
                 hosts.dedup();
                 hosts
@@ -304,9 +309,7 @@ impl EgmServer {
             .with_allowed_origins(self.config.access.allowed_origins.clone());
         rmcp_config = match mode {
             NetworkMode::All => rmcp_config.disable_allowed_hosts(),
-            NetworkMode::Loopback | NetworkMode::Selected => {
-                rmcp_config.with_allowed_hosts(allowed_hosts.clone())
-            }
+            NetworkMode::Selected => rmcp_config.with_allowed_hosts(allowed_hosts.clone()),
         };
         let handler = self.handler.clone();
         let service =
@@ -397,7 +400,7 @@ impl RunningServer {
             .unwrap_or_default()
     }
 
-    /// 当前网络模式名（`loopback` / `selected` / `all`）。
+    /// 当前网络模式名（`selected` / `all`）。
     pub fn mode(&self) -> String {
         self.handler.status_json()["mode"]
             .as_str()
@@ -446,46 +449,55 @@ mod tests {
 
     #[test]
     fn bind_addr_parses_host_port_and_rejects_ipv6() {
-        let b = EgmServerBuilder::new("t", "0.3.0", "d").bind_addr("127.0.0.1:0");
+        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("127.0.0.1:0");
         assert_eq!(b.config.bind_address, "127.0.0.1");
         assert_eq!(b.config.bind_port, 0);
 
-        let b = EgmServerBuilder::new("t", "0.3.0", "d").bind_addr("localhost:7310");
+        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("localhost:7310");
         assert_eq!(b.config.bind_address, "localhost");
         assert_eq!(b.config.bind_port, 7310);
 
         // 方括号 / 裸 IPv6 不得解析成有效绑定：保持原文、port=0。
-        let b = EgmServerBuilder::new("t", "0.3.0", "d").bind_addr("[::1]:8080");
+        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("[::1]:8080");
         assert_eq!(b.config.bind_address, "[::1]:8080");
         assert_eq!(b.config.bind_port, 0);
-        let b = EgmServerBuilder::new("t", "0.3.0", "d").bind_addr("::1");
+        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("::1");
         assert_eq!(b.config.bind_address, "::1");
         assert_eq!(b.config.bind_port, 0);
     }
 
     #[test]
     fn bind_addr_invalid_keeps_host_port_zero() {
-        let b = EgmServerBuilder::new("t", "0.3.0", "d").bind_addr("bad:port:80");
+        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("bad:port:80");
         assert_eq!(b.config.bind_address, "bad:port:80");
         assert_eq!(b.config.bind_port, 0);
 
-        let b = EgmServerBuilder::new("t", "0.3.0", "d").bind_addr("127.0.0.1:abc");
+        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("127.0.0.1:abc");
         assert_eq!(b.config.bind_address, "127.0.0.1");
         assert_eq!(b.config.bind_port, 0);
     }
 
     #[test]
     fn bind_addr_derives_network_mode() {
-        let b = EgmServerBuilder::new("t", "0.3.0", "d").bind_addr("127.0.0.1:0");
-        assert_eq!(b.config.network.mode, NetworkMode::Loopback);
-        let b = EgmServerBuilder::new("t", "0.3.0", "d").bind_addr("0.0.0.0:7310");
+        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("127.0.0.1:0");
+        assert_eq!(b.config.network.mode, NetworkMode::Selected);
+        assert_eq!(b.config.network.selected_ips, vec!["127.0.0.1".to_string()]);
+        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("localhost:7310");
+        assert_eq!(b.config.network.mode, NetworkMode::Selected);
+        assert_eq!(b.config.network.selected_ips, vec!["127.0.0.1".to_string()]);
+        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("0.0.0.0:7310");
         assert_eq!(b.config.network.mode, NetworkMode::All);
-        let b = EgmServerBuilder::new("t", "0.3.0", "d").bind_addr("192.168.1.5:7310");
+        assert!(b.config.network.selected_ips.is_empty());
+        let b = EgmServerBuilder::new("t", "0.5.0", "d").bind_addr("192.168.1.5:7310");
         assert_eq!(b.config.network.mode, NetworkMode::Selected);
         assert_eq!(
             b.config.network.selected_ips,
             vec!["192.168.1.5".to_string()]
         );
+        // 默认构造器 = Selected(["127.0.0.1"])，不再存在独立 Loopback 模式。
+        let b = EgmServerBuilder::new("t", "0.5.0", "d");
+        assert_eq!(b.config.network.mode, NetworkMode::Selected);
+        assert_eq!(b.config.network.selected_ips, vec!["127.0.0.1".to_string()]);
     }
 
     /// 最小 HTTP/1.1 POST 探针（仅测试用）：返回完整响应文本。
@@ -514,15 +526,14 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn start_http_loopback_exposes_addrs_and_enforces_token_and_host() {
-        let server = EgmServerBuilder::new("t", "0.3.0", "d")
+    async fn start_http_default_selected_binds_only_loopback_and_enforces_token_and_host() {
+        let server = EgmServerBuilder::new("t", "0.5.0", "d")
             .bearer_token("test-token")
-            .listen_loopback()
             .build();
         let mut running = server.start_http().await.unwrap();
         let port = running.port();
         assert_ne!(port, 0);
-        assert_eq!(running.mode(), "loopback");
+        assert_eq!(running.mode(), "selected");
         assert_eq!(running.addr(), "127.0.0.1");
         let addrs = running.addrs();
         assert_eq!(addrs, vec![format!("127.0.0.1:{port}")], "addrs={addrs:?}");
@@ -531,7 +542,7 @@ mod tests {
             "addrs={addrs:?}"
         );
         let status = running.status_json();
-        assert_eq!(status["mode"], "loopback");
+        assert_eq!(status["mode"], "selected");
         assert_eq!(status["path"], "/mcp");
         assert_eq!(status["addrs"][0], format!("127.0.0.1:{port}"));
 
@@ -590,23 +601,17 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn start_http_selected_binds_only_selected_ips_plus_loopback_on_one_port() {
-        let server = EgmServerBuilder::new("t", "0.3.0", "d")
+    async fn start_http_selected_binds_only_selected_ips_dedup_without_auto_loopback() {
+        let server = EgmServerBuilder::new("t", "0.5.0", "d")
             .bearer_token("test-token")
-            .listen_selected(["127.0.0.2"])
+            .listen_selected(["127.0.0.2", "127.0.0.2"])
             .build();
         let mut running = server.start_http().await.unwrap();
         let port = running.port();
         assert_eq!(running.mode(), "selected");
         let addrs = running.addrs();
-        assert!(
-            addrs.contains(&format!("127.0.0.1:{port}")),
-            "缺 loopback: {addrs:?}"
-        );
-        assert!(
-            addrs.contains(&format!("127.0.0.2:{port}")),
-            "缺 selected: {addrs:?}"
-        );
+        // 只绑定勾选地址并去重；不自动叠加 127.0.0.1。
+        assert_eq!(addrs, vec![format!("127.0.0.2:{port}")], "addrs={addrs:?}");
         assert!(
             addrs.iter().all(|a| a.ends_with(&format!(":{port}"))),
             "端口不统一: {addrs:?}"
@@ -623,28 +628,40 @@ mod tests {
             Some("test-token"),
         );
         assert!(status_line(&ok).contains(" 200"), "选中 IP 请求失败: {ok}");
-        // 未勾选 IP（127.0.0.3）端口未开
+        // 未勾选的 127.0.0.1 / 127.0.0.3 端口未开。
+        assert!(
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+            "未勾选 127.0.0.1 不应自动监听"
+        );
         assert!(
             std::net::TcpStream::connect(("127.0.0.3", port)).is_err(),
             "未勾选 IP 不应可连"
         );
+        // 绑定地址只有 127.0.0.2 时，localhost 不在 Host 白名单。
+        let bad_localhost = http_post(
+            &format!("127.0.0.2:{port}"),
+            &format!("localhost:{port}"),
+            "/mcp",
+            Some("test-token"),
+        );
+        assert!(
+            status_line(&bad_localhost).contains(" 403"),
+            "只绑 127.0.0.2 时 localhost Host 应 403: {bad_localhost}"
+        );
         running.shutdown().await;
 
-        // 空 selected 退化为仅回环
-        let server = EgmServerBuilder::new("t", "0.3.0", "d")
+        // 空 selected 报错，不再退化为仅回环。
+        let server = EgmServerBuilder::new("t", "0.5.0", "d")
             .bearer_token("test-token")
             .listen_selected(Vec::<String>::new())
             .build();
-        let mut running = server.start_http().await.unwrap();
-        let port = running.port();
-        let addrs = running.addrs();
-        assert_eq!(addrs, vec![format!("127.0.0.1:{port}")], "addrs={addrs:?}");
-        running.shutdown().await;
+        let err = server.start_http().await.err().expect("空 selected 应报错");
+        assert!(err.to_string().contains("selectedIps"), "err={err}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_all_mode_binds_unspecified_and_serves() {
-        let server = EgmServerBuilder::new("t", "0.3.0", "d")
+        let server = EgmServerBuilder::new("t", "0.5.0", "d")
             .bearer_token("test-token")
             .listen_all()
             .build();
@@ -693,7 +710,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_auto_generates_token_when_missing_or_blank() {
         for blank in [None, Some("   ")] {
-            let mut builder = EgmServerBuilder::new("t", "0.3.0", "d");
+            let mut builder = EgmServerBuilder::new("t", "0.5.0", "d");
             if let Some(t) = blank {
                 builder = builder.bearer_token(t);
             }
@@ -733,14 +750,14 @@ mod tests {
 
     #[tokio::test]
     async fn start_http_rejects_invalid_or_unbindable_selected_ip() {
-        let server = EgmServerBuilder::new("t", "0.3.0", "d")
+        let server = EgmServerBuilder::new("t", "0.5.0", "d")
             .bearer_token("t")
             .listen_selected(["0.0.0.0"])
             .build();
         let err = server.start_http().await.err().expect("应拒绝 0.0.0.0");
         assert!(err.to_string().contains("unspecified"), "err={err}");
 
-        let server = EgmServerBuilder::new("t", "0.3.0", "d")
+        let server = EgmServerBuilder::new("t", "0.5.0", "d")
             .bearer_token("t")
             .listen_selected(["192.0.2.1"])
             .build();
@@ -749,7 +766,7 @@ mod tests {
 
         // IPv6（裸写 / 方括号 / 链路本地）在启动校验阶段拒绝，错误信息指明需 IPv4。
         for bad in ["::1", "[::1]", "fe80::1", "2001:db8::1"] {
-            let server = EgmServerBuilder::new("t", "0.3.0", "d")
+            let server = EgmServerBuilder::new("t", "0.5.0", "d")
                 .bearer_token("t")
                 .listen_selected([bad])
                 .build();

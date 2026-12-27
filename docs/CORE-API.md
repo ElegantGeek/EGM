@@ -1,7 +1,7 @@
 # egm-core 公共 API 参考
 
-> 包名 `egm-core`（crate 名 `egm_core`），版本 `0.4.0`，许可证 Apache-2.0。本文描述对外稳定面；
-> 内部实现细节以源码为准。网络口径：纯 IPv4。
+> 包名 `egm-core`（crate 名 `egm_core`），版本 `0.5.0`，许可证 Apache-2.0。本文描述对外稳定面；
+> 内部实现细节以源码为准。网络口径：纯 IPv4，仅 `Selected` / `All` 两种模式。
 
 ## 1. 定位与边界
 
@@ -10,6 +10,7 @@
 
 - SDK **不内置业务工具**；业务能力由接入方经注册表描述符注入。
 - SDK **不注册任何内置 MCP 工具**；`status_json()` 仅供宿主进程内查询。
+- SDK **不提供 UI**；启停由宿主调用 Rust API 控制。
 
 ## 2. 快速上手
 
@@ -34,8 +35,8 @@ let reg = ToolRegistration {
     handler,
 };
 
-let mut builder = EgmServerBuilder::new("egm-embed", "0.4.0", "embedded server")
-    .bind_addr("127.0.0.1:0")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.5.0", "embedded server")
+    .bind_addr("127.0.0.1:0") // 兼容推导为 Selected(["127.0.0.1"])
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
 let _server = builder.build();
@@ -54,15 +55,14 @@ let _server = builder.build();
 
 | 方法 | 说明 |
 | --- | --- |
-| `new(name, version, instructions)` | 起步构造器；`instructions` 写入服务说明。 |
-| `.bind_addr(addr)` | 解析 `host:port` 绑定地址（IPv4 / localhost）；由地址推导网络模式（兼容旧配置）。 |
+| `new(name, version, instructions)` | 起步构造器；`instructions` 写入服务说明；默认网络为 `Selected(["127.0.0.1"])`。 |
+| `.bind_addr(addr)` | 解析 `host:port` 绑定地址（IPv4 / localhost）；按旧地址推导网络模式：`127.0.0.1`/`localhost` → `Selected(["127.0.0.1"])`，`0.0.0.0` → `All`，其他 IPv4 → `Selected([该地址])`。 |
 | `.bearer_token(token)` | 设置静态 Bearer token；强制 Bearer，不允许匿名。 |
 | `.instructions(text)` | 设置服务说明。 |
-| `.network(NetworkConfig)` | 显式设置网络模式与勾选 IPv4。 |
-| `.listen_loopback()` | 仅监听本机回环 `127.0.0.1`。 |
-| `.listen_all()` | 监听全部网卡（仅 `0.0.0.0`，显式开启）。 |
-| `.listen_selected(ips)` | 监听回环 + 勾选 IPv4；非法 / 特殊地址拒绝。 |
-| `.from_config_json(json)` | 从配置 JSON 构造。 |
+| `.network(NetworkConfig)` | 显式设置网络模式与勾选 IPv4；传入 `All` 时清空勾选列表。 |
+| `.listen_all()` | 只监听 `0.0.0.0`（所有 IPv4 网卡，显式开启；清空勾选列表）。 |
+| `.listen_selected(ips)` | 只监听勾选 IPv4 地址（校验、去重，不自动叠加 `127.0.0.1`）；空列表在启动校验时报错。 |
+| `.from_config_json(json)` | 从配置 JSON 构造；非法配置（含空 `selectedIps`、历史 `loopback`）返回 `Err`。 |
 | `.register_tool(reg)` | 登记工具；重名 / 非法名返回 `Err`。 |
 | `.register_resource(reg)` | 登记静态资源。 |
 | `.register_template(reg)` | 登记资源模板。 |
@@ -70,13 +70,16 @@ let _server = builder.build();
 | `.register_completion(reg)` | 登记补全建议。 |
 | `.build() -> EgmServer` | 装配服务器。 |
 
+> 0.5.0 移除了 `.listen_loopback()`：默认构造器已是 `Selected(["127.0.0.1"])`；
+> 需要显式表达时使用 `.listen_selected(["127.0.0.1"])`。
+
 ## 5. 已装配服务器：`EgmServer`
 
 | 成员 | 说明 |
 | --- | --- |
 | `handler() -> Arc<EgmHandler>` | 处理器句柄。 |
 | `registry() -> Arc<SharedRegistry>` | 注册表句柄。 |
-| `status_json() -> Value` | 状态快照（addr / port / addrs / mode / path / running / tools 等）；不回显 token。 |
+| `status_json() -> Value` | 状态快照（addr / port / addrs / mode / path / running / tools 等）；`mode` 为 `selected` / `all`；不回显 token。 |
 | `token() -> &str` | 当前生效 Bearer token（显式配置或自动生成）。 |
 | `from_config(EgmServerConfig)` / `from_config_json(json)` | 从配置构造。 |
 | `serve_stdio()` | 以 stdio 传输运行，直到关闭。 |
@@ -87,8 +90,8 @@ let _server = builder.build();
 
 | 成员 | 说明 |
 | --- | --- |
-| `addr()` / `addrs()` | 实际监听主地址 / 全部 IPv4 `ip:port` 列表。 |
-| `port()` / `mode()` | 实际端口 / 网络模式。 |
+| `addr()` / `addrs()` | 实际监听主地址 / 全部 IPv4 `ip:port` 列表（仅勾选地址或 `0.0.0.0`）。 |
+| `port()` / `mode()` | 实际端口 / 网络模式（`selected` / `all`）。 |
 | `token()` | 当前 Bearer token。 |
 | `status_json()` | 状态快照 JSON。 |
 | `shutdown()` / `wait()` | 优雅关闭 / 等待运行结束。 |
@@ -118,10 +121,16 @@ let _server = builder.build();
 
 ## 8. 网络与配置类型
 
-- `NetworkMode { Loopback, Selected, All }`，`as_str` / 模式名解析。
-- `NetworkConfig { mode, selected_ips: Vec<String> }`；缺省 `Loopback`。
-- `validate_selected_ip(raw) -> Result<Ipv4Addr>`：校验并规范化 IPv4 字面量；拒绝 IPv6、方括号、
-  主机名、未指定地址、链路本地、组播、广播。
+- `NetworkMode { Selected, All }`（`Default = Selected`），`as_str` 只输出 `selected` / `all`；
+  历史 `loopback` 不再属于模式。
+- `NetworkConfig { mode, selected_ips: Vec<String> }`；缺省 `Selected` + `["127.0.0.1"]`。
+  `Selected` 只绑定 `selected_ips`（校验、去重、不自动加 `127.0.0.1`，空列表报错）；
+  `All` 只绑定 `0.0.0.0` 并忽略 / 清空 `selected_ips`。
+- `validate_selected_ip(raw) -> Result<Ipv4Addr>`：校验并规范化 IPv4 字面量；接受 `127.0.0.1`
+  等回环地址，拒绝 IPv6、方括号、主机名、未指定地址、链路本地、组播、广播。
+- `EgmConfig::from_json_str`：`network.mode` 只接受 `selected` / `all`；显式 `loopback` 返回迁移
+  错误；`selected` 显式空 `selectedIps` 报错；`all` 忽略 `selectedIps`；未配置 `network` 时由
+  `bind.address` 兼容推导。
 - `EgmConfig` / `EgmServerConfig` / `AuthConfig` / `AccessConfig` / `SessionConfig` / `Transport`：
   配置模型；未知键忽略。
 - 访问策略与令牌保险库等宿主件类型在 `egm-host` 提供，`egm-core` 薄转发：

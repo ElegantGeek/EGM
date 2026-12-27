@@ -1,7 +1,8 @@
 # Android 层（Kotlin AAR）说明
 
-> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.4.0`。本文描述对外公共 API、
+> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.5.0`。本文描述对外公共 API、
 > 引用方式与 JNI 契约。内部类型（`EgmNative` / 回调 / 注册表实现 / Base64 工具）不对外暴露。
+> SDK 为纯 SDK：**无任何 UI / Compose 组件**，启停与地址选择界面由宿主自行实现。
 
 ## 1. 基线要求
 
@@ -16,12 +17,12 @@
 ```kotlin
 // 发布坐标
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.4.0")
+    implementation("com.elegantgeek.egm:egm:0.5.0")
 }
 
 // 或直接引用本地 AAR
 dependencies {
-    implementation(files("libs/egm-0.4.0.aar"))
+    implementation(files("libs/egm-0.5.0.aar"))
 }
 ```
 
@@ -38,12 +39,15 @@ class MyTools {
 val server = EgmServer.Builder().apply {
     name = "my-app-mcp"
     version = "1.0.0"
-    networkMode = EgmNetworkMode.Loopback
+    // 默认即 Selected(listOf("127.0.0.1"))；只绑勾选 IPv4，不自动叠加 127.0.0.1
+    networkMode = EgmNetworkMode.Selected(listOf("127.0.0.1"))
+    // 或 All：只绑 0.0.0.0，忽略选择列表（宿主隐藏地址选择行）
     token = "egm_local_token"
     addTool(MyTools())
 }.build()
 
 server.start()   // 阻塞至监听就绪，必须在后台线程调用
+val prompt = EgmClientPrompt.build(server) // 一键复制给 AI 的接入提示词
 // 退出前：server.destroy()
 ```
 
@@ -59,40 +63,62 @@ server.start()   // 阻塞至监听就绪，必须在后台线程调用
   句柄并抛 `EgmException`。
 - `stop()`：停止服务并释放端口；未启动时静默返回，线程安全、幂等。
 - `destroy()`：先 `stop()`，再释放 native 句柄与全局引用；幂等。
+- 启停控制面仅此一组 API；SDK 不提供 UI 组件。Token 保持 `token` 配置、空白自动生成 `egm_…`、
+  `bearerToken` 读取以及 `EgmToken.generate()` / `mask()`。
 
 ### `EgmServer.Builder`
 
 | 属性 | 说明 |
 | --- | --- |
 | `name` | MCP 实现名称（`serverInfo.name`），默认 `egm-android`。 |
-| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.4.0`。 |
+| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.5.0`。 |
 | `instructions` | 发给客户端的使用说明，可空。 |
 | `token` | 静态 Bearer token；留空则启动时自动生成 `egm_` + Base64Url(32B)。强制 Bearer，不允许匿名。 |
-| `networkMode` | `EgmNetworkMode`，默认 `Loopback`。 |
+| `networkMode` | `EgmNetworkMode`，默认 `Selected(listOf("127.0.0.1"))`。 |
 | `port` | 绑定端口；`0` = 系统分配空闲端口（实际端口回读见 `EgmServer.port`）。 |
 | `path` | MCP 端点路径，默认 `/mcp`。 |
+| `taskEnabled` | 是否启用 Tasks 扩展（默认关闭）。 |
 | `maxConcurrent` | 在途并发请求上限。 |
 | `shutdownTimeoutMs` | 优雅关闭等待在途请求的超时（毫秒）。 |
 
 方法：`addTool(vararg)` / `addTools(List)` / `build()`。`build()` / `start()` 集中校验端口、路径、
-IP 字面量与并发 / 超时配置；非法装配抛 `EgmException`。
+IP 字面量与并发 / 超时配置；`Selected` 空列表、非法 IP 均抛 `EgmException`。
 
 ### 网络类型
 
-- `EgmNetworkMode`：sealed，`Loopback` / `Selected(ips: List<String>)` / `All`；`wireName` 对齐
-  `network.mode`。
+- `EgmNetworkMode`：sealed，只保留两种模式：
+  - `Selected(ips: List<String>)`：只监听勾选 IPv4 地址（去重，不自动叠加 `127.0.0.1`）；
+    `127.0.0.1` 是可选列表中的普通选项；`ips` 必须非空且均为合法 IPv4 字面量。
+  - `All`：只监听 `0.0.0.0`，忽略并清空选择列表；宿主可隐藏地址选择列表行，SDK 无 UI。
+  - `wireName` 对齐 `network.mode`（只输出 `selected` / `all`）。
 - `EgmNetworkAddress(address, interfaceName, displayName, isLoopback)`：`endpoint(port, path)`
-  拼接可访问端点 URL。
+  拼接可访问端点 URL；`isLoopback` 仅作展示标记。
 - `EgmNetworkInterface(name, displayName, addresses)`：一张网卡及其可选 IPv4 地址。
-- `EgmNetworks`：`list()` / `loopback()` / `allAddresses()` / `validateIpLiteral(raw)` /
-  `isSelectableAddress(...)`；只枚举 IPv4，跳过 down / 回环 / 未指定 / 链路本地 / 组播 / 广播，
-  保留 Wi-Fi / 蜂窝 / VPN / tun 等虚拟接口地址；枚举异常返回空列表。
+- `EgmNetworks`：统一入口 `list()` 返回全部可选 IPv4 地址（含本机 `127.0.0.1`，按地址去重、
+  不重复；枚举异常时至少返回 `127.0.0.1`），`validateIpLiteral(raw)` 做严格 IPv4 校验；
+  不再提供 `loopback()` / `allAddresses()` 独立入口。只枚举 IPv4，跳过 down / 未指定 / 链路本地 /
+  组播 / 广播，保留 `127.0.0.1` 与 Wi-Fi / 蜂窝 / VPN / tun 等虚拟接口地址。
+
+### 一键 AI 接入提示词：`EgmClientPrompt`
+
+纯 SDK 文本模板，无 UI、无 Compose，也不发起网络访问；只提供这一种通用 Streamable HTTP MCP
+接入提示词：
+
+- `EgmClientPrompt.HEADER`：固定首行。
+- `EgmClientPrompt.build(server: EgmServer): String`：按运行中服务器的实际 `status()` 生成；
+  服务器未启动 / 状态为空抛 `EgmException`。端点取 `status().addrs`（`All` 模式若仅上报
+  `0.0.0.0:port`，输出本机局域网 IPv4 占位端点并提示可达性）。
+- `EgmClientPrompt.build(mode, addrs, port, path, token): String`：纯函数重载，便于测试或无
+  服务器对象时按实际模式 / 入参生成。
+- 输出包含端点 / 地址、端口、路径、Bearer token 与必需的 HTTP 请求头，可直接复制粘贴给 AI。
+  不提供 JSON 配置模板或其它模板。
 
 ### 令牌与状态
 
 - `EgmToken`：`generate()` 生成 `egm_` + Base64Url(32B 无 padding)；`mask(token)` 展示脱敏。
-- `EgmStatus(addr, port, addrs, mode, path, running, tools, raw)`；`EgmStatus.fromJson(String)`。
-  `raw` 保留原始状态 JSON 串，便于取未建模字段。
+- `EgmStatus(addr, port, addrs, mode, path, running, tools, raw)`；`EgmStatus.fromJson(String)`；
+  `mode` 只上报 `selected` / `all`；`addrs` 只含实际绑定的纯 IPv4 `ip:port`（`Selected` 仅勾选
+  地址，`All` 仅 `0.0.0.0`）。`raw` 保留原始状态 JSON 串，便于取未建模字段。
 - `EgmException(message, cause?)`：native 创建 / 启动失败、句柄无效、配置非法、工具重名等运行时错误。
 
 ### 注解
@@ -125,15 +151,18 @@ IP 字面量与并发 / 超时配置；非法装配抛 `EgmException`。
 ## 7. 线程与限制
 
 - **`start()` / `stop()` / `destroy()` 为阻塞调用**：等待就绪 / 关闭 / 释放完成，不得在 Android 主线程
-  调用，应放后台线程或 IO 协程，结果回主线程刷新 UI。
+  调用，应放后台线程或 IO 协程，结果回主线程刷新 UI（UI 由宿主自行实现）。
 - 工具方法可能在工作线程被并发回调，实现必须线程安全；需切主线程由实现自行派发。
 - 不支持 `suspend` 函数与 `vararg` 参数；类型不匹配由 `EgmException` 包装上抛。
 - 数据类 / 自定义对象未做结构化 Schema 映射，请用 `Map` / `List` / 原始类型。
 - 前台保活服务、通知渠道由宿主 App 按需实现；SDK 不内置前台服务。
-- 0.4.0 尚未在真机实测，详见 [`SPEC.md`](SPEC.md) §8。
+- 0.5.0 尚未在真机实测，详见 [`SPEC.md`](SPEC.md) §8。
 
 ## 8. 宿主嵌入
 
 由宿主 App 在自身进程装配并启动服务；多进程 App 只在需要暴露 MCP 服务的进程启动一次。`start()` /
 `stop()` / `destroy()` 等阻塞调用放后台线程或 IO 协程，退出前调用 `destroy()`。SDK 不绑定特定
 部署场景，也不提供进程判定、单例持有或保活辅助类型。
+
+迁移：0.4.0 的 `EgmNetworkMode.Loopback` 改为默认 `EgmNetworkMode.Selected(listOf("127.0.0.1"))`；
+JSON 迁移与 Host 策略见 [`NETWORK-ACCESS.md`](NETWORK-ACCESS.md)。

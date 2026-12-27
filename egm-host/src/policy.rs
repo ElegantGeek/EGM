@@ -8,7 +8,8 @@ pub struct AccessPolicyConfig {
     /// Origin 白名单；空数组表示不校验。
     pub allowed_origins: Vec<String>,
     /// Host 白名单（主机名或 `host:port` 授权项）；空数组表示不校验。
-    /// `loopback`/`selected` 模式由服务端按实际绑定 IP 填充，`all` 模式显式留空。
+    /// `selected` 模式由服务端按实际绑定 IP 填充（仅绑定含 127.0.0.1 时允许 localhost），
+    /// `all` 模式显式留空。
     pub allowed_hosts: Vec<String>,
 }
 

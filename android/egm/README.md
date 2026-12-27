@@ -2,19 +2,19 @@
 
 EGM 是面向 Android 的通用 MCP SDK。本模块是 Kotlin 宿主门面 AAR：反射扫描宿主工具方法，经 JNI
 单桥（`egm-jni` → `egm-core`）拉起本地 Streamable HTTP MCP 服务。完整公共 API 见
-[`../../docs/ANDROID.md`](../../docs/ANDROID.md)。
+[`../../docs/ANDROID.md`](../../docs/ANDROID.md)。SDK 为纯 SDK，不包含任何 UI / Compose 组件。
 
 ## 引用方式
 
 ```kotlin
 // 发布坐标
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.4.0")
+    implementation("com.elegantgeek.egm:egm:0.5.0")
 }
 
 // 或直接引用 AAR
 dependencies {
-    implementation(files("libs/egm-0.4.0.aar"))
+    implementation(files("libs/egm-0.5.0.aar"))
 }
 ```
 
@@ -37,12 +37,15 @@ class MyTools {
 val server = EgmServer.Builder().apply {
     name = "my-app-mcp"
     version = "1.0.0"
-    networkMode = EgmNetworkMode.Loopback   // 默认仅回环；Selected(ips) / All 显式开启
+    // 默认即 Selected(listOf("127.0.0.1"))；只绑勾选 IPv4，不自动叠加 127.0.0.1
+    networkMode = EgmNetworkMode.Selected(listOf("127.0.0.1"))
+    // 或 All：只绑 0.0.0.0，忽略选择列表（宿主隐藏地址选择行）
     token = "egm_local_token"               // 留空则启动自动生成 egm_…；强制 Bearer
     addTool(MyTools())
 }.build()
 
 server.start()                   // 阻塞至监听就绪，勿在主线程调用
+val prompt = EgmClientPrompt.build(server) // 一键复制给 AI 的接入提示词
 // 退出前：server.destroy()
 ```
 
@@ -51,12 +54,13 @@ server.start()                   // 阻塞至监听就绪，勿在主线程调�
 | 类型 | 说明 |
 | --- | --- |
 | `EgmServer` | 门面：`start()` / `stop()` / `status()` / `destroy()`；只读属性 `isRunning` / `bearerToken` / `port` / `addr` / `addrs` / `path` / `networkMode`。 |
-| `EgmServer.Builder` | `name` / `version`（默认 `0.4.0`）/ `instructions` / `token` / `networkMode`（默认 `Loopback`）/ `port` / `path` / `maxConcurrent` / `shutdownTimeoutMs`；`addTool(vararg)` / `addTools(List)` / `build()`。 |
-| `EgmNetworkMode` | sealed：`Loopback` / `Selected(ips)`（IPv4 字面量列表）/ `All`；`wireName` 对齐 `network.mode`。 |
-| `EgmNetworkAddress` / `EgmNetworkInterface` | 可选网卡地址与网卡描述；`endpoint(port, path)` 拼接端点。 |
-| `EgmNetworks` | `list()` / `loopback()` / `allAddresses()` / `validateIpLiteral(raw)`（仅 IPv4）。 |
+| `EgmServer.Builder` | `name` / `version`（默认 `0.5.0`）/ `instructions` / `token` / `networkMode`（默认 `Selected(listOf("127.0.0.1"))`）/ `port` / `path` / `taskEnabled` / `maxConcurrent` / `shutdownTimeoutMs`；`addTool(vararg)` / `addTools(List)` / `build()`。 |
+| `EgmNetworkMode` | sealed：`Selected(ips)`（非空 IPv4 字面量列表，去重绑定）/ `All`（只绑 `0.0.0.0`，忽略列表）；`wireName` 对齐 `network.mode`。 |
+| `EgmNetworkAddress` / `EgmNetworkInterface` | 可选 IPv4 地址与网卡描述；`endpoint(port, path)` 拼接端点。 |
+| `EgmNetworks` | 统一入口 `list()`（全部可选 IPv4，含 `127.0.0.1` 且不重复）/ `validateIpLiteral(raw)`；不再提供独立回环 / 全量平铺入口。 |
+| `EgmClientPrompt` | 一键 AI 接入提示词：`build(server)` 与纯函数 `build(mode, addrs, port, path, token)`；仅通用 Streamable HTTP 提示词模板。 |
 | `EgmToken` | `generate()` 生成 `egm_` + base64url(32B)；`mask(token)` 展示脱敏。 |
-| `EgmStatus` | `addr` / `port` / `addrs` / `mode` / `path` / `running` / `tools` / `raw`；`EgmStatus.fromJson(String)`。 |
+| `EgmStatus` | `addr` / `port` / `addrs` / `mode`（`selected` / `all`）/ `path` / `running` / `tools` / `raw`；`EgmStatus.fromJson(String)`。 |
 | `EgmException` | `message` / `cause`；native 创建 / 启动失败、句柄无效、配置非法、工具重名等运行时错误。 |
 | `@EgmTool` / `@EgmToolParam` | 工具与参数注解。 |
 
@@ -73,6 +77,16 @@ server.start()                   // 阻塞至监听就绪，勿在主线程调�
 - 返回值映射：`Map` → structured 结果；`String` / 其他标量 / 列表 → 文本成功结果；
   `Unit` / `null` → 空 content；异常 → `isError = true` 文本结果。
 
+## 网络选择与提示词
+
+- `Selected(ips)` 只绑定勾选地址（去重），不再自动叠加 `127.0.0.1`；空列表 / 非法 IP 在
+  `build()` 抛 `EgmException`。`127.0.0.1` 属于可选地址列表中的普通选项。
+- `All` 只绑 `0.0.0.0`，忽略选择列表；宿主可隐藏地址选择列表，SDK 不提供 UI。
+- `EgmNetworks.list()` 是唯一地址枚举入口，包含 `127.0.0.1` 且去重；
+  `EgmNetworks.validateIpLiteral()` 保留严格 IPv4 校验。
+- `EgmClientPrompt.build(server)` 按实际 `status()` 生成一段通用提示词，可直接复制给 AI；
+  `All` 仅上报 `0.0.0.0` 时输出本机局域网 IPv4 占位端点与可达性提示。
+
 ## 线程与错误约定
 
 - `start()` / `stop()` / `destroy()` 为阻塞调用，**不得在 Android 主线程调用**，放后台线程或
@@ -81,8 +95,9 @@ server.start()                   // 阻塞至监听就绪，勿在主线程调�
 - 不支持 `suspend` 函数与 `vararg` 参数；类型不匹配由 `EgmException` 包装上抛。
 - 数据类 / 自定义对象未做结构化 Schema 映射，请用 `Map` / `List` / 原始类型。
 - 前台保活服务、通知渠道由宿主 App 按需实现；SDK 不内置前台服务。
+- 0.5.0 尚未在真机实测。
 
 ## 宿主嵌入
 
 由宿主 App 在自身进程装配并启动服务；多进程 App 只在需要暴露 MCP 服务的进程启动一次。SDK 不绑定
-特定部署场景，也不提供进程判定、单例持有或保活辅助类型。
+特定部署场景，也不提供进程判定、单例持有或保活辅助类型。地址选择、启停开关等 UI 由宿主自行实现。

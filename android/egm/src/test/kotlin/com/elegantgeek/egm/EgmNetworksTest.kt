@@ -8,13 +8,15 @@ import org.junit.Test
 import java.net.Inet4Address
 import java.net.InetAddress
 
-/** [EgmNetworks] 字面量校验、过滤规则与网卡枚举的纯 JVM 单测（纯 IPv4）。 */
+/** [EgmNetworks] 字面量校验、统一 IPv4 枚举的纯 JVM 单测。 */
 class EgmNetworksTest {
 
     @Test
-    fun validateIpLiteralAcceptsV4() {
+    fun validateIpLiteralAcceptsV4IncludingLoopback() {
         assertEquals("192.168.1.5", EgmNetworks.validateIpLiteral("192.168.1.5"))
         assertEquals("10.0.0.1", EgmNetworks.validateIpLiteral(" 10.0.0.1 "))
+        assertEquals("127.0.0.1", EgmNetworks.validateIpLiteral("127.0.0.1"))
+        assertEquals("127.0.0.2", EgmNetworks.validateIpLiteral("127.0.0.2"))
     }
 
     @Test
@@ -51,8 +53,9 @@ class EgmNetworksTest {
     }
 
     @Test
-    fun selectableAddressFilterRules() {
-        assertFalse(EgmNetworks.isSelectableAddress(InetAddress.getByName("127.0.0.1")))
+    fun selectableAddressFilterRulesAllowLoopbackOption() {
+        assertTrue(EgmNetworks.isSelectableAddress(InetAddress.getByName("127.0.0.1")))
+        assertTrue(EgmNetworks.isSelectableAddress(InetAddress.getByName("127.0.0.2")))
         assertFalse(EgmNetworks.isSelectableAddress(InetAddress.getByName("169.254.1.1")))
         assertFalse(EgmNetworks.isSelectableAddress(InetAddress.getByName("0.0.0.0")))
         assertFalse(EgmNetworks.isSelectableAddress(InetAddress.getByName("224.0.0.1")))
@@ -63,25 +66,35 @@ class EgmNetworksTest {
     }
 
     @Test
-    fun listDoesNotExposeLoopbackOrLinkLocal() {
+    fun listIsUnifiedSelectableV4WithLoopbackOnce() {
         val interfaces = EgmNetworks.list()
         val addresses = interfaces.flatMap { it.addresses }
+        assertTrue("统一列表必须包含 127.0.0.1", addresses.any { it.address == "127.0.0.1" })
+        assertEquals(
+            "地址去重后不应重复",
+            addresses.size,
+            addresses.map { it.address }.distinct().size,
+        )
+        assertEquals(
+            "127.0.0.1 只应出现一次",
+            1,
+            addresses.count { it.address == "127.0.0.1" },
+        )
+        assertTrue(addresses.first { it.address == "127.0.0.1" }.isLoopback)
         addresses.forEach { addr ->
             val raw = InetAddress.getByName(addr.address)
             assertTrue("应仅为 IPv4: ${addr.address}", raw is Inet4Address)
-            assertFalse("回环地址不应出现: ${addr.address}", raw.isLoopbackAddress)
-            assertFalse("链路本地地址不应出现: ${addr.address}", raw.isLinkLocalAddress)
-            assertFalse("组播地址不应出现: ${addr.address}", raw.isMulticastAddress)
+            assertTrue("应为可选地址: ${addr.address}", EgmNetworks.isSelectableAddress(raw))
+            assertFalse("不应出现未指定地址: ${addr.address}", raw.isAnyLocalAddress)
+            assertFalse("不应出现链路本地地址: ${addr.address}", raw.isLinkLocalAddress)
+            assertFalse("不应出现组播地址: ${addr.address}", raw.isMulticastAddress)
         }
     }
 
     @Test
-    fun allAddressesContainsLoopbackAndIsV4() {
-        val all = EgmNetworks.allAddresses()
-        assertTrue(all.any { it.address == "127.0.0.1" })
-        all.forEach { addr ->
-            assertTrue("应仅为 IPv4: ${addr.address}", InetAddress.getByName(addr.address) is Inet4Address)
-            assertFalse("不应出现 IPv6 回环: ${addr.address}", addr.address == "::1")
-        }
+    fun networkAddressEndpointFormatsIpv4Url() {
+        val addr = EgmNetworkAddress("192.168.1.5", "wlan0", "wlan0", isLoopback = false)
+        assertEquals("http://192.168.1.5:39293/mcp", addr.endpoint(39293, "/mcp"))
+        assertEquals("http://192.168.1.5:39293/mcp", addr.endpoint(39293, "mcp"))
     }
 }

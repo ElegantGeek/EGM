@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# EGM（Elegant Geek MCP Server SDK）0.4.0 纯 SDK 验收脚本。
+# EGM（Elegant Geek MCP Server SDK）0.5.0 纯 SDK 验收脚本。
 # 步骤：Rust build / test（计数基线）/ doc / fmt+clippy / package；
 # Android AAR 与本地 maven（POM、校验和、metadata、AAR 公共类收敛、.so ELF/JNI 符号）；
 # Android JVM 测试结果；纯 SDK 发布集与 SHA-256 校验单；文档 / 版本 / skill 双副本一致性。
@@ -22,19 +22,19 @@ for arg in "$@"; do
   esac
 done
 
-# ---------- 0.4.0 基线快照（2026-12-25 纯 SDK 重建） ----------
-VERSION="0.4.0"
+# ---------- 0.5.0 基线快照（2026-12-27 纯 SDK 重建） ----------
+VERSION="0.5.0"
 SKILL_VERSION="$(sed -n 's/^  version: "\(.*\)"/\1/p' skills/egm/SKILL.md | head -1)"
 [ -n "$SKILL_VERSION" ] || { echo "ERROR: 无法从 skills/egm/SKILL.md 读取 version" >&2; exit 2; }
-BASE_AAR_SIZE=2582889
-BASE_AAR_SHA="401dd52342fbd7809a0969a4f40fc1e4b378fd5332992d7bb48c297a858195c8"
+BASE_AAR_SIZE=2591166
+BASE_AAR_SHA="b2a42ff242d48e27948eba81911edeef892a968ab60e69f7764c4675e86f6ae2"
 BASE_POM_SIZE=1087
-BASE_POM_SHA="701569b11e4faf30dde7cabd4d568286107b34d678b46a9e6c9dc838b5e94fe5"
-BASE_SO_SIZE=8766400
-BASE_SO_SHA="30454ba8fb1270786eed58044f1965d594b93a2af142dbf69b09eeaad7da16e4"
-BASE_TESTS_UNIT_MIN=37
+BASE_POM_SHA="873be08990bb5b0378343f6e0a8105b5f2e77fbfad2c109dc34d8b33f30fae96"
+BASE_SO_SIZE=8769400
+BASE_SO_SHA="c05fb1e4131a03761f357017c43747e3d311afd256d0eb3e34fcba0bf6a0e499"
+BASE_TESTS_UNIT_MIN=38
 BASE_DOCTEST_MIN=2
-BASE_JVM_TESTS_MIN=23
+BASE_JVM_TESTS_MIN=29
 
 PASS=0
 FAIL=0
@@ -220,18 +220,18 @@ else
   check_aar_classes() { # $1=classes.jar $2=label
     local jar="$1" label="$2" c missing=0
     unzip -Z1 "$jar" > "$TMP_DIR/classes.txt"
-    for c in EgmServer EgmNetworks EgmStatus EgmToken ToolRegistry EgmTool EgmToolParam; do
+    for c in EgmServer EgmNetworkMode EgmNetworks EgmClientPrompt EgmStatus EgmToken ToolRegistry EgmTool EgmToolParam; do
       if grep -qx "com/elegantgeek/egm/$c.class" "$TMP_DIR/classes.txt"; then
         :
       else
         bad "$label classes.jar 缺公共类 $c"; missing=1
       fi
     done
-    [ "$missing" -eq 0 ] && ok "$label classes.jar 含核心公共类型（EgmServer/EgmNetworks/EgmStatus/EgmToken/ToolRegistry/EgmTool/EgmToolParam）"
-    if grep -qE 'EgmClientPrompt|EgmTargetProcess' "$TMP_DIR/classes.txt"; then
-      bad "$label classes.jar 仍含已移除类型 EgmClientPrompt / EgmTargetProcess"
+    [ "$missing" -eq 0 ] && ok "$label classes.jar 含核心公共类型（EgmServer/EgmNetworkMode/EgmNetworks/EgmClientPrompt/EgmStatus/EgmToken/ToolRegistry/EgmTool/EgmToolParam）"
+    if grep -qE 'EgmTargetProcess|EgmNetworkMode\$Loopback' "$TMP_DIR/classes.txt"; then
+      bad "$label classes.jar 仍含已移除类型 EgmTargetProcess / EgmNetworkMode\$Loopback"
     else
-      ok "$label classes.jar 已收敛（无已移除辅助类型）"
+      ok "$label classes.jar 已收敛（无独立回环模式与已移除辅助类型）"
     fi
   }
 
@@ -381,7 +381,7 @@ PYJVM
 )"
     eval "$JVM_SUMMARY"
     echo "  解析：suites=$JVM_SUITES，tests=$JVM_TESTS，failures=$JVM_FAIL，errors=$JVM_ERR，skipped=$JVM_SKIP"
-    if [ "$JVM_SUITES" -ge 4 ] && [ "$JVM_TESTS" -ge "$BASE_JVM_TESTS_MIN" ] && [ "$JVM_FAIL" -eq 0 ] && [ "$JVM_ERR" -eq 0 ]; then
+    if [ "$JVM_SUITES" -ge 5 ] && [ "$JVM_TESTS" -ge "$BASE_JVM_TESTS_MIN" ] && [ "$JVM_FAIL" -eq 0 ] && [ "$JVM_ERR" -eq 0 ]; then
       ok "JVM 测试：$JVM_TESTS 例 ≥ $BASE_JVM_TESTS_MIN，failures=0，errors=0"
     else
       bad "JVM 测试未达标（tests=$JVM_TESTS < $BASE_JVM_TESTS_MIN 或有失败/错误）"
@@ -435,7 +435,7 @@ PYJVM
                "com/elegantgeek/egm/egm/maven-metadata.xml"; do
         zip_entry_exists "$DIST_MZIP" "$e" || { bad "maven zip 缺条目: $e"; MZ_OK=0; }
       done
-      [ "$MZ_OK" -eq 1 ] && ok "maven zip 含 0.4.0 AAR/POM/校验和与 metadata"
+      [ "$MZ_OK" -eq 1 ] && ok "maven zip 含 $VERSION AAR/POM/校验和与 metadata"
       if unzip -tq "$DIST_MZIP" >/dev/null 2>&1; then ok "maven zip 完整性通过"; else bad "maven zip 损坏"; fi
     else
       bad "maven zip 缺失"
@@ -482,7 +482,7 @@ for f in "${REQUIRED_DOCS[@]}"; do
 done
 [ "$missing_docs" -eq 0 ] && ok "必需文档清单齐全（${#REQUIRED_DOCS[@]} 个）"
 
-LEGACY_RE='信封|nextActions|审计|middleware|中间件|分页|乐观锁|preview|EgmClientPrompt|EgmTargetProcess|MT-MCP|MT MCP|MT 管理器|docs/evidence|docs/review|interop/|M3-ANDROID|MIDDLEWARE-HOST|INTERFACES\.md|ENV-REPORT|SKILL-DEV|ACCEPTANCE\.md|REVIEW\.md|RELEASE\.md|\.egr-cloud\.json'
+LEGACY_RE='信封|nextActions|审计|middleware|中间件|三模式|分页|乐观锁|preview|EgmTargetProcess|MT-MCP|MT MCP|MT 管理器|docs/evidence|docs/review|interop/|M3-ANDROID|MIDDLEWARE-HOST|INTERFACES\.md|ENV-REPORT|SKILL-DEV|ACCEPTANCE\.md|REVIEW\.md|RELEASE\.md|\.egr-cloud\.json'
 LEGACY_HITS="$(grep -rnE "$LEGACY_RE" \
   README.md docs/*.md egm-core/README.md egm-host/README.md egm-jni/README.md \
   android/egm/README.md skills/egm/SKILL.md 2>/dev/null || true)"

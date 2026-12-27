@@ -133,7 +133,16 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         val mode = builder.networkMode
         val network = JSONObject().put("mode", mode.wireName)
         if (mode is EgmNetworkMode.Selected) {
-            network.put("selectedIps", mode.ips)
+            // Selected 仅绑定勾选地址：校验、规范化并去重，不自动叠加 127.0.0.1。
+            val normalizedIps = mode.ips
+                .map { EgmNetworks.validateIpLiteral(it) }
+                .distinct()
+            if (normalizedIps.isEmpty()) {
+                throw EgmException(
+                    "builder.networkMode.ips 不能为空：Selected 模式至少需要一个 IPv4 地址，实际 ${mode.ips}",
+                )
+            }
+            network.put("selectedIps", normalizedIps)
         }
         val auth = JSONObject()
             .put("enabled", true)
@@ -157,7 +166,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var name: String = "egm-android"
 
         /** MCP 实现版本（`serverInfo.version`）。 */
-        var version: String = "0.4.0"
+        var version: String = "0.5.0"
 
         /** 发给客户端的使用说明；可空。 */
         var instructions: String? = null
@@ -168,8 +177,11 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
          */
         var token: String? = null
 
-        /** 网卡范围模式，默认仅回环。 */
-        var networkMode: EgmNetworkMode = EgmNetworkMode.Loopback
+        /**
+         * 网卡范围模式，默认 `Selected(listOf("127.0.0.1"))`（仅本地，安全默认）。
+         * `Selected(ips)` 只绑定勾选地址（去重、至少一个）；`All` 绑 `0.0.0.0` 并忽略列表。
+         */
+        var networkMode: EgmNetworkMode = EgmNetworkMode.Selected(listOf("127.0.0.1"))
 
         /** 绑定端口；`0` = 系统分配空闲端口（实际端口回读见 [EgmServer.port]）。 */
         var port: Int = 0
@@ -215,8 +227,15 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
             if (path.isBlank()) throw EgmException("builder.path 不能为空")
             if (!path.startsWith("/")) throw EgmException("builder.path 必须以 '/' 开头，实际 '$path'")
             when (val mode = networkMode) {
-                is EgmNetworkMode.Selected -> mode.ips.forEach { EgmNetworks.validateIpLiteral(it) }
-                else -> Unit
+                is EgmNetworkMode.Selected -> {
+                    if (mode.ips.isEmpty()) {
+                        throw EgmException(
+                            "builder.networkMode.ips 不能为空：Selected 模式至少需要一个 IPv4 地址，实际 ${mode.ips}",
+                        )
+                    }
+                    mode.ips.forEach { EgmNetworks.validateIpLiteral(it) }
+                }
+                EgmNetworkMode.All -> Unit
             }
             if (maxConcurrent <= 0) throw EgmException("builder.maxConcurrent 必须为正整数，实际 $maxConcurrent")
             if (shutdownTimeoutMs <= 0) throw EgmException("builder.shutdownTimeoutMs 必须为正整数（毫秒），实际 $shutdownTimeoutMs")

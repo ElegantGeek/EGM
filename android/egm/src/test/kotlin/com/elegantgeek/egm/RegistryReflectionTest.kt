@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 
 /** 纯 JVM 反射分发验证：不经 JNI，直接驱动 ToolRegistry，定位问题在注册表还是 JNI 绑定。 */
 class RegistryReflectionTest {
@@ -190,7 +191,14 @@ class RegistryReflectionTest {
     }
 
     @Test
-    fun selectedModeRejectsInvalidIps() {
+    fun builderDefaultNetworkModeIsSelectedLoopback() {
+        val builder = EgmServer.Builder()
+        assertEquals(EgmNetworkMode.Selected(listOf("127.0.0.1")), builder.networkMode)
+        builder.build()
+    }
+
+    @Test
+    fun selectedModeRejectsInvalidIpsAndEmptyList() {
         assertThrows(EgmException::class.java) {
             EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("0.0.0.0")) }.build()
         }
@@ -203,12 +211,20 @@ class RegistryReflectionTest {
         assertThrows(EgmException::class.java) {
             EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("not-an-ip")) }.build()
         }
+        val emptyErr = assertThrows(EgmException::class.java) {
+            EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(emptyList()) }.build()
+        }
+        assertTrue("空列表报错信息不清: ${emptyErr.message}", emptyErr.message?.contains("不能为空") == true)
     }
 
     @Test
-    fun selectedEmptyListAndBlankTokenStillBuild() {
+    fun allModeBuildsWithoutSelectionListAndBlankTokenStillBuilds() {
         EgmServer.Builder().apply {
-            networkMode = EgmNetworkMode.Selected(emptyList())
+            networkMode = EgmNetworkMode.All
+            token = "   "
+        }.build()
+        EgmServer.Builder().apply {
+            networkMode = EgmNetworkMode.Selected(listOf("127.0.0.1", "127.0.0.1"))
             token = "   "
         }.build()
     }
