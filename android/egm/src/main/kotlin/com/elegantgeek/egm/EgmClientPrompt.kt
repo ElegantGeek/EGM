@@ -3,8 +3,9 @@ package com.elegantgeek.egm
 /**
  * 生成给 AI 客户端的一键接入提示词（Streamable HTTP MCP）。
  *
- * 纯 SDK 文本模板，不依赖任何 UI；输出仅包含固定头、端点与 Authorization 三部分，
- * 可直接复制粘贴给 AI。仅提供这一种极简提示词模板。
+ * 纯 SDK 文本模板，不依赖任何 UI；输出仅包含固定头、端点、单独一行端口与 Authorization
+ * 四部分，可直接复制粘贴给 AI。整个提示词只出现一次 `端口：<port>` 行（单/多端点、Selected/All）
+ * 均输出。仅提供这一种极简提示词模板。
  */
 object EgmClientPrompt {
 
@@ -42,7 +43,7 @@ object EgmClientPrompt {
      *
      * @param mode 保留参数以兼容旧调用；不参与输出。
      * @param addrs 实际绑定的 socket 地址串（IPv4 `host:port`）。
-     * @param port 地址串未带端口时用于拼接的端口。
+     * @param port 地址串未带端口时用于拼接的端口；同时决定单独的 `端口：<port>` 行。
      * @param path MCP 端点路径。
      * @param token Bearer token。
      */
@@ -71,6 +72,8 @@ object EgmClientPrompt {
                 endpoints.forEach { lines.add(it) }
             }
         }
+        // 单独强调一次端口（全局仅此行）；端点 URL 内仍保留端口。
+        lines.add("端口：$port")
         lines.add("Authorization: Bearer $token")
         return lines.joinToString("\n")
     }

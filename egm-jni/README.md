@@ -49,5 +49,5 @@ cargo ndk -t arm64-v8a --manifest-path egm-jni/Cargo.toml build --release
 
 ## 元数据
 
-crate 同时产出 `cdylib`（`libegm_jni.so`，JNI 加载）与 `rlib`（宿主侧复用）。版本 `0.5.2`，
+crate 同时产出 `cdylib`（`libegm_jni.so`，JNI 加载）与 `rlib`（宿主侧复用）。版本 `0.5.3`，
 许可证 Apache-2.0；JVM 单测以 `android/egm` 测试与 `bash scripts/verify.sh` 实测为准。

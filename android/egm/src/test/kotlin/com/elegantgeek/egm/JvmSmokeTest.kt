@@ -45,7 +45,7 @@ class JvmSmokeTest {
     fun jvmSmoke() {
         val builder: EgmServer.Builder = EgmServer.Builder()
         builder.name = "egm-jvm-smoke"
-        builder.version = "0.5.2"
+        builder.version = "0.5.3"
         builder.instructions = "JVM 冒烟验证"
         builder.token = "dev-token"
         builder.addTool(TestTools())
@@ -69,16 +69,18 @@ class JvmSmokeTest {
             val expectedPrompt = """
                 请帮我配置这个 MCP 服务（Streamable HTTP）：
                 端点：http://127.0.0.1:$port/mcp
+                端口：$port
                 Authorization: Bearer dev-token
             """.trimIndent()
-            check(prompt == expectedPrompt) { "Selected 提示词应恰为固定头+端点+Authorization: $prompt" }
+            check(prompt == expectedPrompt) { "Selected 提示词应恰为固定头+端点+端口+Authorization: $prompt" }
+            check(Regex("(?m)^端口：$port$").findAll(prompt).count() == 1) { "Selected 应恰有一行 端口：$port: $prompt" }
+            check(Regex("端口：").findAll(prompt).count() == 1) { "Selected 端口行应全局唯一: $prompt" }
             listOf(
                 "0.0.0.0",
                 "网络模式",
                 "可达",
                 "占位",
                 "<本机局域网 IPv4>",
-                "端口：",
                 "路径：",
                 "请求头：",
                 "Content-Type",
@@ -100,16 +102,18 @@ class JvmSmokeTest {
             val expectedAllPrompt = """
                 请帮我配置这个 MCP 服务（Streamable HTTP）：
                 端点：http://0.0.0.0:41227/mcp
+                端口：41227
                 Authorization: Bearer all-token
             """.trimIndent()
-            check(allPrompt == expectedAllPrompt) { "All 提示词应恰为固定头+0.0.0.0 端点+Authorization: $allPrompt" }
+            check(allPrompt == expectedAllPrompt) { "All 提示词应恰为固定头+0.0.0.0 端点+端口+Authorization: $allPrompt" }
+            check(Regex("(?m)^端口：41227$").findAll(allPrompt).count() == 1) { "All 应恰有一行 端口：41227: $allPrompt" }
+            check(Regex("端口：").findAll(allPrompt).count() == 1) { "All 端口行应全局唯一: $allPrompt" }
             listOf(
                 "127.0.0.1",
                 "占位",
                 "<本机局域网 IPv4>",
                 "网络模式",
                 "可达",
-                "端口：",
                 "路径：",
                 "请求头：",
                 "Content-Type",
@@ -120,6 +124,26 @@ class JvmSmokeTest {
             ).forEach { forbidden ->
                 check(!allPrompt.contains(forbidden)) { "All 提示词不应包含 '$forbidden': $allPrompt" }
             }
+
+            val multiPrompt = EgmClientPrompt.build(
+                mode = "selected",
+                addrs = listOf("127.0.0.1:39293", "192.168.1.5:39293", "127.0.0.1:39293"),
+                port = 39293,
+                path = "/mcp",
+                token = "multi-token",
+            )
+            val expectedMultiPrompt = """
+                请帮我配置这个 MCP 服务（Streamable HTTP）：
+                端点：
+                http://127.0.0.1:39293/mcp
+                http://192.168.1.5:39293/mcp
+                端口：39293
+                Authorization: Bearer multi-token
+            """.trimIndent()
+            check(multiPrompt == expectedMultiPrompt) { "Selected 多 IP 提示词应恰为固定头+多端点+端口+Authorization: $multiPrompt" }
+            check(Regex("(?m)^端口：39293$").findAll(multiPrompt).count() == 1) { "Selected 多 IP 应恰有一行 端口：39293: $multiPrompt" }
+            check(Regex("端口：").findAll(multiPrompt).count() == 1) { "Selected 多 IP 端口行应全局唯一: $multiPrompt" }
+            check(!multiPrompt.contains("0.0.0.0")) { "Selected 多 IP 不应出现 0.0.0.0: $multiPrompt" }
 
             val base = "http://127.0.0.1:$port/mcp"
 

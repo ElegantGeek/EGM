@@ -3,6 +3,45 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## 0.5.3 (2026-12-28)
+
+> **`EgmClientPrompt` 加回单独端口行**：在 0.5.2 极简三段（固定头 + 端点 + Authorization）基础上，
+> 增加单独一行 `端口：<port>`，使提示词成为极简四段；整个提示词全局只出现一次端口行（单 / 多端点、
+> `Selected` / `All` 均输出一次），端点 URL 内仍保留端口不变。仍不输出网络模式 / 可达性 / 占位 /
+> 路径 / 请求头 / `Content-Type` / `Accept` / 协议步骤等额外说明。
+
+### Changed
+
+- **`EgmClientPrompt` 四段极简输出**：
+  - 顺序固定为：固定头 `请帮我配置这个 MCP 服务（Streamable HTTP）：` → 端点（单端点写
+    `端点：http://<addr>:<port><path>`；多端点先写 `端点：` 再逐行 URL）→ 单独一行
+    `端口：<port>` → `Authorization: Bearer <token>`。
+  - `端口：<port>` 无论单 / 多端点、`Selected` / `All` 均恰好输出一次；`build(server)` 取实际
+    `status().port`（回退 `server.port`），纯函数重载取 `port` 参数。
+  - 端点 URL 内端口保留；`Selected` 只出现勾选 IP，`All` 仍只出现 `0.0.0.0`；不加入占位替换、
+    网络模式、可达性、路径块、请求头块、`Content-Type` / `Accept`、协议步骤等额外文字。
+- **测试更新**：`EgmClientPromptTest` 与 `JvmSmokeTest` 精确断言 `Selected` 单 IP / 多 IP 与
+  `All(0.0.0.0)` 均包含且仅包含一行 `端口：<port>`，其余输出保持极简。
+- **版本与同步**：SDK 升至 `0.5.3`（Rust workspace、AAR/POM 坐标、本地 maven 仅保留 0.5.3、
+  README/docs/CHANGELOG/脚本与基线同步）；`egm` skill 对齐 0.5.3 并升 `V1.5.5`（双副本同步，
+  `egs-lint` PASS）。
+- 版本口径：Rust workspace 全部 crate（`egm-core` / `egm-host` / `egm-jni`）`0.5.3`；
+  Android AAR 坐标 `com.elegantgeek.egm:egm:0.5.3`；`EgmServer.Builder.version` 默认 `0.5.3`；
+  `egm` skill `V1.5.5`。
+- 本地 maven 只保留 `0.5.3`（删除 `0.5.2` 目录并重写 metadata / 校验和），零历史版本残留。
+
+### 发布资产（0.5.3）
+
+完成 Rust 与 Android 构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
+
+- `EGM-0.5.3.aar`
+- `EGM-0.5.3-maven.zip`
+- `EGM-0.5.3-src.tar.gz`
+- `EGM-CHANGELOG-v0.5.3.md`
+- `EGM-SHA256SUMS-v0.5.3.txt`
+
+验收命令：`bash scripts/verify.sh`（纯 SDK 全量验收，FAIL=0 为通过）。
+
 ## 0.5.2 (2026-12-27)
 
 > **修复并发闸口缺口与 0.5.1 只读审查轻微项**：`session.maxConcurrent` 并发许可现在绑定到响应体
@@ -72,7 +111,7 @@
 >
 > **修复 Android 真机 Selected 模式启动失败**：`EgmServer` 生成 JNI 配置时改用显式
 > `org.json.JSONArray` 写入 `selectedIps`，避免 Android `org.json` 将 Kotlin `List`
-> 序列化成字符串导致 Rust 报 `network.selectedIps must be an array of strings`。
+> 序列化成字符串导致 Rust 报 `network.selectedIps must be an array of IP strings`。
 
 ### Changed
 
@@ -93,7 +132,7 @@
     `JSONObject.put`，改为显式构造 `JSONArray` 并逐个 `put(String)` 写入 `selectedIps`。
   - 原因：Android 系统 `org.json.JSONObject.put(String, Object)` 对 Kotlin / Java `List`
     会按 `List.toString()` 序列化成字符串，而本地 JVM `org.json` 不暴露该差异，导致真机
-    Rust 侧报 `network.selectedIps must be an array of strings`。
+    Rust 侧报 `network.selectedIps must be an array of IP strings`。
   - `All` 模式仍只写 `mode=all`，不发送 `selectedIps`。
   - 新增 `EgmServerConfigJsonTest` 回归：断言 `Selected` 单 / 多 IP（含去重保序）生成的
     `selectedIps` 为 `JSONArray` 且原始 JSON 为数组形态，`All` 不输出 `selectedIps`。

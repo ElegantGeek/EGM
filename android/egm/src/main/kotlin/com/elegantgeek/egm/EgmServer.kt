@@ -181,7 +181,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var name: String = "egm-android"
 
         /** MCP 实现版本（`serverInfo.version`）。 */
-        var version: String = "0.5.2"
+        var version: String = "0.5.3"
 
         /** 发给客户端的使用说明；可空。 */
         var instructions: String? = null

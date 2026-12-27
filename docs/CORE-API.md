@@ -1,6 +1,6 @@
 # egm-core 公共 API 参考
 
-> 包名 `egm-core`（crate 名 `egm_core`），版本 `0.5.2`，许可证 Apache-2.0。本文描述对外稳定面；
+> 包名 `egm-core`（crate 名 `egm_core`），版本 `0.5.3`，许可证 Apache-2.0。本文描述对外稳定面；
 > 内部实现细节以源码为准。网络口径：纯 IPv4，仅 `Selected` / `All` 两种模式。
 
 ## 1. 定位与边界
@@ -35,7 +35,7 @@ let reg = ToolRegistration {
     handler,
 };
 
-let mut builder = EgmServerBuilder::new("egm-embed", "0.5.2", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.5.3", "embedded server")
     .bind_addr("127.0.0.1:0") // 兼容推导为 Selected(["127.0.0.1"])
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
