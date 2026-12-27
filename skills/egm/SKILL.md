@@ -1,14 +1,14 @@
 ---
 name: egm
-description: "V1.4.3 · 仅处理 EGM 服务端 SDK（0.4.0，纯 IPv4）的接入、配置、构建与排障：Gradle/AAR 集成、@EgmTool 业务工具、Rust EgmServerBuilder、网络三模式与强制 Bearer token、状态查询、verify 验收与 HTTP 探针、JNI/原生构建排障。触发词：EGM、Elegant Geek MCP Server SDK、egm-core、egm-jni、@EgmTool、@EgmToolParam、EgmServer、EgmNetworkMode、EgmNetworks、EgmToken、Android 接入 MCP 服务端、EGM AAR 排障。仅当任务对接、开发或排查 EGM 服务端 SDK 时使用；通用 MCP 协议知识查 MCP 规范文档。"
+description: "V1.4.4 · 仅处理 EGM 服务端 SDK（0.4.0，纯 IPv4）的接入、配置、构建与排障：Gradle/AAR 集成、@EgmTool 业务工具、Rust EgmServerBuilder、网络三模式与强制 Bearer token、状态查询、verify 验收与 HTTP 探针、JNI/原生构建排障。触发词：EGM、Elegant Geek MCP Server SDK、egm-core、egm-jni、@EgmTool、@EgmToolParam、EgmServer、EgmNetworkMode、EgmNetworks、EgmToken、Android 接入 MCP 服务端、EGM AAR 排障。仅当任务对接、开发或排查 EGM 服务端 SDK 时使用；通用 MCP 协议知识查 MCP 规范文档。"
 metadata:
-  version: "1.4.3"
+  version: "1.4.4"
   category: "workflow"
   tags: "egm, mcp, sdk, android, rust, server"
   owner: "ElegantGeek"
 ---
 
-# EGM — Elegant Geek MCP Server SDK v0.4.0（skill V1.4.3）
+# EGM — Elegant Geek MCP Server SDK v0.4.0（skill V1.4.4）
 
 职责边界：纯通用 MCP Server SDK，只做 MCP 服务端能力（tools/resources/templates/prompts/completions、Streamable HTTP + stdio、IPv4 绑定/端口、强制 Bearer、Host/Origin、4MiB、并发控制、状态查询）；业务封装由宿主 App 自行实现，SDK 不内置业务工具，不绑定部署场景。
 
@@ -42,14 +42,14 @@ metadata:
 
 1. **准入与定场景**：读懂 `R/README.md` 与对应文档（协议 `docs/SPEC.md`，Rust `docs/CORE-API.md`，Android `docs/ANDROID.md`，网络 `docs/NETWORK-ACCESS.md`），核对 `V`。出口：`R`、`A` 与事实对齐。
 2. **端口（可选）**：如账号已维护 MCP 端口档案 `P`，可先查重避免冲突；未维护可跳过，本步结果不作为后续步骤前置条件。`port=0` 由系统分配，启动后从 `server.status()` 读实际端口。出口：端口确定或已留待系统分配。
-3. **Android 接入**：`A` 仓库源加 `maven { url = uri("<R>/android/maven") }`，依赖 `com.elegantgeek.egm:egm:$V`（或 `files("libs/egm-0.4.0.aar")`）；核对 minSdk ≥ 24、compileSdk 35、JDK 17、`abiFilters += "arm64-v8a"`、merged manifest 含 `INTERNET`。出口：工程可编译。
+3. **Android 接入**：`A` 仓库源加 `maven { url = uri("<R>/android/maven") }`，依赖 `com.elegantgeek.egm:egm:$V`（或 `files("libs/egm-0.4.0.aar")`）；`R/android/maven` 为空（fresh clone）先按步 9 构建发布，或直接用 `R/dist/EGM-0.4.0.aar` / 本地 AAR；用本地 AAR 时 POM 不生效，必须显式加 `kotlin-stdlib` 与 `kotlin-reflect:2.4.20`；核对 minSdk ≥ 24、compileSdk 35、JDK 17、`abiFilters += "arm64-v8a"`、merged manifest 含 `INTERNET`。出口：工程可编译。
 4. **宿主嵌入**：在宿主 App 自身进程（需要暴露 MCP 服务的那个进程）装配并启动；多进程 App 只在目标进程拉一次，进程判定、单例 / 防重复、保活与生命周期由宿主自行实现。SDK 不绑定部署场景，也不提供进程判断或单例辅助类型；token 不 hardcode、不写日志，提示词由宿主自行拼装。出口：服务在宿主进程内按需启停。
 5. **写业务工具**：宿主类写 `@EgmTool(name, title, description, readOnly, …)` + `@EgmToolParam(description, required)`；返回值按工具结果契约映射；禁 `suspend`/`vararg`；工具名同服务唯一；回调在工作线程，必须线程安全；改工具/描述须重启服务生效。出口：`tools/list` 可见且可调用。
 6. **装配与启停**：`EgmServer.Builder().apply { name; version; instructions; token; networkMode; port; path; taskEnabled; maxConcurrent; shutdownTimeoutMs; addTool(...) }.build()`；`build()` 非法抛 `EgmException`（端口越界、path 空/非 `/` 开头、Selected 填非 IPv4 字面量、并发/超时非正）；`start()/stop()/destroy()` 阻塞，禁主线程 → 后台线程 / IO 协程，UI 刷新回主线程；退出调 `destroy()`；运行状态读 `server.status()`。出口：服务可起停且读到地址与 token。
 7. **Rust 侧**：`EgmServerBuilder::new(name, version, instructions)` → `register_tool/resource/template/prompt/completion` → `build()` → `serve_stdio` / `serve_http` / `start_http` → `RunningServer::{addr, port, addrs, status_json, wait, shutdown}`；配置项见 `R/egm-core/src/config.rs` 与源码；CLI / 启动入口由宿主实现。出口：编译并跑通。
 8. **配置与安全**：token 只从运行配置 / `server.bearerToken` 取，不写死、不写日志；UI 只展示 `EgmToken.mask(...)` 脱敏值，复制为用户主动操作；`all` 模式必须在 UI/文档给风险提示并评估缓解；配置 path/Origin 白名单；并发闸门限并发。出口：配置项逐项确认。
 9. **构建打包（改 EGM 仓库 / 出 SDK 产物时）**：Rust `cargo build --workspace --offline`、`cargo test --workspace --offline`、`cargo doc --workspace --no-deps --offline`、`cargo clippy --workspace --offline --all-targets`、`cargo ndk -t arm64-v8a --release build -p egm-jni`、`cd R/android && ./build-rust.sh`；Gradle `:egm:testDebugUnitTest`、`:egm:assembleRelease`、`:egm:publishReleasePublicationToMavenRepository`；发布集 `bash R/scripts/package-release.sh` 生成到 `R/dist/`（`EGM-0.4.0.aar` / `EGM-0.4.0-maven.zip` / `EGM-0.4.0-src.tar.gz` / `EGM-CHANGELOG-v0.4.0.md` / `EGM-SHA256SUMS-v0.4.0.txt`）；宿主接入只跑宿主自身 Gradle 构建。出口：产物落盘。
-10. **验证探测**：改仓库或验收 SDK → `bash R/scripts/verify.sh`（纯 SDK 全量验收，要求 FAIL=0，另可 `cargo test`/`clippy`/`doc`）；接入探针：必须 `Content-Type: application/json`、`Accept` 同时含 `application/json` 与 `text/event-stream`、`Authorization: Bearer <token>`、initialize 后带 `Mcp-Session-Id`；顺序 initialize → `tools/list` → 成功调用（原生 `CallToolResult`）→ 失败调用（`isError:true`）；stdio 响应可能乱序，按 JSON-RPC `id` 关联；未真机实测项标注。出口：结果与预期一致。
+10. **验证探测**：改仓库或验收 SDK → `bash R/scripts/verify.sh`（纯 SDK 全量验收，要求 FAIL=0，另可 `cargo test`/`clippy`/`doc`；脚本自动读 `R/skills/egm/SKILL.md` 版本，无需手改常量）；接入探针：必须 `Content-Type: application/json`、`Accept` 同时含 `application/json` 与 `text/event-stream`、`Authorization: Bearer <token>`、initialize 后带 `Mcp-Session-Id`；HTTP 响应为 `text/event-stream`（SSE），首个事件可能是仅含空 `data:` + `id`/`retry` 的预热事件，客户端须按 SSE 聚合连续 `data:` 行、跳过空事件再解析 JSON-RPC；顺序 initialize → `tools/list` → 成功调用（原生 `CallToolResult`）→ 失败调用（`isError:true`）；stdio 响应可能乱序，按 JSON-RPC `id` 关联；未真机实测项标注。出口：结果与预期一致。
 11. **排障**：按下方坑表定位；未命中 → 查 `R/docs/` 与源码再验证；结论区分已确认 / 推测 / 未查完。出口：根因 + 修法 + 复验。
 12. **交付**：报改动文件、使用的 `V` 与产物、可选端口档案 `P` 的变更、已跑命令与结果、未实测项；改过本 skill 一并说明。出口：用户可照单复现。
 
@@ -95,6 +95,7 @@ curl -sS -X POST "http://<addr>:<port>/mcp" \
 | `start failed: … Operation not permitted` | 缺 `INTERNET` 权限 | 核对 merged manifest（AAR 已合并，集成 AAR 也查合并结果） |
 | 其他机型 `UnsatisfiedLinkError` | 仅内置 `arm64-v8a` | `build-rust.sh` 的 ABIS 参数追加并交叉编译，宿主 `abiFilters` 同步 |
 | HTTP 406 | `Accept` 少了 `application/json` 或 `text/event-stream` | 两者都带 |
+| 探针解析失败 / 响应看似空事件 | HTTP 响应是 SSE，首个事件可能是仅含空 `data:` + `id`/`retry` 的预热事件 | 按 SSE 聚合 `data:` 行、跳过空事件，取 JSON-RPC 事件 |
 | HTTP 401 / 403 / 503 | token 缺失 / 错误；策略拒绝；未就绪 | `Authorization: Bearer <token>`，取 `server.bearerToken` 或显式配置 |
 | 严格客户端 400 | 缺 `_meta` / `Mcp-Name` / `Mcp-Session-Id` 等头 | 按客户端要求补头，initialize 后带 `Mcp-Session-Id` |
 | 注册报错 / 调用类型错 | 重名；`suspend`/`vararg`；形参类型不支持；类型不匹配 | 唯一工具名；改普通阻塞方法；用支持类型；看异常里的工具/参数/期望/实际类型 |

@@ -53,6 +53,7 @@
 - HTTP：`Content-Type: application/json`；`Accept` 必须同时含 `application/json` 与
   `text/event-stream`（否则 406）；鉴权头 `Authorization: Bearer <token>`。
 - 会话：`Mcp-Session-Id` 由服务端在 initialize 响应回传，后续请求携带。
+- HTTP 响应为 `text/event-stream`（SSE）：首个事件可能是仅含空 `data:` 与 `id` / `retry` 的预热事件，客户端须按 SSE 聚合连续 `data:` 行、跳过空事件后再解析 JSON-RPC。
 - stdio：响应可能并发乱序，客户端 MUST 按 JSON-RPC `id` 关联请求 / 响应。
 - HTTP 请求不接受批量 JSON-RPC 数组。
 

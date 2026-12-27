@@ -24,7 +24,8 @@ done
 
 # ---------- 0.4.0 基线快照（2026-12-25 纯 SDK 重建） ----------
 VERSION="0.4.0"
-SKILL_VERSION="1.4.1"
+SKILL_VERSION="$(sed -n 's/^  version: "\(.*\)"/\1/p' skills/egm/SKILL.md | head -1)"
+[ -n "$SKILL_VERSION" ] || { echo "ERROR: 无法从 skills/egm/SKILL.md 读取 version" >&2; exit 2; }
 BASE_AAR_SIZE=2582889
 BASE_AAR_SHA="401dd52342fbd7809a0969a4f40fc1e4b378fd5332992d7bb48c297a858195c8"
 BASE_POM_SIZE=1087
