@@ -323,6 +323,18 @@ else
     bad "maven-metadata.xml 缺失"
   fi
 
+  EXTRA_MVN="$(find android/maven/com/elegantgeek/egm/egm -mindepth 1 -maxdepth 1 -type d ! -name "$VERSION" -printf '%f ' 2>/dev/null || true)"
+  if [ -z "$EXTRA_MVN" ]; then
+    ok "maven 目录仅含当前版本 $VERSION（无历史版本残留）"
+  else
+    bad "maven 目录含历史版本残留: $EXTRA_MVN"
+  fi
+  if [ -f "$MVN_META" ] && [ "$(grep -c '<version>' "$MVN_META" || true)" -eq 1 ]; then
+    ok "maven-metadata versions 仅含当前版本 $VERSION"
+  else
+    bad "maven-metadata versions 含历史版本或缺失"
+  fi
+
   verify_checksum_file() { # $1=file $2=sumfile $3=algo $4=label
     local file="$1" sumfile="$2" algo="$3" label="$4"
     [ -f "$sumfile" ] || { bad "$label 缺校验和文件 $(basename "$sumfile")"; return 1; }

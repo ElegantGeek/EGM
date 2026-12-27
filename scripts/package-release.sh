@@ -27,6 +27,15 @@ for ext in .md5 .sha1 .sha256 .sha512; do
   [ -f "$MVN_VER/egm-$VERSION.aar$ext" ] || { echo "ERROR: 缺少校验和: $MVN_VER/egm-$VERSION.aar$ext" >&2; exit 1; }
   [ -f "$MVN_VER/egm-$VERSION.pom$ext" ] || { echo "ERROR: 缺少校验和: $MVN_VER/egm-$VERSION.pom$ext" >&2; exit 1; }
 done
+EXTRA_MVN="$(find "$MVN_BASE" -mindepth 1 -maxdepth 1 -type d ! -name "$VERSION" -printf '%f ' 2>/dev/null || true)"
+if [ -n "$EXTRA_MVN" ]; then
+  echo "ERROR: 本地 maven 存在历史版本残留，拒绝打包: $EXTRA_MVN" >&2
+  exit 1
+fi
+if [ "$(grep -c '<version>' "$MVN_BASE/maven-metadata.xml" || true)" -ne 1 ]; then
+  echo "ERROR: maven-metadata.xml 的 versions 必须仅含当前版本 $VERSION" >&2
+  exit 1
+fi
 
 rm -rf "$DIST"
 mkdir -p "$DIST"
