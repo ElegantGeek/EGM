@@ -7,7 +7,7 @@ SDK 只提供标准 MCP 服务端能力与基础宿主件，**不内置任何业
 - 协议底座：官方 Rust SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) 3.x（server 侧），
   不自研 JSON-RPC / Schema / 传输，不 fork rmcp。
 - 形态：Rust workspace（`egm-core` / `egm-host` / `egm-jni`）+ Kotlin AAR（`com.elegantgeek.egm:egm`）。
-- 许可证：Apache-2.0；当前版本 `0.5.1`（Rust crate / Android AAR 同版本；`egm` skill `V1.5.1`）。
+- 许可证：Apache-2.0；当前版本 `0.5.2`（Rust crate / Android AAR 同版本；`egm` skill `V1.5.3`）。
 - 网络口径：纯 IPv4；只保留 `Selected(ips)` / `All` 两种模式，默认 `Selected(["127.0.0.1"])`；强制 Bearer 鉴权。
 
 ## 仓库结构
@@ -30,7 +30,7 @@ EGM/
 
 ```toml
 [dependencies]
-egm-core = { path = "egm-core", version = "0.5.1" }
+egm-core = { path = "egm-core", version = "0.5.2" }
 ```
 
 ### Android（本地 maven / Maven 坐标）
@@ -38,12 +38,12 @@ egm-core = { path = "egm-core", version = "0.5.1" }
 ```kotlin
 // 模块依赖（发布坐标）
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.5.1")
+    implementation("com.elegantgeek.egm:egm:0.5.2")
 }
 
 // 或直接引用本地 AAR
 dependencies {
-    implementation(files("libs/egm-0.5.1.aar"))
+    implementation(files("libs/egm-0.5.2.aar"))
 }
 ```
 
@@ -81,7 +81,7 @@ async fn main() -> anyhow::Result<()> {
         handler,
     };
 
-    let mut builder = EgmServerBuilder::new("egm-embed", "0.5.1", "embedded MCP server")
+    let mut builder = EgmServerBuilder::new("egm-embed", "0.5.2", "embedded MCP server")
         .bind_addr("127.0.0.1:0") // 兼容推导为 Selected(["127.0.0.1"])
         .bearer_token("egm_local_token");
     builder.register_tool(reg)?;
@@ -144,26 +144,26 @@ bash scripts/verify.sh --skip-android   # 仅 Rust 侧
 ```
 
 > 测试计数、产物大小与校验和以 `bash scripts/verify.sh` 实测输出为准，本文件不写死。
-> 0.5.1 **尚未在真机实测**；真机连通与强制 token 真机链路尚未验证。
+> 0.5.2 **尚未在真机实测**；真机连通与强制 token 真机链路尚未验证。
 
 ## 版本与发布
 
-- 当前版本：SDK `0.5.1`（Rust workspace `egm-core` / `egm-host` / `egm-jni`、Android AAR `com.elegantgeek.egm:egm:0.5.1`）；`egm` skill `V1.5.1`（`skills/egm/SKILL.md`）。
+- 当前版本：SDK `0.5.2`（Rust workspace `egm-core` / `egm-host` / `egm-jni`、Android AAR `com.elegantgeek.egm:egm:0.5.2`）；`egm` skill `V1.5.3`（`skills/egm/SKILL.md`）。
 - 仓库：<https://github.com/ElegantGeek/EGM>（main）
-- 已发布最新：[v0.5.1 · EGM 0.5.1](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.1)（纯 MCP Server SDK；资产 `EGM-0.5.1.aar`、`EGM-0.5.1-maven.zip`、`EGM-0.5.1-src.tar.gz`、`EGM-CHANGELOG-v0.5.1.md`、`EGM-SHA256SUMS-v0.5.1.txt`）。
-- 历史发布：[v0.5.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.0)、[v0.4.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.4.0)、[v0.3.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.3.0)、[v0.2.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.2.0)、[v0.1.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.1.0)。
+- 已发布最新：[v0.5.2 · EGM 0.5.2](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.2)（纯 MCP Server SDK；资产 `EGM-0.5.2.aar`、`EGM-0.5.2-maven.zip`、`EGM-0.5.2-src.tar.gz`、`EGM-CHANGELOG-v0.5.2.md`、`EGM-SHA256SUMS-v0.5.2.txt`）。
+- 历史发布：[v0.5.1](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.1)、[v0.5.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.0)、[v0.4.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.4.0)、[v0.3.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.3.0)、[v0.2.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.2.0)、[v0.1.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.1.0)。
 
-## 发布资产（0.5.1）
+## 发布资产（0.5.2）
 
 发布集为纯 SDK，不含应用安装包、示例工程或 UI；完成构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
 
 | 资产 | 说明 |
 | --- | --- |
-| `EGM-0.5.1.aar` | Android SDK AAR |
-| `EGM-0.5.1-maven.zip` | 本地 maven 0.5.1 仓库产物（AAR + POM + 校验和 + metadata） |
-| `EGM-0.5.1-src.tar.gz` | 源码包（单一根 `EGM/`） |
-| `EGM-CHANGELOG-v0.5.1.md` | 本版发布说明 |
-| `EGM-SHA256SUMS-v0.5.1.txt` | 校验单（覆盖上列除自身外 4 件） |
+| `EGM-0.5.2.aar` | Android SDK AAR |
+| `EGM-0.5.2-maven.zip` | 本地 maven 0.5.2 仓库产物（AAR + POM + 校验和 + metadata） |
+| `EGM-0.5.2-src.tar.gz` | 源码包（单一根 `EGM/`） |
+| `EGM-CHANGELOG-v0.5.2.md` | 本版发布说明 |
+| `EGM-SHA256SUMS-v0.5.2.txt` | 校验单（覆盖上列除自身外 4 件） |
 
 ## 文档索引
 

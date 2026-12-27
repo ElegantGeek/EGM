@@ -213,12 +213,16 @@ fn create_impl(
     Ok(inst)
 }
 
-fn register_tool_impl(env: &mut JNIEnv, handle: jlong, descriptor: JString) -> Result<(), String> {
-    let inst = inst_from_handle(handle)?;
-    let desc_str: String = String::from(env.get_string(&descriptor).map_err(|e| e.to_string())?);
-    let desc: Value =
-        serde_json::from_str(&desc_str).map_err(|e| format!("descriptor json: {e}"))?;
+struct ToolDescriptor {
+    name: String,
+    title: Option<String>,
+    description: String,
+    input_schema: Value,
+    output_schema: Option<Value>,
+    annotations: Option<Value>,
+}
 
+fn parse_tool_descriptor(desc: &Value) -> Result<ToolDescriptor, String> {
     let name = desc
         .get("name")
         .and_then(Value::as_str)
@@ -240,6 +244,29 @@ fn register_tool_impl(env: &mut JNIEnv, handle: jlong, descriptor: JString) -> R
         .unwrap_or_else(|| json!({ "type": "object" }));
     let output_schema = desc.get("outputSchema").filter(|v| !v.is_null()).cloned();
     let annotations = desc.get("annotations").filter(|v| !v.is_null()).cloned();
+    Ok(ToolDescriptor {
+        name,
+        title,
+        description,
+        input_schema,
+        output_schema,
+        annotations,
+    })
+}
+
+fn register_tool_impl(env: &mut JNIEnv, handle: jlong, descriptor: JString) -> Result<(), String> {
+    let inst = inst_from_handle(handle)?;
+    let desc_str: String = String::from(env.get_string(&descriptor).map_err(|e| e.to_string())?);
+    let desc: Value =
+        serde_json::from_str(&desc_str).map_err(|e| format!("descriptor json: {e}"))?;
+    let ToolDescriptor {
+        name,
+        title,
+        description,
+        input_schema,
+        output_schema,
+        annotations,
+    } = parse_tool_descriptor(&desc)?;
 
     let weak = Arc::downgrade(&inst);
     let name_h = name.clone();
@@ -265,14 +292,16 @@ fn register_tool_impl(env: &mut JNIEnv, handle: jlong, descriptor: JString) -> R
     };
 
     let mut g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
-    g.registered.push(reg.name.clone());
+    let tool_name = reg.name.clone();
     let builder = g.builder.as_mut().ok_or("instance already started")?;
     builder.register_tool(reg).map_err(|e| e.to_string())?;
+    // 登记成功后才写入状态列表，失败不留下幽灵名称。
+    g.registered.push(tool_name);
     Ok(())
 }
 
 fn start_impl(inst: &Arc<Instance>) -> Result<(), String> {
-    let server = {
+    let (server, builder_backup) = {
         let mut g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
         if g.destroyed {
             return Err("instance destroyed".to_string());
@@ -280,57 +309,118 @@ fn start_impl(inst: &Arc<Instance>) -> Result<(), String> {
         if g.running.is_some() {
             return Ok(());
         }
-        g.builder.take().ok_or("builder already consumed")?.build()
+        let builder = g.builder.take().ok_or("builder already consumed")?;
+        let backup = builder.clone();
+        let server = builder.build();
+        (server, backup)
     };
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("egm-jni-worker")
         .build()
-        .map_err(|e| e.to_string())?;
+    {
+        Ok(rt) => Arc::new(rt),
+        Err(e) => {
+            if let Ok(mut g) = inst.inner.lock() {
+                if !g.destroyed && g.builder.is_none() {
+                    g.builder = Some(builder_backup);
+                }
+            }
+            return Err(e.to_string());
+        }
+    };
 
     let running_slot = Arc::new(Mutex::new(None::<RunningServer>));
     let err_slot = Arc::new(Mutex::new(None::<String>));
-    {
+    let join = {
         let slot = running_slot.clone();
         let err = err_slot.clone();
-        let join = runtime.spawn(async move {
+        runtime.spawn(async move {
             match server.start_http().await {
                 Ok(r) => *slot.lock().unwrap() = Some(r),
                 Err(e) => *err.lock().unwrap() = Some(e.to_string()),
             }
-        });
+        })
+    };
+    {
         let mut g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
-        g.runtime = Some(Arc::new(runtime));
+        if g.destroyed {
+            drop(g);
+            join.abort();
+            let _ = runtime.block_on(join);
+            return Err("instance destroyed".to_string());
+        }
+        g.runtime = Some(runtime.clone());
         g.join = Some(join);
     }
 
     // 轮询等待监听就绪（上限 ~5s）。
+    let mut failure: Option<String> = None;
+    let mut ready = false;
     for _ in 0..250 {
         if let Some(e) = err_slot
             .lock()
             .map_err(|_| "lock poisoned".to_string())?
             .clone()
         {
-            return Err(e);
+            failure = Some(e);
+            break;
         }
         if running_slot
             .lock()
             .map_err(|_| "lock poisoned".to_string())?
             .is_some()
         {
+            ready = true;
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    if failure.is_none() && !ready {
+        failure = Some("server did not become ready in time".to_string());
+    }
 
-    let mut g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
-    g.running = running_slot
-        .lock()
-        .map_err(|_| "lock poisoned".to_string())?
-        .take();
-    if g.running.is_none() {
-        return Err("server did not become ready in time".to_string());
+    if failure.is_none() {
+        let mut g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        if g.destroyed {
+            failure = Some("instance destroyed".to_string());
+        } else {
+            let running = running_slot
+                .lock()
+                .map_err(|_| "lock poisoned".to_string())?
+                .take();
+            if let Some(running) = running {
+                g.running = Some(running);
+                return Ok(());
+            }
+            failure = Some("server did not become ready in time".to_string());
+        }
+    }
+
+    if let Some(err) = failure {
+        let (rt_opt, join_opt) = {
+            let mut g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+            let rt = g.runtime.take();
+            let j = g.join.take();
+            if !g.destroyed && g.builder.is_none() {
+                g.builder = Some(builder_backup);
+            }
+            (rt, j)
+        };
+        if let Some(j) = join_opt {
+            j.abort();
+            if let Some(rt) = rt_opt.as_ref() {
+                let _ = rt.block_on(j);
+            }
+        }
+        if let Some(mut late) = running_slot.lock().ok().and_then(|mut s| s.take()) {
+            let rt = rt_opt.as_ref().unwrap_or(&runtime);
+            let _ = rt.block_on(async { late.shutdown().await });
+        }
+        drop(rt_opt);
+        drop(runtime);
+        return Err(err);
     }
     Ok(())
 }
@@ -338,7 +428,7 @@ fn start_impl(inst: &Arc<Instance>) -> Result<(), String> {
 fn stop_impl(inst: &Arc<Instance>) -> Result<(), String> {
     let (runtime, running, join) = {
         let mut g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
-        (g.runtime.clone(), g.running.take(), g.join.take())
+        (g.runtime.take(), g.running.take(), g.join.take())
     };
     if let Some(mut running) = running {
         if let Some(rt) = &runtime {
@@ -399,10 +489,18 @@ pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_create(
         match create_impl(&mut env, config, callback) {
             Ok(inst) => {
                 let handle = Arc::as_ptr(&inst) as jlong;
-                if let Ok(mut live) = LIVE.lock() {
-                    live.insert(handle, inst);
+                match LIVE.lock() {
+                    Ok(mut live) => {
+                        live.insert(handle, inst);
+                        handle
+                    }
+                    Err(_) => {
+                        // 锁中毒时绝不能返回未登记句柄（调用方无法 destroy，GlobalRef 泄漏）。
+                        drop(inst);
+                        throw_new(&mut env, "live-set lock poisoned");
+                        0
+                    }
                 }
-                handle
             }
             Err(e) => {
                 throw_new(&mut env, &e);
@@ -524,4 +622,69 @@ pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_destroy(
         // `inst` 在此 drop，释放最后一个 Arc 与 GlobalRef；
         // 实例已从存活表移除，不再有并发查表能拿到它。
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_payload_maps_valid_json_null_and_plain_text() {
+        assert_eq!(parse_payload("").unwrap(), Value::Null);
+        assert_eq!(parse_payload("null").unwrap(), Value::Null);
+        assert_eq!(parse_payload(r#"{"a":1}"#).unwrap(), json!({"a": 1}));
+        assert_eq!(
+            parse_payload("plain text").unwrap(),
+            json!({"text": "plain text"})
+        );
+    }
+
+    #[test]
+    fn kotlin_payload_to_call_tool_result_contract() {
+        let structured = to_call_tool_result(parse_payload(r#"{"a":1}"#).unwrap());
+        let sj = serde_json::to_value(&structured).unwrap();
+        assert_eq!(sj["structuredContent"]["a"], 1);
+
+        let text_obj = to_call_tool_result(parse_payload("hello").unwrap());
+        let tj = serde_json::to_value(&text_obj).unwrap();
+        assert_eq!(tj["structuredContent"]["text"], "hello");
+
+        let text = to_call_tool_result(Value::String("hello".into()));
+        let tj = serde_json::to_value(&text).unwrap();
+        assert_eq!(tj["content"][0]["text"], "hello");
+        assert!(tj.get("structuredContent").is_none());
+
+        let scalar = to_call_tool_result(parse_payload("42").unwrap());
+        let cj = serde_json::to_value(&scalar).unwrap();
+        assert_eq!(cj["content"][0]["text"], "42");
+
+        let empty = to_call_tool_result(Value::Null);
+        let ej = serde_json::to_value(&empty).unwrap();
+        assert_eq!(ej["content"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn parse_tool_descriptor_defaults_and_required_name() {
+        assert!(parse_tool_descriptor(&json!({})).is_err());
+        let d = parse_tool_descriptor(&json!({
+            "name": "demo_add",
+            "title": "",
+            "description": "加法",
+            "inputSchema": {"type": "object"},
+            "outputSchema": null,
+            "annotations": {"readOnlyHint": true}
+        }))
+        .unwrap();
+        assert_eq!(d.name, "demo_add");
+        assert_eq!(d.title, None);
+        assert_eq!(d.description, "加法");
+        assert_eq!(d.input_schema["type"], "object");
+        assert_eq!(d.output_schema, None);
+        assert_eq!(d.annotations.unwrap()["readOnlyHint"], true);
+
+        let minimal = parse_tool_descriptor(&json!({"name": "minimal"})).unwrap();
+        assert_eq!(minimal.input_schema, json!({"type": "object"}));
+        assert_eq!(minimal.description, "");
+    }
 }

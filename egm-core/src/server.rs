@@ -29,10 +29,13 @@ use crate::registry::{
 };
 
 /// EGM 服务器构造器。
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct EgmServerBuilder {
     config: EgmConfig,
     registry: SharedRegistry,
+    /// 是否已显式设置过网络配置（`network` / `listen_all` / `listen_selected` / JSON `network`）；
+    /// 显式设置后，后续 `bind_addr` 只更新兼容地址/端口，不覆盖网络模式。
+    network_explicit: bool,
 }
 
 /// 将 `host:port` 拆成 `(host, port)`；仅当恰好一个冒号时拆分，否则返回 `None`。
@@ -63,6 +66,7 @@ impl EgmServerBuilder {
                 ..EgmConfig::default()
             },
             registry: SharedRegistry::new(),
+            network_explicit: false,
         }
     }
 
@@ -75,8 +79,9 @@ impl EgmServerBuilder {
 
     /// 设置 HTTP 绑定地址（`host:port`，仅 IPv4；支持 `localhost:7310` 与 `127.0.0.1:7310`）。
     /// 无法解析时保留 host 原值、port=0；IPv6 字面量（裸写或带方括号）不解析为绑定地址。
-    /// 同时按旧地址推导网络模式：`127.0.0.1`/`localhost` → `selected` + `["127.0.0.1"]`，
-    /// `0.0.0.0` → `all`，其余具体 IPv4 → `selected` + `[该地址]`。
+    /// 仅当尚未显式设置网络配置时，按旧地址兼容推导网络模式：`127.0.0.1`/`localhost` →
+    /// `selected` + `["127.0.0.1"]`，`0.0.0.0` → `all`，其余具体 IPv4 → `selected` + `[该地址]`；
+    /// 已调用 `network` / `listen_all` / `listen_selected` 或 JSON 已含 `network` 时，网络配置不被覆盖。
     pub fn bind_addr(mut self, addr: impl Into<String>) -> Self {
         let addr = addr.into();
         if let Some((host, port)) = split_host_port(&addr) {
@@ -86,7 +91,9 @@ impl EgmServerBuilder {
             self.config.bind_address = addr;
             self.config.bind_port = 0;
         }
-        self.config.network = NetworkConfig::from_legacy_address(&self.config.bind_address);
+        if !self.network_explicit {
+            self.config.network = NetworkConfig::from_legacy_address(&self.config.bind_address);
+        }
         self
     }
 
@@ -96,6 +103,7 @@ impl EgmServerBuilder {
             network.selected_ips.clear();
         }
         self.config.network = network;
+        self.network_explicit = true;
         self
     }
 
@@ -105,6 +113,7 @@ impl EgmServerBuilder {
             mode: NetworkMode::All,
             selected_ips: Vec::new(),
         };
+        self.network_explicit = true;
         self
     }
 
@@ -119,6 +128,7 @@ impl EgmServerBuilder {
             mode: NetworkMode::Selected,
             selected_ips: ips.into_iter().map(Into::into).collect(),
         };
+        self.network_explicit = true;
         self
     }
 
@@ -131,9 +141,12 @@ impl EgmServerBuilder {
     /// 从 SPEC §10 JSON 配置构造构造器。
     pub fn from_config_json(json: &str) -> anyhow::Result<Self> {
         let config = EgmConfig::from_json_str(json)?;
+        let root: Value = serde_json::from_str(json)?;
+        let network_explicit = root.get("network").is_some();
         Ok(Self {
             config,
             registry: SharedRegistry::new(),
+            network_explicit,
         })
     }
 
@@ -449,53 +462,53 @@ mod tests {
 
     #[test]
     fn bind_addr_parses_host_port_and_rejects_ipv6() {
-        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("127.0.0.1:0");
+        let b = EgmServerBuilder::new("t", "0.5.2", "d").bind_addr("127.0.0.1:0");
         assert_eq!(b.config.bind_address, "127.0.0.1");
         assert_eq!(b.config.bind_port, 0);
 
-        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("localhost:7310");
+        let b = EgmServerBuilder::new("t", "0.5.2", "d").bind_addr("localhost:7310");
         assert_eq!(b.config.bind_address, "localhost");
         assert_eq!(b.config.bind_port, 7310);
 
         // 方括号 / 裸 IPv6 不得解析成有效绑定：保持原文、port=0。
-        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("[::1]:8080");
+        let b = EgmServerBuilder::new("t", "0.5.2", "d").bind_addr("[::1]:8080");
         assert_eq!(b.config.bind_address, "[::1]:8080");
         assert_eq!(b.config.bind_port, 0);
-        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("::1");
+        let b = EgmServerBuilder::new("t", "0.5.2", "d").bind_addr("::1");
         assert_eq!(b.config.bind_address, "::1");
         assert_eq!(b.config.bind_port, 0);
     }
 
     #[test]
     fn bind_addr_invalid_keeps_host_port_zero() {
-        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("bad:port:80");
+        let b = EgmServerBuilder::new("t", "0.5.2", "d").bind_addr("bad:port:80");
         assert_eq!(b.config.bind_address, "bad:port:80");
         assert_eq!(b.config.bind_port, 0);
 
-        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("127.0.0.1:abc");
+        let b = EgmServerBuilder::new("t", "0.5.2", "d").bind_addr("127.0.0.1:abc");
         assert_eq!(b.config.bind_address, "127.0.0.1");
         assert_eq!(b.config.bind_port, 0);
     }
 
     #[test]
     fn bind_addr_derives_network_mode() {
-        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("127.0.0.1:0");
+        let b = EgmServerBuilder::new("t", "0.5.2", "d").bind_addr("127.0.0.1:0");
         assert_eq!(b.config.network.mode, NetworkMode::Selected);
         assert_eq!(b.config.network.selected_ips, vec!["127.0.0.1".to_string()]);
-        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("localhost:7310");
+        let b = EgmServerBuilder::new("t", "0.5.2", "d").bind_addr("localhost:7310");
         assert_eq!(b.config.network.mode, NetworkMode::Selected);
         assert_eq!(b.config.network.selected_ips, vec!["127.0.0.1".to_string()]);
-        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("0.0.0.0:7310");
+        let b = EgmServerBuilder::new("t", "0.5.2", "d").bind_addr("0.0.0.0:7310");
         assert_eq!(b.config.network.mode, NetworkMode::All);
         assert!(b.config.network.selected_ips.is_empty());
-        let b = EgmServerBuilder::new("t", "0.5.1", "d").bind_addr("192.168.1.5:7310");
+        let b = EgmServerBuilder::new("t", "0.5.2", "d").bind_addr("192.168.1.5:7310");
         assert_eq!(b.config.network.mode, NetworkMode::Selected);
         assert_eq!(
             b.config.network.selected_ips,
             vec!["192.168.1.5".to_string()]
         );
         // 默认构造器 = Selected(["127.0.0.1"])，不再存在独立 Loopback 模式。
-        let b = EgmServerBuilder::new("t", "0.5.1", "d");
+        let b = EgmServerBuilder::new("t", "0.5.2", "d");
         assert_eq!(b.config.network.mode, NetworkMode::Selected);
         assert_eq!(b.config.network.selected_ips, vec!["127.0.0.1".to_string()]);
     }
@@ -525,9 +538,51 @@ mod tests {
         resp.lines().next().unwrap_or_default()
     }
 
+    fn header_value(resp: &str, name: &str) -> Option<String> {
+        let head = resp.split("\r\n\r\n").next().unwrap_or(resp);
+        head.lines().skip(1).find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            if k.trim().eq_ignore_ascii_case(name) {
+                Some(v.trim().to_string())
+            } else {
+                None
+            }
+        })
+    }
+
+    /// 原生 HTTP/1.1 交换（测试用）：支持自定义附加头，读取完整响应（SSE 到 EOF）。
+    fn http_exchange(
+        connect: &str,
+        host: &str,
+        path: &str,
+        token: Option<&str>,
+        extra_headers: &[(&str, &str)],
+        body: &str,
+    ) -> String {
+        use std::io::{Read, Write};
+        let mut req = format!(
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nConnection: close\r\n"
+        );
+        if let Some(t) = token {
+            req.push_str(&format!("Authorization: Bearer {t}\r\n"));
+        }
+        for (k, v) in extra_headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        req.push_str(&format!("Content-Length: {}\r\n\r\n{}", body.len(), body));
+        let mut stream = std::net::TcpStream::connect(connect).expect("connect");
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        let _ = stream.read_to_string(&mut resp);
+        resp
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_default_selected_binds_only_loopback_and_enforces_token_and_host() {
-        let server = EgmServerBuilder::new("t", "0.5.1", "d")
+        let server = EgmServerBuilder::new("t", "0.5.2", "d")
             .bearer_token("test-token")
             .build();
         let mut running = server.start_http().await.unwrap();
@@ -602,7 +657,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_selected_binds_only_selected_ips_dedup_without_auto_loopback() {
-        let server = EgmServerBuilder::new("t", "0.5.1", "d")
+        let server = EgmServerBuilder::new("t", "0.5.2", "d")
             .bearer_token("test-token")
             .listen_selected(["127.0.0.2", "127.0.0.2"])
             .build();
@@ -651,7 +706,7 @@ mod tests {
         running.shutdown().await;
 
         // 空 selected 报错，不再退化为仅回环。
-        let server = EgmServerBuilder::new("t", "0.5.1", "d")
+        let server = EgmServerBuilder::new("t", "0.5.2", "d")
             .bearer_token("test-token")
             .listen_selected(Vec::<String>::new())
             .build();
@@ -661,7 +716,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_all_mode_binds_unspecified_and_serves() {
-        let server = EgmServerBuilder::new("t", "0.5.1", "d")
+        let server = EgmServerBuilder::new("t", "0.5.2", "d")
             .bearer_token("test-token")
             .listen_all()
             .build();
@@ -710,7 +765,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_auto_generates_token_when_missing_or_blank() {
         for blank in [None, Some("   ")] {
-            let mut builder = EgmServerBuilder::new("t", "0.5.1", "d");
+            let mut builder = EgmServerBuilder::new("t", "0.5.2", "d");
             if let Some(t) = blank {
                 builder = builder.bearer_token(t);
             }
@@ -750,14 +805,14 @@ mod tests {
 
     #[tokio::test]
     async fn start_http_rejects_invalid_or_unbindable_selected_ip() {
-        let server = EgmServerBuilder::new("t", "0.5.1", "d")
+        let server = EgmServerBuilder::new("t", "0.5.2", "d")
             .bearer_token("t")
             .listen_selected(["0.0.0.0"])
             .build();
         let err = server.start_http().await.err().expect("应拒绝 0.0.0.0");
         assert!(err.to_string().contains("unspecified"), "err={err}");
 
-        let server = EgmServerBuilder::new("t", "0.5.1", "d")
+        let server = EgmServerBuilder::new("t", "0.5.2", "d")
             .bearer_token("t")
             .listen_selected(["192.0.2.1"])
             .build();
@@ -766,12 +821,267 @@ mod tests {
 
         // IPv6（裸写 / 方括号 / 链路本地）在启动校验阶段拒绝，错误信息指明需 IPv4。
         for bad in ["::1", "[::1]", "fe80::1", "2001:db8::1"] {
-            let server = EgmServerBuilder::new("t", "0.5.1", "d")
+            let server = EgmServerBuilder::new("t", "0.5.2", "d")
                 .bearer_token("t")
                 .listen_selected([bad])
                 .build();
             let err = server.start_http().await.err().expect("应拒绝 {bad}");
             assert!(err.to_string().contains("IPv4"), "err={err}");
         }
+    }
+    #[test]
+    fn bind_addr_does_not_override_explicit_network() {
+        // network 后再 bind_addr：显式网络配置保持。
+        let b = EgmServerBuilder::new("t", "0.5.2", "d")
+            .listen_selected(["127.0.0.1", "127.0.0.2"])
+            .bind_addr("0.0.0.0:7310");
+        assert_eq!(b.config.network.mode, NetworkMode::Selected);
+        assert_eq!(
+            b.config.network.selected_ips,
+            vec!["127.0.0.1".to_string(), "127.0.0.2".to_string()]
+        );
+        assert_eq!(b.config.bind_address, "0.0.0.0");
+        assert_eq!(b.config.bind_port, 7310);
+
+        // bind_addr 后再显式 network：以显式配置为准（既有顺序）。
+        let b = EgmServerBuilder::new("t", "0.5.2", "d")
+            .bind_addr("0.0.0.0:7310")
+            .listen_selected(["127.0.0.1"]);
+        assert_eq!(b.config.network.mode, NetworkMode::Selected);
+        assert_eq!(b.config.network.selected_ips, vec!["127.0.0.1".to_string()]);
+
+        // network(mode=all) 后再 bind_addr 127.0.0.1：不得被覆盖回 selected。
+        let b = EgmServerBuilder::new("t", "0.5.2", "d")
+            .listen_all()
+            .bind_addr("127.0.0.1:7310");
+        assert_eq!(b.config.network.mode, NetworkMode::All);
+
+        // JSON 已含 network：bind_addr 不覆盖。
+        let b = EgmServerBuilder::from_config_json(
+            r#"{"network":{"mode":"selected","selectedIps":["127.0.0.2"]},"bind":{"address":"0.0.0.0","port":7310}}"#,
+        )
+        .unwrap()
+        .bind_addr("0.0.0.0:7310");
+        assert_eq!(b.config.network.mode, NetworkMode::Selected);
+        assert_eq!(b.config.network.selected_ips, vec!["127.0.0.2".to_string()]);
+
+        // JSON 不含 network：保持旧版 bind.address 兼容推导。
+        let b = EgmServerBuilder::from_config_json(r#"{"bind":{"address":"0.0.0.0","port":7310}}"#)
+            .unwrap()
+            .bind_addr("127.0.0.2:7310");
+        assert_eq!(b.config.network.mode, NetworkMode::Selected);
+        assert_eq!(b.config.network.selected_ips, vec!["127.0.0.2".to_string()]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn status_json_field_contract_and_bearer_case_insensitive_and_origin_reject() {
+        let server = EgmServerBuilder::from_config_json(
+            r#"{"server":{"name":"t","version":"0.5.2","instructions":"d"},"access":{"allowedOrigins":["https://ok.example"]}}"#,
+        )
+        .unwrap()
+        .bearer_token("test-token")
+        .build();
+        let mut running = server.start_http().await.unwrap();
+        let port = running.port();
+        let status = running.status_json();
+        assert_eq!(status["status"], "running");
+        assert_eq!(status["running"], true);
+        assert!(status.get("endpoint").is_none(), "status={status}");
+        assert_eq!(status["name"], "t");
+        assert_eq!(status["version"], "0.5.2");
+        assert_eq!(status["transport"], "streamable-http");
+        assert_eq!(status["mode"], "selected");
+        assert_eq!(status["addr"], "127.0.0.1");
+        assert_eq!(status["port"], port);
+        assert_eq!(status["path"], "/mcp");
+        assert_eq!(status["addrs"][0], format!("127.0.0.1:{port}"));
+        assert!(status["tools"].is_array());
+        assert!(status["concurrentRequests"].is_u64());
+        assert!(status.get("token").is_none());
+
+        let connect = format!("127.0.0.1:{port}");
+        let host = connect.clone();
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#;
+        // RFC 6750：scheme 大小写不敏感 + 额外空白可接受。
+        for auth in [
+            "bearer test-token",
+            "BEARER   test-token",
+            "Bearer\ttest-token",
+        ] {
+            let resp = http_exchange(
+                &connect,
+                &host,
+                "/mcp",
+                None,
+                &[("Authorization", auth)],
+                body,
+            );
+            assert!(
+                status_line(&resp).contains(" 200"),
+                "auth={auth:?} 应通过: {resp}"
+            );
+        }
+        // 显式 allowedOrigins 白名单：不在白名单的 Origin 403，白名单内 Origin 放行。
+        let bad_origin = http_exchange(
+            &connect,
+            &host,
+            "/mcp",
+            Some("test-token"),
+            &[("Origin", "https://evil.example")],
+            body,
+        );
+        assert!(
+            status_line(&bad_origin).contains(" 403"),
+            "坏 Origin 应 403: {bad_origin}"
+        );
+        let ok_origin = http_exchange(
+            &connect,
+            &host,
+            "/mcp",
+            Some("test-token"),
+            &[("Origin", "https://ok.example")],
+            body,
+        );
+        assert!(
+            status_line(&ok_origin).contains(" 200"),
+            "白名单 Origin 应 200: {ok_origin}"
+        );
+        // 缺 Origin 的非浏览器请求不受影响。
+        running.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrency_gate_holds_permit_through_slow_tool_execution() {
+        use crate::registry::ToolHandler;
+        use rmcp::model::CallToolResult;
+        use std::sync::Arc as StdArc;
+        use std::time::Duration;
+
+        let started = StdArc::new(tokio::sync::Notify::new());
+        let release = StdArc::new(tokio::sync::Notify::new());
+        let started_h = started.clone();
+        let release_h = release.clone();
+        let handler: ToolHandler = Arc::new(move |_args: Value| {
+            let started = started_h.clone();
+            let release = release_h.clone();
+            Box::pin(async move {
+                started.notify_one();
+                release.notified().await;
+                Ok(CallToolResult::structured(
+                    serde_json::json!({"slow": true}),
+                ))
+            })
+        });
+        let mut builder = EgmServerBuilder::from_config_json(r#"{"session":{"maxConcurrent":1}}"#)
+            .unwrap()
+            .bearer_token("test-token");
+        builder
+            .register_tool(ToolRegistration {
+                name: "slow_tool".into(),
+                title: None,
+                description: "slow".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+                output_schema: None,
+                annotations: None,
+                handler,
+            })
+            .unwrap();
+        let server = builder.build();
+        let mut running = server.start_http().await.unwrap();
+        let port = running.port();
+        let connect = format!("127.0.0.1:{port}");
+        let host = connect.clone();
+        let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#;
+        let init = http_exchange(&connect, &host, "/mcp", Some("test-token"), &[], init_body);
+        assert!(
+            status_line(&init).contains(" 200"),
+            "initialize 失败: {init}"
+        );
+        let sid = header_value(&init, "mcp-session-id").expect("initialize 响应缺 Mcp-Session-Id");
+        assert_eq!(
+            running.status_json()["concurrentRequests"].as_u64(),
+            Some(0)
+        );
+
+        let call_body = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"slow_tool","arguments":{}}}"#;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let connect_t = connect.clone();
+        let host_t = host.clone();
+        let sid_t = sid.clone();
+        let call_thread = std::thread::spawn(move || {
+            let resp = http_exchange(
+                &connect_t,
+                &host_t,
+                "/mcp",
+                Some("test-token"),
+                &[("Mcp-Session-Id", &sid_t)],
+                call_body,
+            );
+            let _ = tx.send(resp);
+        });
+
+        // 慢工具已进入执行期：许可必须仍被持有，concurrentRequests=1。
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .expect("slow_tool 未在 5s 内开始执行");
+        for _ in 0..50 {
+            if running.status_json()["concurrentRequests"].as_u64() == Some(1) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            running.status_json()["concurrentRequests"].as_u64(),
+            Some(1),
+            "工具执行期并发计数应为 1: {}",
+            running.status_json()
+        );
+
+        // 慢工具执行期间第二请求必须被并发闸口拒绝（503 max_concurrent_reached）。
+        let blocked = http_exchange(
+            &connect,
+            &host,
+            "/mcp",
+            Some("test-token"),
+            &[("Mcp-Session-Id", &sid)],
+            init_body,
+        );
+        assert!(
+            status_line(&blocked).contains(" 503"),
+            "并发超限应 503: {blocked}"
+        );
+        assert!(
+            blocked.contains("max_concurrent_reached"),
+            "应携带 max_concurrent_reached: {blocked}"
+        );
+        assert_eq!(
+            running.status_json()["concurrentRequests"].as_u64(),
+            Some(1)
+        );
+
+        // 释放慢工具：响应体消费完成、连接关闭后许可释放，计数归 0。
+        release.notify_one();
+        let slow_resp = rx
+            .recv_timeout(Duration::from_secs(8))
+            .expect("slow_tool 响应未返回");
+        assert!(
+            status_line(&slow_resp).contains(" 200"),
+            "slow_tool 响应异常: {slow_resp}"
+        );
+        call_thread.join().unwrap();
+        let mut released = false;
+        for _ in 0..100 {
+            if running.status_json()["concurrentRequests"].as_u64() == Some(0) {
+                released = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            released,
+            "工具完成/响应体关闭后并发计数应归 0: {}",
+            running.status_json()
+        );
+        running.shutdown().await;
     }
 }

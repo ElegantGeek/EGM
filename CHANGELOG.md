@@ -3,6 +3,67 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## 0.5.2 (2026-12-27)
+
+> **修复并发闸口缺口与 0.5.1 只读审查轻微项**：`session.maxConcurrent` 并发许可现在绑定到响应体
+> 生命周期，覆盖工具真实执行期（含 SSE 流）；同时修复 status 字段契约、Bearer RFC 解析、token 熵源、
+> `bind_addr` 覆盖显式网络配置、JNI 失败/锁中毒路径、Android `start()` 清理与校验、ProGuard keep 及
+> 脚本硬编码路径，并补齐对应测试。仍为纯 MCP Server SDK：无 UI / demo / 非 MCP 组件。
+
+### Fixed
+
+- **S1 并发闸口覆盖工具真实执行期**：`egm-core` 的 `concurrency_layer` 改用 `PermitBody` 包装响应体并持有
+  `OwnedSemaphorePermit`，许可直到响应体被消费完 / SSE 连接关闭才释放，不再在响应头返回时提前释放；
+  `status_json().concurrentRequests` 反映真实在途请求，超限请求返回 503 `UNAVAILABLE`（`max_concurrent_reached`）。
+  新增慢工具并发集成测试（`maxConcurrent=1` 时慢工具执行中计数=1、第二请求 503、释放后归 0）。
+- **M1 / M2 status 契约统一**：移除未文档化的遗留 `endpoint` 字段；运行态 JSON 同时输出 `status:"running"`
+  与 `running:true`，并同步 `docs/CORE-API.md`、`egm-jni/README.md` 与 `egm-core/README.md` 字段口径。
+- **M3 Bearer 解析**：认证方案按 RFC 9110 / 6750 大小写不敏感，允许方案与 token 间多个空格 / 制表符；
+  补单测与 HTTP 集成断言。
+- **M4 Token 随机源**：`TokenVault` 优先 OS `getrandom`、其次 `/dev/urandom`；随机源全部不可用时
+  fail-closed panic（`generate()`）或返回 `Err`（新增 `try_generate()`），不再用毫秒时间戳兜底。
+- **M5 `bind_addr` 不覆盖显式网络配置**：`EgmServerBuilder` 记录网络配置是否已显式设置；
+  `network()` / `listen_all()` / `listen_selected()` / JSON 含 `network` 键后，`bind_addr()` 不再重算网络模式；
+  补调用顺序回归测试。
+- **M6 JNI 健壮性**：`register_tool_impl` 仅在登记成功后写入 `registered`；`start_impl` 失败时清理 runtime /
+  join、关闭已拉起的服务并恢复 builder（可重试），锁中毒/销毁竞态不再泄漏句柄；`create` 在 `LIVE`
+  锁中毒时抛异常并返回 0，不返回未登记句柄；`stop` 清理 runtime。
+- **M8 ProGuard**：`consumer-rules.pro` 增加 `-keep class com.elegantgeek.egm.EgmClientPrompt { public *; }`，
+  重建 AAR 后 `proguard.txt` 同步保留。
+- **M9 Android `start()` 异常清理**：`status` 解析移入 `try`，任一步失败立即 `destroy` 并清空 handle /
+  callback / status / port / addr / addrs / isRunning。
+- **M10 校验口径一致**：`Builder.validate()` 改为 `internal`，`start()` 开头重新执行与 `build()` 相同的完整校验
+  （端口 / 路径 / 网络 / 并发 / 超时）；补 build 后改非法字段再 `start()` 被拒绝的单测。
+- **M12 去硬编码路径**：`android/build-rust.sh` 通过 `ANDROID_NDK_HOME`/`ANDROID_NDK_ROOT` 或
+  `ANDROID_HOME`/`ANDROID_SDK_ROOT` 下 `ndk/<version>` 自动探测 NDK；`scripts/verify.sh` 的已安装 skill
+  副本通过 `EGM_USER_SKILL` 或 `$HOME` 推导，不写死 `/home/user/...`。
+
+### Changed / Tests
+
+- **M7 补测**：慢工具并发执行期/超限/释放集成测试、HTTP 层 Origin/Host 与 Bearer 大小写集成断言、
+  `status_json` 字段契约测试、`EgmStatus.fromJson` 独立单测、`egm-jni` Rust 侧单测
+  （payload 映射 / descriptor 解析）。
+- **M11 版本与文档同步**：SDK 升至 `0.5.2`（Rust workspace、AAR/POM 坐标、本地 maven 仅保留 0.5.2、
+  README/docs/CHANGELOG/脚本与基线同步）；`egm` skill 对齐 0.5.2 并升 `V1.5.3`（保留 V1.5.2 的
+  Android `selectedIps` JSONArray 注意点等修订，双副本同步，`egs-lint` PASS）；`verify.sh` 增加
+  README / CHANGELOG skill 版本一致性检查。
+- 版本口径：Rust workspace 全部 crate（`egm-core` / `egm-host` / `egm-jni`）`0.5.2`；
+  Android AAR 坐标 `com.elegantgeek.egm:egm:0.5.2`；`EgmServer.Builder.version` 默认 `0.5.2`；
+  `egm` skill `V1.5.3`。
+- 本地 maven 只保留 `0.5.2`（删除 `0.5.1` 目录并重写 metadata / 校验和），零历史版本残留。
+
+### 发布资产（0.5.2）
+
+完成 Rust 与 Android 构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
+
+- `EGM-0.5.2.aar`
+- `EGM-0.5.2-maven.zip`
+- `EGM-0.5.2-src.tar.gz`
+- `EGM-CHANGELOG-v0.5.2.md`
+- `EGM-SHA256SUMS-v0.5.2.txt`
+
+验收命令：`bash scripts/verify.sh`（纯 SDK 全量验收，FAIL=0 为通过）。
+
 ## 0.5.1 (2026-12-27)
 
 > **修复 0.5.0 `EgmClientPrompt` 过于啰嗦**：输出极简化为“固定头 + 端点 + Authorization”，

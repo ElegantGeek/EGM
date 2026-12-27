@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | 0.5.1（2026-12-27） |
+| 版本 | 0.5.2（2026-12-27） |
 | 定位 | 纯粹、通用的 Android / JVM / Rust **MCP Server SDK**（Streamable HTTP + stdio），无任何 UI |
 | 协议基线 | MCP 规范 2026-07-28，兼容 2025-11-25；JSON-RPC 2.0 |
 | 内核底座 | 官方 Rust SDK `rmcp` 3.x（server 侧），不自研协议 / Schema / 传输栈 |
@@ -80,6 +80,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 
 - 所有公共类型可跨线程使用；工具回调在 Core 工作线程触发，宿主实现 MUST 线程安全。
 - 回调返回的 `ToolFuture` 为 `Send`，异步闭包内不得持有阻塞锁。
+- `session.maxConcurrent` 并发许可绑定到响应体生命周期：覆盖工具真实执行期（含 SSE 流），响应体消费完成 / 连接关闭才释放；超限请求返回 503 `UNAVAILABLE`（`max_concurrent_reached`）。`status_json()` 的 `concurrentRequests` 与 `maxConcurrent` 反映实际在途与上限。
 - Kotlin 侧 `start()` / `stop()` / `destroy()` 为阻塞调用，必须在后台线程发起，不得在 Android
   主线程调用。
 
@@ -96,7 +97,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 
 - 验收以 `bash scripts/verify.sh` 实测为准（FAIL=0 为通过）；测试计数、产物大小与校验和
   以脚本输出为准，不写死在文档中。协议互操作验证并入 Rust 集成测试与 Android JVM 测试。
-- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.5.1.aar`、
-  `EGM-0.5.1-maven.zip`、`EGM-0.5.1-src.tar.gz`、`EGM-CHANGELOG-v0.5.1.md`、
-  `EGM-SHA256SUMS-v0.5.1.txt`。
-- 0.5.1 **尚未在真机实测**：真机连通与强制 token 真机链路尚未验证。
+- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.5.2.aar`、
+  `EGM-0.5.2-maven.zip`、`EGM-0.5.2-src.tar.gz`、`EGM-CHANGELOG-v0.5.2.md`、
+  `EGM-SHA256SUMS-v0.5.2.txt`。
+- 0.5.2 **尚未在真机实测**：真机连通与强制 token 真机链路尚未验证。

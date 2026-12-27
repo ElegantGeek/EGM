@@ -14,10 +14,31 @@ JLIBS="$ROOT/android/egm/src/main/jniLibs"
 
 export PATH="$HOME/.cargo/bin:$PATH"
 
-# NDK 路径优先取环境变量，回退到本机默认；缺失时给出明确报错。
-NDK_HOME="${ANDROID_NDK_HOME:-/home/user/android-sdk/ndk/27.2.12479018}"
-if [ ! -d "$NDK_HOME" ]; then
-    echo "ERROR: NDK 目录不存在: $NDK_HOME；请设置 ANDROID_NDK_HOME 环境变量指向 NDK r27c 安装路径。" >&2
+# NDK 路径：优先 ANDROID_NDK_HOME / ANDROID_NDK_ROOT；否则从 ANDROID_HOME / ANDROID_SDK_ROOT
+# 的 ndk/<最新版本> 自动探测；不写死用户绝对路径。
+detect_ndk() {
+    if [ -n "${ANDROID_NDK_HOME:-}" ] && [ -d "$ANDROID_NDK_HOME" ]; then
+        printf '%s\n' "$ANDROID_NDK_HOME"
+        return 0
+    fi
+    if [ -n "${ANDROID_NDK_ROOT:-}" ] && [ -d "$ANDROID_NDK_ROOT" ]; then
+        printf '%s\n' "$ANDROID_NDK_ROOT"
+        return 0
+    fi
+    local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+    if [ -n "$sdk" ] && [ -d "$sdk/ndk" ]; then
+        local latest
+        latest="$(ls -1 "$sdk/ndk" 2>/dev/null | sort -V | tail -n 1 || true)"
+        if [ -n "$latest" ] && [ -d "$sdk/ndk/$latest" ]; then
+            printf '%s\n' "$sdk/ndk/$latest"
+            return 0
+        fi
+    fi
+    return 1
+}
+NDK_HOME="$(detect_ndk || true)"
+if [ -z "$NDK_HOME" ] || [ ! -d "$NDK_HOME" ]; then
+    echo "ERROR: 未找到 Android NDK；请设置 ANDROID_NDK_HOME/ANDROID_NDK_ROOT，或设置 ANDROID_HOME/ANDROID_SDK_ROOT 使其包含 ndk/<version>。" >&2
     exit 1
 fi
 export ANDROID_NDK_HOME="$NDK_HOME"

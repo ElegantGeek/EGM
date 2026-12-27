@@ -45,7 +45,7 @@ class JvmSmokeTest {
     fun jvmSmoke() {
         val builder: EgmServer.Builder = EgmServer.Builder()
         builder.name = "egm-jvm-smoke"
-        builder.version = "0.5.1"
+        builder.version = "0.5.2"
         builder.instructions = "JVM 冒烟验证"
         builder.token = "dev-token"
         builder.addTool(TestTools())

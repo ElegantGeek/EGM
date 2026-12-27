@@ -1,6 +1,6 @@
 # egm-core 公共 API 参考
 
-> 包名 `egm-core`（crate 名 `egm_core`），版本 `0.5.1`，许可证 Apache-2.0。本文描述对外稳定面；
+> 包名 `egm-core`（crate 名 `egm_core`），版本 `0.5.2`，许可证 Apache-2.0。本文描述对外稳定面；
 > 内部实现细节以源码为准。网络口径：纯 IPv4，仅 `Selected` / `All` 两种模式。
 
 ## 1. 定位与边界
@@ -35,7 +35,7 @@ let reg = ToolRegistration {
     handler,
 };
 
-let mut builder = EgmServerBuilder::new("egm-embed", "0.5.1", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.5.2", "embedded server")
     .bind_addr("127.0.0.1:0") // 兼容推导为 Selected(["127.0.0.1"])
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
@@ -56,13 +56,13 @@ let _server = builder.build();
 | 方法 | 说明 |
 | --- | --- |
 | `new(name, version, instructions)` | 起步构造器；`instructions` 写入服务说明；默认网络为 `Selected(["127.0.0.1"])`。 |
-| `.bind_addr(addr)` | 解析 `host:port` 绑定地址（IPv4 / localhost）；按旧地址推导网络模式：`127.0.0.1`/`localhost` → `Selected(["127.0.0.1"])`，`0.0.0.0` → `All`，其他 IPv4 → `Selected([该地址])`。 |
+| `.bind_addr(addr)` | 解析 `host:port` 绑定地址（IPv4 / localhost）；仅当尚未显式设置网络配置时按旧地址推导网络模式：`127.0.0.1`/`localhost` → `Selected(["127.0.0.1"])`，`0.0.0.0` → `All`，其他 IPv4 → `Selected([该地址])`。已调用 `.network()` / `.listen_all()` / `.listen_selected()` 或 JSON 已含 `network` 时，后续 `.bind_addr()` 不再覆盖网络配置。 |
 | `.bearer_token(token)` | 设置静态 Bearer token；强制 Bearer，不允许匿名。 |
 | `.instructions(text)` | 设置服务说明。 |
 | `.network(NetworkConfig)` | 显式设置网络模式与勾选 IPv4；传入 `All` 时清空勾选列表。 |
 | `.listen_all()` | 只监听 `0.0.0.0`（所有 IPv4 网卡，显式开启；清空勾选列表）。 |
 | `.listen_selected(ips)` | 只监听勾选 IPv4 地址（校验、去重，不自动叠加 `127.0.0.1`）；空列表在启动校验时报错。 |
-| `.from_config_json(json)` | 从配置 JSON 构造；非法配置（含空 `selectedIps`、历史 `loopback`）返回 `Err`。 |
+| `.from_config_json(json)` | 从配置 JSON 构造；JSON 含 `network` 键即视为显式网络配置（后续 `.bind_addr()` 不覆盖）；非法配置（含空 `selectedIps`、历史 `loopback`）返回 `Err`。 |
 | `.register_tool(reg)` | 登记工具；重名 / 非法名返回 `Err`。 |
 | `.register_resource(reg)` | 登记静态资源。 |
 | `.register_template(reg)` | 登记资源模板。 |
@@ -79,7 +79,7 @@ let _server = builder.build();
 | --- | --- |
 | `handler() -> Arc<EgmHandler>` | 处理器句柄。 |
 | `registry() -> Arc<SharedRegistry>` | 注册表句柄。 |
-| `status_json() -> Value` | 状态快照（addr / port / addrs / mode / path / running / tools 等）；`mode` 为 `selected` / `all`；不回显 token。 |
+| `status_json() -> Value` | 运行态状态快照，字段契约：`status:"running"`、`running:true`、`name`、`version`、`transport`、`mode`（`selected`/`all`）、`addr`、`port`、`addrs`、`path`、`tools`、`toolCount`、`concurrentRequests`、`maxConcurrent`、`uptimeMs`、`capabilities`；不含 `endpoint` 遗留字段，不回显 token。`concurrentRequests` 反映真实在途请求数（含正在执行的慢工具，直到响应体 / SSE 流关闭才释放并发许可）。 |
 | `token() -> &str` | 当前生效 Bearer token（显式配置或自动生成）。 |
 | `from_config(EgmServerConfig)` / `from_config_json(json)` | 从配置构造。 |
 | `serve_stdio()` | 以 stdio 传输运行，直到关闭。 |
@@ -118,6 +118,8 @@ let _server = builder.build();
 - `CompletionRegistration { ref_kind, ref_name, values: Vec<String> }`
 - `SharedRegistry`：线程安全共享注册表（Clone 廉价，内部 `Arc` 共享），提供登记与快照查询方法。
 - `ToolEntry`：登记后不可变的工具条目。
+
+鉴权与并发口径：Bearer 认证方案按 RFC 9110 / 6750 大小写不敏感（`bearer <token>`、`Bearer   <token>` 均接受）；自动生成 token 的随机源失败时 fail-closed panic，不以时间戳等弱熵兜底；`session.maxConcurrent` 的许可绑定到响应体生命周期，超限请求返回 503 `UNAVAILABLE`（`max_concurrent_reached`），覆盖工具真实执行期。
 
 ## 8. 网络与配置类型
 

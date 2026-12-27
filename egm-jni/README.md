@@ -12,9 +12,9 @@ EGM 协议内核（`egm-core`）到 Android / host JVM 的 JNI 单桥。跨边�
 | --- | --- | --- | --- |
 | `create` | `configJson: String`, `callback: EgmToolCallback` | `Long` 句柄（>0）；失败 0 并抛 `RuntimeException` | 解析配置、持有 JVM 全局引用，构造内核 builder。 |
 | `registerTool` | `handle: Long`, `descriptorJson: String` | 无 | 登记宿主工具；须在 `start` 前调用。 |
-| `start` | `handle: Long` | 无 | 起专用 tokio runtime 线程，阻塞至监听就绪；失败抛异常。 |
+| `start` | `handle: Long` | 无 | 起专用 tokio runtime 线程，阻塞至监听就绪；失败抛异常并清理 runtime / 恢复 builder 以便重试。 |
 | `stop` | `handle: Long` | 无 | 优雅关闭、等待线程退出、释放端口。 |
-| `status` | `handle: Long` | `String`（JSON） | 实际 addr / port / addrs（IPv4 `ip:port`）/ mode / path / running / tools 等；状态 JSON 不回显 token。 |
+| `status` | `handle: Long` | `String`（JSON） | 运行态 JSON 字段契约：`status:"running"`、`running:true`、`name`、`version`、`transport`、`mode`、`addr`、`port`、`addrs`、`path`、`tools`、`toolCount`、`concurrentRequests`、`maxConcurrent`、`uptimeMs`、`capabilities`；不含遗留 `endpoint`，不回显 token。未启动/未持有运行句柄时返回 `{"running":false,"registered":[...]}`。 |
 | `destroy` | `handle: Long` | 无 | 先 stop，再释放句柄与全局引用；幂等，防 double-destroy。 |
 
 ## Kotlin 返回值到 `CallToolResult` 的映射
@@ -49,5 +49,5 @@ cargo ndk -t arm64-v8a --manifest-path egm-jni/Cargo.toml build --release
 
 ## 元数据
 
-crate 同时产出 `cdylib`（`libegm_jni.so`，JNI 加载）与 `rlib`（宿主侧复用）。版本 `0.5.1`，
+crate 同时产出 `cdylib`（`libegm_jni.so`，JNI 加载）与 `rlib`（宿主侧复用）。版本 `0.5.2`，
 许可证 Apache-2.0；JVM 单测以 `android/egm` 测试与 `bash scripts/verify.sh` 实测为准。

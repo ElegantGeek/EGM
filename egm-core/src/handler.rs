@@ -114,6 +114,7 @@ impl EgmHandler {
         let tools = self.registry.tool_names();
         json!({
             "status": "running",
+            "running": true,
             "name": self.config.name,
             "version": self.config.version,
             "transport": self.config.transport.as_str(),
@@ -122,7 +123,6 @@ impl EgmHandler {
             "port": port,
             "addrs": addr_list,
             "path": self.config.bind_path,
-            "endpoint": format!("{}{}", host, self.config.bind_path),
             "tools": tools,
             "toolCount": tools.len(),
             "concurrentRequests": self.gate.in_flight(),

@@ -9,12 +9,12 @@ EGM 是面向 Android 的通用 MCP SDK。本模块是 Kotlin 宿主门面 AAR�
 ```kotlin
 // 发布坐标
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.5.1")
+    implementation("com.elegantgeek.egm:egm:0.5.2")
 }
 
 // 或直接引用 AAR
 dependencies {
-    implementation(files("libs/egm-0.5.1.aar"))
+    implementation(files("libs/egm-0.5.2.aar"))
 }
 ```
 
@@ -54,7 +54,7 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 | 类型 | 说明 |
 | --- | --- |
 | `EgmServer` | 门面：`start()` / `stop()` / `status()` / `destroy()`；只读属性 `isRunning` / `bearerToken` / `port` / `addr` / `addrs` / `path` / `networkMode`。 |
-| `EgmServer.Builder` | `name` / `version`（默认 `0.5.1`）/ `instructions` / `token` / `networkMode`（默认 `Selected(listOf("127.0.0.1"))`）/ `port` / `path` / `taskEnabled` / `maxConcurrent` / `shutdownTimeoutMs`；`addTool(vararg)` / `addTools(List)` / `build()`。 |
+| `EgmServer.Builder` | `name` / `version`（默认 `0.5.2`）/ `instructions` / `token` / `networkMode`（默认 `Selected(listOf("127.0.0.1"))`）/ `port` / `path` / `taskEnabled` / `maxConcurrent` / `shutdownTimeoutMs`；`addTool(vararg)` / `addTools(List)` / `build()`。 |
 | `EgmNetworkMode` | sealed：`Selected(ips)`（非空 IPv4 字面量列表，去重绑定）/ `All`（只绑 `0.0.0.0`，忽略列表）；`wireName` 对齐 `network.mode`。 |
 | `EgmNetworkAddress` / `EgmNetworkInterface` | 可选 IPv4 地址与网卡描述；`endpoint(port, path)` 拼接端点。 |
 | `EgmNetworks` | 统一入口 `list()`（全部可选 IPv4，含 `127.0.0.1` 且不重复）/ `validateIpLiteral(raw)`；不再提供独立回环 / 全量平铺入口。 |
@@ -97,7 +97,7 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 - 不支持 `suspend` 函数与 `vararg` 参数；类型不匹配由 `EgmException` 包装上抛。
 - 数据类 / 自定义对象未做结构化 Schema 映射，请用 `Map` / `List` / 原始类型。
 - 前台保活服务、通知渠道由宿主 App 按需实现；SDK 不内置前台服务。
-- 0.5.1 尚未在真机实测。
+- 0.5.2 尚未在真机实测。
 
 ## 宿主嵌入
 

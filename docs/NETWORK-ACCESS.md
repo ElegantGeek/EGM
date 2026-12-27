@@ -1,6 +1,6 @@
 # 网络接入与访问控制（NETWORK-ACCESS）
 
-> 适用版本 0.5.1。网络口径：纯 IPv4；只保留 `Selected` / `All` 两种模式；强制 Bearer 鉴权。
+> 适用版本 0.5.2。网络口径：纯 IPv4；只保留 `Selected` / `All` 两种模式；强制 Bearer 鉴权。
 > 本文只描述 SDK 对外可观察的行为与边界。
 
 ## 1. 网络两模式
@@ -62,10 +62,12 @@
 ## 2. 强制 Bearer 鉴权
 
 - 鉴权恒开启：`auth.enabled=false` 或 `allowAnonymous=true` 在启动配置阶段直接报错，不允许匿名。
-- token 留空 / 空白时，SDK 自动生成 `egm_` + base64url(32B 随机，无 padding)。
+- token 留空 / 空白时，SDK 自动生成 `egm_` + base64url(32B 随机，无 padding)；随机源优先 OS `getrandom`，其次 `/dev/urandom`，全部不可用时 fail-closed panic（不使用时间戳等可预测兜底）。
+- Bearer 认证方案大小写不敏感（RFC 9110 / 6750），允许方案与 token 间多个空格 / 制表符。
 - 无 token / token 不匹配返回 401；策略拒绝（Host / 路径 / Origin）返回 403。
 - 状态 JSON、日志不回显明文 token；`EgmClientPrompt` 接入提示词按用户主动复制用途包含 token。
 - `tokenTtlMs`（TTL 轮换）为预留字段，当前静态 token 不轮换。
+- `session.maxConcurrent` 并发闸口：许可绑定到响应体生命周期，覆盖工具真实执行期（SSE 流关闭 / 连接断开才释放）；超限返回 503 `UNAVAILABLE`（`max_concurrent_reached`）。`status` 的 `concurrentRequests` 为真实在途计数，`maxConcurrent` 为上限。
 
 ## 3. Host / 路径 / Origin 策略
 
@@ -105,4 +107,4 @@
 
 - `all` 模式关闭 Host 白名单，暴露面最大；必须在可信网络下显式开启，并配合强制 token 与 Origin 白名单。
 - SDK 不做网络隔离、不做 NAT / 端口转发；跨设备可达性依赖宿主所在网络环境。
-- 0.5.1 尚未在真机验证两模式连通性，真机结果以实测为准。
+- 0.5.2 尚未在真机验证两模式连通性，真机结果以实测为准。

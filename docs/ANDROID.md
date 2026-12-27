@@ -1,6 +1,6 @@
 # Android 层（Kotlin AAR）说明
 
-> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.5.1`。本文描述对外公共 API、
+> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.5.2`。本文描述对外公共 API、
 > 引用方式与 JNI 契约。内部类型（`EgmNative` / 回调 / 注册表实现 / Base64 工具）不对外暴露。
 > SDK 为纯 SDK：**无任何 UI / Compose 组件**，启停与地址选择界面由宿主自行实现。
 
@@ -17,12 +17,12 @@
 ```kotlin
 // 发布坐标
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.5.1")
+    implementation("com.elegantgeek.egm:egm:0.5.2")
 }
 
 // 或直接引用本地 AAR
 dependencies {
-    implementation(files("libs/egm-0.5.1.aar"))
+    implementation(files("libs/egm-0.5.2.aar"))
 }
 ```
 
@@ -59,7 +59,7 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 `networkMode`。方法：`start()` / `stop()` / `status()` / `destroy()`，并实现 `AutoCloseable`
 （`close()` 等价 `stop()`）。
 
-- `start()`：扫描工具、创建 native 实例、注册工具并启动监听；重复调用不重复启动；失败销毁已创建
+- `start()`：启动前重新执行与 `build()` 相同的完整参数校验；扫描工具、创建 native 实例、注册工具并启动监听；重复调用不重复启动；任一环节（含状态解析）失败都会销毁已创建
   句柄并抛 `EgmException`。
 - `stop()`：停止服务并释放端口；未启动时静默返回，线程安全、幂等。
 - `destroy()`：先 `stop()`，再释放 native 句柄与全局引用；幂等。
@@ -71,7 +71,7 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 | 属性 | 说明 |
 | --- | --- |
 | `name` | MCP 实现名称（`serverInfo.name`），默认 `egm-android`。 |
-| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.5.1`。 |
+| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.5.2`。 |
 | `instructions` | 发给客户端的使用说明，可空。 |
 | `token` | 静态 Bearer token；留空则启动时自动生成 `egm_` + Base64Url(32B)。强制 Bearer，不允许匿名。 |
 | `networkMode` | `EgmNetworkMode`，默认 `Selected(listOf("127.0.0.1"))`。 |
@@ -81,8 +81,8 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 | `maxConcurrent` | 在途并发请求上限。 |
 | `shutdownTimeoutMs` | 优雅关闭等待在途请求的超时（毫秒）。 |
 
-方法：`addTool(vararg)` / `addTools(List)` / `build()`。`build()` / `start()` 集中校验端口、路径、
-IP 字面量与并发 / 超时配置；`Selected` 空列表、非法 IP 均抛 `EgmException`。
+方法：`addTool(vararg)` / `addTools(List)` / `build()`。`build()` / `start()` 使用同一套校验端口、路径、
+IP 字面量与并发 / 超时配置（`build()` 后字段仍可变，`start()` 会再次校验）；`Selected` 空列表、非法 IP 均抛 `EgmException`。
 
 ### 网络类型
 
@@ -125,7 +125,7 @@ Authorization: Bearer egm_all_token
 ### 令牌与状态
 
 - `EgmToken`：`generate()` 生成 `egm_` + Base64Url(32B 无 padding)；`mask(token)` 展示脱敏。
-- `EgmStatus(addr, port, addrs, mode, path, running, tools, raw)`；`EgmStatus.fromJson(String)`；
+- `EgmStatus(addr, port, addrs, mode, path, running, tools, raw)`；`EgmStatus.fromJson(String)` 兼容运行态 `status:"running"`（0.5.2 同时输出 `running:true`）与 JNI 未运行 `running:false`；
   `mode` 只上报 `selected` / `all`；`addrs` 只含实际绑定的纯 IPv4 `ip:port`（`Selected` 仅勾选
   地址，`All` 仅 `0.0.0.0`）。`raw` 保留原始状态 JSON 串，便于取未建模字段。
 - `EgmException(message, cause?)`：native 创建 / 启动失败、句柄无效、配置非法、工具重名等运行时错误。
@@ -165,7 +165,8 @@ Authorization: Bearer egm_all_token
 - 不支持 `suspend` 函数与 `vararg` 参数；类型不匹配由 `EgmException` 包装上抛。
 - 数据类 / 自定义对象未做结构化 Schema 映射，请用 `Map` / `List` / 原始类型。
 - 前台保活服务、通知渠道由宿主 App 按需实现；SDK 不内置前台服务。
-- 0.5.1 尚未在真机实测，详见 [`SPEC.md`](SPEC.md) §8。
+- AAR `proguard.txt` 已保留公共类 `EgmClientPrompt`（`-keep class com.elegantgeek.egm.EgmClientPrompt { public *; }`），避免宿主 R8 裁剪极简提示词 API。
+- 0.5.2 尚未在真机实测，详见 [`SPEC.md`](SPEC.md) §8。
 
 ## 8. 宿主嵌入
 

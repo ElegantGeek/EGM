@@ -12,7 +12,8 @@ EGM（Elegant Geek MCP）协议内核：基于 [rmcp](https://crates.io/crates/r
 - 工具回调返回原生 `rmcp::model::CallToolResult`；`Ok` 原样返回，`Err` 转为 `isError = true`
   错误结果；SDK 不做额外包装。
 - 强制 Bearer 鉴权、网络两模式（`Selected` / `All`，纯 IPv4）、Host / 路径 / Origin 策略、
-  并发闸门、优雅关闭。
+  并发闸门（许可随响应体 / SSE 流生命周期释放，覆盖工具执行期；超限 503 `max_concurrent_reached`）、优雅关闭。
+  `status_json()` 含 `status:"running"` / `running:true` / `concurrentRequests` / `maxConcurrent` 等，不含遗留 `endpoint`。
 - 双传输：stdio、Streamable HTTP（端口 `0` 由系统分配并回读）。
 
 ## 快速上手（Rust 嵌入）
@@ -38,7 +39,7 @@ let reg = ToolRegistration {
     handler,
 };
 
-let mut builder = EgmServerBuilder::new("egm-embed", "0.5.1", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.5.2", "embedded server")
     .bind_addr("127.0.0.1:0") // 兼容推导为 Selected(["127.0.0.1"])
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
@@ -71,5 +72,5 @@ let _server = builder.build();
 
 ## 版本与许可证
 
-- 版本 `0.5.1`；许可证 Apache-2.0。
+- 版本 `0.5.2`；许可证 Apache-2.0。
 - 测试与验收以 `bash scripts/verify.sh` 实测为准。

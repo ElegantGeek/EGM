@@ -62,6 +62,8 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
     fun start() {
         synchronized(lock) {
             if (isRunning) return
+            // build() 后 Builder 字段仍可变：启动前重新执行与 build() 相同的完整校验（端口/路径/网络/并发/超时）。
+            builder.validate()
             val registry = ToolRegistry().scan(builder.toolHolders())
             val token = resolveToken()
             val cfg = buildConfigJson(token)
@@ -73,16 +75,23 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
             try {
                 for (desc in registry.descriptors) EgmNative.registerTool(h, desc)
                 EgmNative.start(h)
+                val parsed = EgmStatus.fromJson(EgmNative.status(h))
+                status = parsed
+                port = parsed.port
+                addr = parsed.addr
+                addrs = parsed.addrs.ifEmpty { null }
             } catch (t: Throwable) {
+                // status 解析失败同样视为启动失败：立即销毁 native 句柄并清空全部运行态。
                 runCatching { EgmNative.destroy(h) }
                 handle = 0L
                 callback = null
+                status = null
+                port = null
+                addr = null
+                addrs = null
+                isRunning = false
                 throw EgmException("egm server start failed: ${t.message}", t)
             }
-            status = EgmStatus.fromJson(EgmNative.status(h))
-            port = status?.port
-            addr = status?.addr
-            addrs = status?.addrs?.ifEmpty { null }
             isRunning = true
         }
     }
@@ -172,7 +181,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var name: String = "egm-android"
 
         /** MCP 实现版本（`serverInfo.version`）。 */
-        var version: String = "0.5.1"
+        var version: String = "0.5.2"
 
         /** 发给客户端的使用说明；可空。 */
         var instructions: String? = null
@@ -227,8 +236,8 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
             return EgmServer(this)
         }
 
-        /** 装配期参数校验；失败抛 [EgmException]，消息明确指出字段与取值范围。 */
-        private fun validate() {
+        /** 装配/启动期参数校验；失败抛 [EgmException]，消息明确指出字段与取值范围。 */
+        internal fun validate() {
             if (port !in 0..65535) throw EgmException("builder.port 必须在 0..65535 之间，实际 $port")
             if (path.isBlank()) throw EgmException("builder.path 不能为空")
             if (!path.startsWith("/")) throw EgmException("builder.path 必须以 '/' 开头，实际 '$path'")

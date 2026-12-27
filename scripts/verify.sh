@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# EGM（Elegant Geek MCP Server SDK）0.5.1 纯 SDK 验收脚本。
+# EGM（Elegant Geek MCP Server SDK）0.5.2 纯 SDK 验收脚本。
 # 步骤：Rust build / test（计数基线）/ doc / fmt+clippy / package；
 # Android AAR 与本地 maven（POM、校验和、metadata、AAR 公共类收敛、.so ELF/JNI 符号）；
 # Android JVM 测试结果；纯 SDK 发布集与 SHA-256 校验单；文档 / 版本 / skill 双副本一致性。
@@ -22,19 +22,19 @@ for arg in "$@"; do
   esac
 done
 
-# ---------- 0.5.1 基线快照（2026-12-27 极简 EgmClientPrompt 修复） ----------
-VERSION="0.5.1"
+# ---------- 0.5.2 基线快照（2026-12-27 审查修复：S1 并发许可 + M1-M12） ----------
+VERSION="0.5.2"
 SKILL_VERSION="$(sed -n 's/^  version: "\(.*\)"/\1/p' skills/egm/SKILL.md | head -1)"
 [ -n "$SKILL_VERSION" ] || { echo "ERROR: 无法从 skills/egm/SKILL.md 读取 version" >&2; exit 2; }
-BASE_AAR_SIZE=2589811
-BASE_AAR_SHA="ef0a19aa42cd6f18e8217ddd2c301c493daceae7795af7f976b09e6a886f730f"
+BASE_AAR_SIZE=2597179
+BASE_AAR_SHA="c74bf8d70d4178a4d922568976987f9c914b9a7bc9161f9dd85f9217ff3626bb"
 BASE_POM_SIZE=1087
-BASE_POM_SHA="cd9bda7517a8bd43add13a8e3eefdc68326db26e0ba01cbf6a16009221a106f4"
-BASE_SO_SIZE=8768472
-BASE_SO_SHA="26efc79ecb783aeeed9476a093ff372a60f766a44f21a7206ab6b22a6a6e237b"
-BASE_TESTS_UNIT_MIN=38
+BASE_POM_SHA="5c50d567910c3b92638af9e433ba2ca2fa13ecbdb6f3c1257320b9a1f012faa6"
+BASE_SO_SIZE=8799064
+BASE_SO_SHA="eda551a6828d176916feb36a214538606ae9b78f88abd8b7d06ce90091b2587c"
+BASE_TESTS_UNIT_MIN=46
 BASE_DOCTEST_MIN=2
-BASE_JVM_TESTS_MIN=32
+BASE_JVM_TESTS_MIN=39
 
 PASS=0
 FAIL=0
@@ -496,10 +496,12 @@ fi
 if grep -q "^version = \"$VERSION\"" Cargo.toml \
   && grep -q "version = \"$VERSION\"" android/egm/build.gradle.kts \
   && grep -q "V$SKILL_VERSION" skills/egm/SKILL.md \
-  && grep -q "version: \"$SKILL_VERSION\"" skills/egm/SKILL.md; then
-  ok "版本口径一致：workspace / AAR $VERSION、skill V$SKILL_VERSION"
+  && grep -q "version: \"$SKILL_VERSION\"" skills/egm/SKILL.md \
+  && grep -q "V$SKILL_VERSION" README.md \
+  && grep -q "V$SKILL_VERSION" CHANGELOG.md; then
+  ok "版本口径一致：workspace / AAR $VERSION、skill V$SKILL_VERSION、README/CHANGELOG"
 else
-  bad "版本口径不一致（期望 workspace/AAR $VERSION、skill V$SKILL_VERSION）"
+  bad "版本口径不一致（期望 workspace/AAR $VERSION、skill V$SKILL_VERSION、README/CHANGELOG 同步）"
 fi
 
 LINK_OUT="$(python3 - <<'PYLINK'
@@ -527,7 +529,8 @@ else
 fi
 
 REPO_SKILL="skills/egm/SKILL.md"
-USER_SKILL="/home/user/.doubao/agent_mode/workspace/.user_skills/egm/SKILL.md"
+# 已安装副本路径：支持 EGM_USER_SKILL 覆盖；默认相对用户 HOME 推导，不写死绝对路径。
+USER_SKILL="${EGM_USER_SKILL:-${HOME:-}/.doubao/agent_mode/workspace/.user_skills/egm/SKILL.md}"
 if [ -f "$USER_SKILL" ]; then
   if cmp -s "$REPO_SKILL" "$USER_SKILL"; then
     ok "skill 双副本字节一致（$(wc -c < "$REPO_SKILL") B，sha256 $(sha256sum "$REPO_SKILL" | awk '{print $1}')）"

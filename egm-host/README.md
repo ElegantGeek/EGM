@@ -20,15 +20,15 @@ Bearer 令牌保险库、并发在途闸门。契约见 [`../docs/CORE-API.md`](
   `BindError`；`now_ms()`。
 - 策略：`AccessPolicy::new(AccessPolicyConfig { whitelist_paths, allowed_origins, allowed_hosts })`；
   `evaluate_path(path)` / `evaluate_host(host)` / `evaluate_origin(origin)`；`PolicyDeny`。
-- 令牌：`TokenVault::from_static(token)` / `generate()` / `verify(&token)` / `digest_of(&token)` /
-  `records()`；`TokenRecord`。轮换 / 宽限相关路径为预留，当前静态 token 不轮换。
-- 并发：`ConcurrencyGate::new(max)`；`try_acquire()` / `max()` / `in_flight()`。
+- 令牌：`TokenVault::from_static(token)` / `generate()` / `try_generate()` / `verify(&token)` / `digest_of(&token)` /
+  `records()`；`TokenRecord`。`generate()` 优先 OS `getrandom`，其次 `/dev/urandom`，随机源全失败时 fail-closed panic（不以时间戳兜底）；`try_generate()` 返回 `Result<String, String>`。轮换 / 宽限相关路径为预留，当前静态 token 不轮换。
+- 并发：`ConcurrencyGate::new(max)`；`try_acquire()` / `max()` / `in_flight()`。`egm-core` 的 HTTP 并发层把 `OwnedSemaphorePermit` 绑定到响应体生命周期（覆盖工具真实执行期与 SSE 流）。
 
 ## 快速上手
 
 ```toml
 [dependencies]
-egm-host = { path = "../egm-host", version = "0.5.1" }
+egm-host = { path = "../egm-host", version = "0.5.2" }
 tokio = { version = "1", features = ["net", "sync"] }
 ```
 
@@ -55,5 +55,5 @@ assert!(vault.verify("egm_local_token"));
 
 ## 版本与许可证
 
-版本 `0.5.1`；许可证 Apache-2.0。测试以 `cargo test -p egm-host` 与 `bash scripts/verify.sh`
+版本 `0.5.2`；许可证 Apache-2.0。测试以 `cargo test -p egm-host` 与 `bash scripts/verify.sh`
 实测为准。

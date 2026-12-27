@@ -50,6 +50,17 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// 填充 32B CSPRNG 随机数：优先 OS `getrandom`，其次 `/dev/urandom`；失败返回错误而非弱熵兜底。
+fn fill_secure_random(buf: &mut [u8; 32]) -> Result<(), String> {
+    if getrandom::fill(buf).is_ok() {
+        return Ok(());
+    }
+    let mut file = std::fs::File::open("/dev/urandom")
+        .map_err(|e| format!("getrandom failed and /dev/urandom open failed: {e}"))?;
+    file.read_exact(buf)
+        .map_err(|e| format!("getrandom failed and /dev/urandom read failed: {e}"))
+}
+
 impl TokenVault {
     /// `token_ttl_ms = None` 不轮换；`grace_period_ms` 为旧令牌宽限时长。
     pub fn new(token_ttl_ms: Option<u64>, grace_period_ms: u64) -> Self {
@@ -78,18 +89,18 @@ impl TokenVault {
     }
 
     /// 生成高熵令牌：`egm_` + base64url(32B 随机，无 padding)。
-    pub fn generate() -> String {
+    ///
+    /// 随机源失败时依次回退 OS `getrandom` / `/dev/urandom`，均不可用则 panic（fail-closed），
+    /// 绝不以时间戳等可预测值兜底。
+    pub fn try_generate() -> Result<String, String> {
         let mut buf = [0u8; 32];
-        let read_ok = std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut buf))
-            .is_ok();
-        if !read_ok {
-            // 兜底：系统时间熵（Linux 环境 /dev/urandom 通常可用）。
-            let t = now_ms();
-            let digest = Sha256::digest(t.to_le_bytes());
-            buf.copy_from_slice(&digest[..32]);
-        }
-        format!("egm_{}", URL_SAFE_NO_PAD.encode(buf))
+        fill_secure_random(&mut buf)?;
+        Ok(format!("egm_{}", URL_SAFE_NO_PAD.encode(buf)))
+    }
+
+    /// 生成高熵令牌；随机源不可用时 fail-closed panic，不输出弱 token。
+    pub fn generate() -> String {
+        Self::try_generate().unwrap_or_else(|e| panic!("secure random source unavailable: {e}"))
     }
 
     /// 令牌摘要：`sha256:<hex>`。
@@ -220,6 +231,13 @@ impl TokenVault {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn try_generate_uses_secure_random() {
+        let t = TokenVault::try_generate().expect("OS random source should work in test");
+        assert!(t.starts_with("egm_"));
+        assert!(t.len() > 40);
+    }
 
     #[test]
     fn generate_and_verify() {
