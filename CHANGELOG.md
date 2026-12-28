@@ -3,6 +3,82 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## 0.6.0 (2026-12-28)
+
+> **彻底移除 All / `0.0.0.0` 网络模式**：只保留「多选具体 IPv4 地址列表」绑定（默认 `["127.0.0.1"]`）。
+> `EgmNetworkMode` / `Selected` / `All` 概念、`listen_all()` / `listen_selected()` / `RunningServer::mode()`、
+> JSON `network.mode` / `network.selectedIps`、`status.mode`、`All` 关闭 Host 白名单特例全部删除；
+> 出现 `0.0.0.0` 一律明确拒绝并报迁移错误。
+
+### Changed
+
+- **网络模型（0.6.0 唯一模型：绑定具体 IPv4 地址列表）**：
+  - Kotlin：删除 `EgmNetworkMode.kt`（`Selected` / `All` 不再存在）。`EgmServer.Builder.bindAddresses:
+    MutableList<String>`（默认 `mutableListOf("127.0.0.1")`），`EgmServer.bindAddresses` 只读；多选、
+    去重、保持顺序，空列表抛 `EgmException`；校验拒绝 `0.0.0.0`、IPv6、方括号、主机名、链路本地
+    `169.254.0.0/16`、组播 `224.0.0.0/4`、广播、非法 IPv4；不自动叠加 `127.0.0.1`，未列出的地址端口不开。
+    `EgmServer.Builder.version` 默认 `0.6.0`。`buildConfigJson` 只输出 `bind{port,path}` +
+    `network.addresses`（显式 `JSONArray` 逐项写入），不再输出 `bind.address` / `mode` / `selectedIps`。
+  - Rust：删除 `NetworkMode` 枚举与 `NetworkConfig.mode`/`selected_ips`；`NetworkConfig { addresses }`
+    （默认 `["127.0.0.1"]`）。`EgmServerBuilder::bind_addresses(ips)` 多选具体 IPv4（`.network(...)`
+    同效），删除 `listen_all()` / `listen_selected()` / `RunningServer::mode()`；导出
+    `validate_bind_address` / `normalize_bind_addresses`。`bind_addr("0.0.0.0")` 不再进入通配模式，
+    `start_http` 校验阶段明确报错（含 `0.0.0.0` 与 `0.6.0`）；`bind_addr` 仅在未显式设置网络时
+    兼容推导地址列表，不覆盖显式 `network` / `bind_addresses`。
+  - JSON：唯一网络配置为 `network: { "addresses": ["127.0.0.1", "192.168.1.5"] }`。旧 `network.mode`
+    （`all` / `selected` / `loopback`）与 `network.selectedIps` 报迁移错误（含 `0.6.0` 与
+    `network.addresses` 提示）；旧 `bind.address="0.0.0.0"` 同样报迁移错误；`bind.address` 兼容推导
+    仅保留 `""`/`127.0.0.1`/`localhost` → `["127.0.0.1"]`、其余具体 IPv4 → `[该地址]`；`network.addresses`
+    显式空数组报错，省略 `addresses` 沿用默认 `["127.0.0.1"]`。
+  - egm-host `bind_http_listeners`：空列表或含 `0.0.0.0` 返回 `InvalidInput` 错误（0.6.0 已移除通配监听）。
+- **`EgmNetworks`**：`list()` 继续包含 `127.0.0.1` 并列出 up 接口的具体 IPv4（含局域网 / VPN /
+  `tailscale0` / `tun0` / easytier 虚拟网卡），过滤 `0.0.0.0` / 链路本地 / 组播 / 广播，去重，异常回退至少
+  `127.0.0.1`；`validateIpLiteral` 继续拒绝 `0.0.0.0` 等，报错字段名改为 `builder.bindAddresses`。
+- **status / 安全**：`EgmStatus` 删除 `mode` 字段；Rust `status_json()` 不再输出 `mode`，`addrs` 只返回
+  实际绑定的具体 `ip:port`，`addr` 为首个绑定地址便利字段，绝不出现 `0.0.0.0`。Host 白名单始终只由
+  实际绑定的具体 IP 推导（仅当绑定含 `127.0.0.1` 时允许 `localhost`），删除 `All` 关闭 Host 白名单特例
+  （rmcp 始终 `with_allowed_hosts`）；Origin 白名单逻辑保留。
+- **`EgmClientPrompt`**：`build(server)` 用 `status().addrs`；纯函数改为
+  `build(addrs: List<String>, port: Int, path: String, token: String)`（去掉 `mode` 参数）；防御性过滤
+  `0.0.0.0`，绝不出现 `0.0.0.0`；保留四段：固定头 + 端点（单行 / 多端点逐行）+ 单独一行
+  `端口：<port>`（全局唯一）+ `Authorization: Bearer <token>`；无占位 / 可达性 / 网络模式 /
+  `Content-Type` / `Accept` / 协议说明。
+- **ProGuard**：`consumer-rules.pro` 移除 `EgmNetworkMode` / `EgmNetworkMode$*` keep 规则（其余公共 API
+  keep 保留）。
+- **测试**：删除全部 `All` / `0.0.0.0` 正向用例；新增拒绝 `0.0.0.0`（Builder / JSON `network.addresses` /
+  `bind.address=0.0.0.0` / Rust config）、多选 `127.0.0.1` + 局域网 / 次要 IP（去重保序）、`status.addrs`
+  与无 `mode`、提示词不含 `0.0.0.0`（含纯函数过滤）、Host 白名单仅由绑定具体 IP 推导（含 127.0.0.1 才
+  允许 `localhost`）等回归；更新 `JvmSmokeTest`（新增多选 `127.0.0.1` + `127.0.0.2` 同端口双监听）、
+  `EgmServerConfigJsonTest`、`EgmStatusTest`、`EgmServerValidationTest`、`EgmNetworksTest`、
+  `RegistryReflectionTest` 与 Rust 单测。当前规模：Rust 单测 / 集成 47 通过 + doctest 2；Android JVM 单测 39。
+- **版本与同步**：SDK 升 `0.6.0`（Rust workspace 三 crate、AAR/POM 坐标、本地 maven 仅保留 `0.6.0`、
+  README / docs / 各 crate README / 脚本与基线同步）；`egm` skill 对齐 `0.6.0` 并升 `V1.7.1`（双副本同步，
+  `egs-lint` PASS）。
+- 版本口径：Rust workspace 全部 crate（`egm-core` / `egm-host` / `egm-jni`）`0.6.0`；Android AAR 坐标
+  `com.elegantgeek.egm:egm:0.6.0`；`EgmServer.Builder.version` 默认 `0.6.0`；`egm` skill `V1.7.1`。
+- 本地 maven 只保留 `0.6.0`（删除 `0.5.3` 目录并重写 metadata / 校验和），零历史版本残留。
+
+### 迁移（0.5.x → 0.6.0）
+
+- Kotlin：`networkMode = EgmNetworkMode.Selected(listOf("127.0.0.1", "192.168.1.5"))` →
+  `bindAddresses = mutableListOf("127.0.0.1", "192.168.1.5")`；`EgmNetworkMode.All` 无替代，改为列出具体 IPv4。
+- Rust：`.listen_selected([...])` → `.bind_addresses([...])`（或 `.network(NetworkConfig{addresses})`）；
+  `.listen_all()` 无替代，改为列出具体 IPv4；`RunningServer::mode()` / `status_json()["mode"]` 删除。
+- JSON：`network: { "mode": "selected", "selectedIps": [...] }` → `network: { "addresses": [...] }`；
+  `network: { "mode": "all" }` / `bind.address: "0.0.0.0"` → 改为 `network.addresses` 列具体 IPv4。
+
+### 发布资产（0.6.0）
+
+完成 Rust 与 Android 构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
+
+- `EGM-0.6.0.aar`
+- `EGM-0.6.0-maven.zip`
+- `EGM-0.6.0-src.tar.gz`
+- `EGM-CHANGELOG-v0.6.0.md`
+- `EGM-SHA256SUMS-v0.6.0.txt`
+
+验收命令：`bash scripts/verify.sh`（纯 SDK 全量验收，FAIL=0 为通过）。
+
 ## 0.5.3 (2026-12-28)
 
 > **`EgmClientPrompt` 加回单独端口行**：在 0.5.2 极简三段（固定头 + 端点 + Authorization）基础上，

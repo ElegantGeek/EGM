@@ -43,9 +43,11 @@ class EgmServerValidationTest {
     }
 
     @Test
-    fun startRejectsInvalidNetworkAndConcurrencyChangedAfterBuild() {
-        assertStartRejected({ networkMode = EgmNetworkMode.Selected(emptyList()) }, "networkMode")
-        assertStartRejected({ networkMode = EgmNetworkMode.Selected(listOf("::1")) }, "IPv4")
+    fun startRejectsInvalidBindAddressesAndConcurrencyChangedAfterBuild() {
+        assertStartRejected({ bindAddresses = mutableListOf() }, "bindAddresses")
+        assertStartRejected({ bindAddresses = mutableListOf("0.0.0.0") }, "0.0.0.0")
+        assertStartRejected({ bindAddresses = mutableListOf("::1") }, "IPv4")
+        assertStartRejected({ bindAddresses = mutableListOf("localhost") }, "IPv4")
         assertStartRejected({ maxConcurrent = 0 }, "maxConcurrent")
         assertStartRejected({ shutdownTimeoutMs = 0 }, "shutdownTimeoutMs")
     }

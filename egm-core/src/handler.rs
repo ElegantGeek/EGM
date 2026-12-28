@@ -88,22 +88,42 @@ impl EgmHandler {
 
     /// 供 JNI 状态查询使用的快照 JSON。
     ///
-    /// `mode`（`selected`|`all`）、`addrs`（实际绑定的全部
-    /// `ip:port`，统一端口）与 `path`；`addr`/`port` 保留为主地址兼容字段。
+    /// 只输出实际绑定的具体 IPv4：`addrs`（全部 `ip:port`，统一端口）、`addr`（首个地址的
+    /// IPv4 便利字段）、`port` 与 `path`；不输出网络模式，绝不出现 `0.0.0.0`。
     pub fn status_json(&self) -> Value {
         let addrs = self
             .actual_addrs
             .lock()
             .expect("addr lock poisoned")
             .clone();
-        let (host, port) = addrs
+        // 兜底首地址同样过滤未指定地址（0.0.0.0），保证 status 绝不出现通配地址。
+        let fallback_host = self
+            .config
+            .network
+            .addresses
+            .iter()
+            .find_map(|raw| {
+                raw.parse::<std::net::Ipv4Addr>()
+                    .ok()
+                    .filter(|ip| !ip.is_unspecified())
+                    .map(|ip| ip.to_string())
+            })
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        let (mut host, port) = addrs
             .first()
             .map(|a| (a.ip().to_string(), a.port()))
-            .unwrap_or((self.config.bind_address.clone(), self.config.bind_port));
+            .unwrap_or((fallback_host, self.config.bind_port));
+        if host
+            .parse::<std::net::Ipv4Addr>()
+            .map(|ip| ip.is_unspecified())
+            .unwrap_or(false)
+        {
+            host = "127.0.0.1".to_string();
+        }
         let addr_list: Vec<String> = if addrs.is_empty() {
             match host.parse::<std::net::Ipv4Addr>() {
-                Ok(ip) => vec![host::format_socket(ip, port)],
-                Err(_) => vec![format!("{host}:{port}")],
+                Ok(ip) if !ip.is_unspecified() => vec![host::format_socket(ip, port)],
+                _ => Vec::new(),
             }
         } else {
             addrs
@@ -118,7 +138,6 @@ impl EgmHandler {
             "name": self.config.name,
             "version": self.config.version,
             "transport": self.config.transport.as_str(),
-            "mode": self.config.network.mode.as_str(),
             "addr": host,
             "port": port,
             "addrs": addr_list,

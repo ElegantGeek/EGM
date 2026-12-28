@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# EGM 0.5.3 纯 SDK 发布集打包脚本。
-# 前置：已执行 Rust/Android 构建并发布本地 maven（android/egm/build/outputs/aar/egm-release.aar 与 android/maven/.../0.5.3 存在）。
+# EGM 0.6.0 纯 SDK 发布集打包脚本。
+# 前置：已执行 Rust/Android 构建并发布本地 maven（android/egm/build/outputs/aar/egm-release.aar 与 android/maven/.../0.6.0 存在）。
 # 输出（dist/，仅纯 SDK 五件）：
-#   EGM-0.5.3.aar
-#   EGM-0.5.3-maven.zip
-#   EGM-0.5.3-src.tar.gz
-#   EGM-CHANGELOG-v0.5.3.md
-#   EGM-SHA256SUMS-v0.5.3.txt
+#   EGM-0.6.0.aar
+#   EGM-0.6.0-maven.zip
+#   EGM-0.6.0-src.tar.gz
+#   EGM-CHANGELOG-v0.6.0.md
+#   EGM-SHA256SUMS-v0.6.0.txt
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="0.5.3"
+VERSION="0.6.0"
 DIST="$ROOT/dist"
 AAR_SRC="$ROOT/android/egm/build/outputs/aar/egm-release.aar"
 MVN_ROOT="$ROOT/android/maven"
@@ -45,7 +45,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 # 1) Android AAR
 cp "$AAR_SRC" "$DIST/EGM-$VERSION.aar"
 
-# 2) 本地 maven 仓库归档（0.5.3 产物 + 校验和 + metadata，不含历史版本）
+# 2) 本地 maven 仓库归档（0.6.0 产物 + 校验和 + metadata，不含历史版本）
 python3 - "$DIST/EGM-$VERSION-maven.zip" "$MVN_ROOT" "$VERSION" <<'PYZIP'
 import pathlib, sys, zipfile
 out, mvn_root, version = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
@@ -113,7 +113,7 @@ for need in 'EGM/README.md$' 'EGM/CHANGELOG.md$' 'EGM/Cargo.toml$' 'EGM/skills/e
   grep -Eq "$need" "$TMP_DIR/src-list.txt" || { echo "ERROR: 源码包缺必要文件: $need" >&2; exit 1; }
 done
 
-# 4) 本版发布说明（从 CHANGELOG 0.5.3 段生成 + 本版构建产物校验表）
+# 4) 本版发布说明（从 CHANGELOG 0.6.0 段生成 + 本版构建产物校验表）
 python3 - "$ROOT/CHANGELOG.md" "$DIST/EGM-CHANGELOG-v$VERSION.md" "$DIST/EGM-$VERSION.aar" "$DIST/EGM-$VERSION-maven.zip" "$DIST/EGM-$VERSION-src.tar.gz" "$VERSION" <<'PYNOTE'
 import hashlib, pathlib, re, sys
 src, out, aar, mzip, star, version = sys.argv[1:7]

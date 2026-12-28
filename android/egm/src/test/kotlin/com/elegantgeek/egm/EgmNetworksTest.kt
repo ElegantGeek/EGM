@@ -31,7 +31,7 @@ class EgmNetworksTest {
         )
         rejected.forEach { raw ->
             val ex = assertThrows(EgmException::class.java) { EgmNetworks.validateIpLiteral(raw) }
-            assertTrue("消息缺字段名: ${ex.message}", ex.message?.contains("networkMode.ips") == true)
+            assertTrue("消息缺字段名: ${ex.message}", ex.message?.contains("bindAddresses") == true)
             assertTrue("消息缺原值: ${ex.message}", ex.message?.contains(raw) == true)
         }
     }
@@ -47,7 +47,7 @@ class EgmNetworksTest {
         )
         rejected.forEach { raw ->
             val ex = assertThrows(EgmException::class.java) { EgmNetworks.validateIpLiteral(raw) }
-            assertTrue("消息缺字段名: ${ex.message}", ex.message?.contains("networkMode.ips") == true)
+            assertTrue("消息缺字段名: ${ex.message}", ex.message?.contains("bindAddresses") == true)
             assertTrue("消息缺原值: ${ex.message}", ex.message?.contains(raw) == true)
         }
     }
@@ -81,6 +81,7 @@ class EgmNetworksTest {
             addresses.count { it.address == "127.0.0.1" },
         )
         assertTrue(addresses.first { it.address == "127.0.0.1" }.isLoopback)
+        assertTrue("统一列表不得出现 0.0.0.0", addresses.none { it.address == "0.0.0.0" })
         addresses.forEach { addr ->
             val raw = InetAddress.getByName(addr.address)
             assertTrue("应仅为 IPv4: ${addr.address}", raw is Inet4Address)

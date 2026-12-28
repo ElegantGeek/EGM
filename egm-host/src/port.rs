@@ -1,7 +1,7 @@
 //! 端口探测与绑定（SPEC §7.2）：实际监听地址/端口 MUST 回读。
 //!
-//! 仅支持 IPv4：按 `selected` / `all` 两种网络模式一次性绑定全部候选 IPv4
-//! 地址；任一地址失败即回滚已绑监听并返回带 `ip:port` 的清晰错误。
+//! 仅支持具体 IPv4：一次性绑定候选 IPv4 地址列表（默认 `["127.0.0.1"]`，不允许 `0.0.0.0` 通配）；
+//! 任一地址失败即回滚已绑监听并返回带 `ip:port` 的清晰错误。
 
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -100,8 +100,14 @@ pub async fn bind_http_listener(
     }))
 }
 
-/// 绑定单个 IPv4 地址的 TCP 监听器（IPv4 域）。
+/// 绑定单个 IPv4 地址的 TCP 监听器（IPv4 域）；拒绝未指定地址 `0.0.0.0`（0.6.0 已移除通配监听）。
 fn bind_one(ip: Ipv4Addr, port: u16) -> std::io::Result<std::net::TcpListener> {
+    if ip.is_unspecified() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "bind address 0.0.0.0 is not allowed since EGM 0.6.0: bind concrete IPv4 addresses instead",
+        ));
+    }
     let sock_addr = SocketAddrV4::new(ip, port);
     let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     let _ = socket.set_reuse_address(true);
@@ -135,7 +141,7 @@ pub fn format_socket(ip: Ipv4Addr, port: u16) -> String {
 
 /// 多地址统一端口绑定。
 ///
-/// - `ips` 为空：返回 `InvalidInput` 错误。
+/// - `ips` 为空：返回 `InvalidInput` 错误；含 `0.0.0.0`：返回 `InvalidInput` 错误。
 /// - `preferred_port == 0`：先把首个 IP 绑到 `:0` 回读端口，再把其余 IP 绑到同一端口；
 ///   若后续绑定遇 `AddrInUse`（极小概率竞态）重试，最多 3 次；其他错误立即回滚并返回。
 /// - `preferred_port > 0`：依次尝试 `preferred..preferred+max_tries`，
@@ -314,15 +320,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bind_all_unspecified_v4() {
-        let bound = bind_http_listeners(&[Ipv4Addr::UNSPECIFIED], 0, 1)
+    async fn unspecified_v4_is_rejected() {
+        let err = bind_http_listeners(&[Ipv4Addr::UNSPECIFIED], 0, 1)
             .await
-            .unwrap();
-        assert_eq!(bound.listeners.len(), 1);
-        let (ip, listener) = &bound.listeners[0];
-        assert_eq!(*ip, Ipv4Addr::UNSPECIFIED);
-        assert_ne!(bound.port, 0);
-        assert_eq!(listener.local_addr().unwrap().port(), bound.port);
+            .err()
+            .expect("0.0.0.0 应被拒绝");
+        assert_eq!(err.source.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("0.0.0.0"), "err={err}");
+        let err = bind_http_listeners(&[Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED], 0, 1)
+            .await
+            .err()
+            .expect("列表含 0.0.0.0 应被拒绝");
+        assert_eq!(err.source.kind(), std::io::ErrorKind::InvalidInput);
     }
 
     #[tokio::test]

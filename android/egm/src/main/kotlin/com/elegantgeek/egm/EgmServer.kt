@@ -49,8 +49,8 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
     /** 配置的 MCP 端点路径。 */
     val path: String get() = builder.path
 
-    /** 配置的网卡范围模式。 */
-    val networkMode: EgmNetworkMode get() = builder.networkMode
+    /** 配置的绑定地址列表原始输入（具体 IPv4；默认 `["127.0.0.1"]`）；不去重，去重与校验在 `build()`/`start()`/配置序列化阶段进行。 */
+    val bindAddresses: List<String> get() = builder.bindAddresses.toList()
 
     /** 最近一次状态快照；未启动为 null。 */
     fun status(): EgmStatus? = synchronized(lock) { status }
@@ -137,28 +137,23 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         val server = JSONObject().put("name", builder.name).put("version", builder.version)
         builder.instructions?.let { server.put("instructions", it) }
         val bind = JSONObject()
-            .put("address", "127.0.0.1")
             .put("port", builder.port)
             .put("path", builder.path)
-        val mode = builder.networkMode
-        val network = JSONObject().put("mode", mode.wireName)
-        if (mode is EgmNetworkMode.Selected) {
-            // Selected 仅绑定勾选地址：校验、规范化并去重，不自动叠加 127.0.0.1。
-            val normalizedIps = mode.ips
-                .map { EgmNetworks.validateIpLiteral(it) }
-                .distinct()
-            if (normalizedIps.isEmpty()) {
-                throw EgmException(
-                    "builder.networkMode.ips 不能为空：Selected 模式至少需要一个 IPv4 地址，实际 ${mode.ips}",
-                )
-            }
-            // Android 的 org.json.JSONObject.put(String, Object) 遇到 Kotlin/Java List 会直接
-            // 调用 List.toString()，序列化成字符串 "[\"127.0.0.1\"]" 而不是 JSON 数组；JVM 版
-            // org.json 不会暴露该差异。这里必须显式构造 JSONArray 并逐个 put 字符串。
-            val selectedIpsJson = JSONArray()
-            normalizedIps.forEach { selectedIpsJson.put(it) }
-            network.put("selectedIps", selectedIpsJson)
+        // 0.6.0：唯一网络配置 network.addresses（具体 IPv4 列表，校验、去重保序，不自动叠加 127.0.0.1）。
+        val normalizedIps = builder.bindAddresses
+            .map { EgmNetworks.validateIpLiteral(it) }
+            .distinct()
+        if (normalizedIps.isEmpty()) {
+            throw EgmException(
+                "builder.bindAddresses 不能为空：至少需要一个具体 IPv4 地址，实际 ${builder.bindAddresses}",
+            )
         }
+        // Android 的 org.json.JSONObject.put(String, Object) 遇到 Kotlin/Java List 会直接
+        // 调用 List.toString()，序列化成字符串 "[\"127.0.0.1\"]" 而不是 JSON 数组；JVM 版
+        // org.json 不会暴露该差异。这里必须显式构造 JSONArray 并逐个 put 字符串。
+        val addressesJson = JSONArray()
+        normalizedIps.forEach { addressesJson.put(it) }
+        val network = JSONObject().put("addresses", addressesJson)
         val auth = JSONObject()
             .put("enabled", true)
             .put("token", token)
@@ -181,7 +176,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var name: String = "egm-android"
 
         /** MCP 实现版本（`serverInfo.version`）。 */
-        var version: String = "0.5.3"
+        var version: String = "0.6.0"
 
         /** 发给客户端的使用说明；可空。 */
         var instructions: String? = null
@@ -193,10 +188,11 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var token: String? = null
 
         /**
-         * 网卡范围模式，默认 `Selected(listOf("127.0.0.1"))`（仅本地，安全默认）。
-         * `Selected(ips)` 只绑定勾选地址（去重、至少一个）；`All` 绑 `0.0.0.0` 并忽略列表。
+         * 要绑定的具体 IPv4 地址列表（多选、去重、保持顺序），默认 `["127.0.0.1"]`（仅本机，安全默认）。
+         * 只绑定列出的地址，不自动叠加 `127.0.0.1`，未列出的地址端口不开；空列表报错。
+         * 校验拒绝 `0.0.0.0`、IPv6、方括号、主机名、链路本地、组播、广播与非法 IPv4。
          */
-        var networkMode: EgmNetworkMode = EgmNetworkMode.Selected(listOf("127.0.0.1"))
+        var bindAddresses: MutableList<String> = mutableListOf("127.0.0.1")
 
         /** 绑定端口；`0` = 系统分配空闲端口（实际端口回读见 [EgmServer.port]）。 */
         var port: Int = 0
@@ -241,17 +237,12 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
             if (port !in 0..65535) throw EgmException("builder.port 必须在 0..65535 之间，实际 $port")
             if (path.isBlank()) throw EgmException("builder.path 不能为空")
             if (!path.startsWith("/")) throw EgmException("builder.path 必须以 '/' 开头，实际 '$path'")
-            when (val mode = networkMode) {
-                is EgmNetworkMode.Selected -> {
-                    if (mode.ips.isEmpty()) {
-                        throw EgmException(
-                            "builder.networkMode.ips 不能为空：Selected 模式至少需要一个 IPv4 地址，实际 ${mode.ips}",
-                        )
-                    }
-                    mode.ips.forEach { EgmNetworks.validateIpLiteral(it) }
-                }
-                EgmNetworkMode.All -> Unit
+            if (bindAddresses.isEmpty()) {
+                throw EgmException(
+                    "builder.bindAddresses 不能为空：至少需要一个具体 IPv4 地址，实际 $bindAddresses",
+                )
             }
+            bindAddresses.forEach { EgmNetworks.validateIpLiteral(it) }
             if (maxConcurrent <= 0) throw EgmException("builder.maxConcurrent 必须为正整数，实际 $maxConcurrent")
             if (shutdownTimeoutMs <= 0) throw EgmException("builder.shutdownTimeoutMs 必须为正整数（毫秒），实际 $shutdownTimeoutMs")
         }

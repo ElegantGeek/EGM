@@ -191,41 +191,32 @@ class RegistryReflectionTest {
     }
 
     @Test
-    fun builderDefaultNetworkModeIsSelectedLoopback() {
+    fun builderDefaultBindAddressesIsLoopback() {
         val builder = EgmServer.Builder()
-        assertEquals(EgmNetworkMode.Selected(listOf("127.0.0.1")), builder.networkMode)
-        builder.build()
+        assertEquals(listOf("127.0.0.1"), builder.bindAddresses)
+        val server = builder.build()
+        assertEquals(listOf("127.0.0.1"), server.bindAddresses)
     }
 
     @Test
-    fun selectedModeRejectsInvalidIpsAndEmptyList() {
-        assertThrows(EgmException::class.java) {
-            EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("0.0.0.0")) }.build()
-        }
-        assertThrows(EgmException::class.java) {
-            EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("::1")) }.build()
-        }
-        assertThrows(EgmException::class.java) {
-            EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("2001:db8::1")) }.build()
-        }
-        assertThrows(EgmException::class.java) {
-            EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(listOf("not-an-ip")) }.build()
+    fun bindAddressesRejectsInvalidIpsAndEmptyList() {
+        for (bad in listOf("0.0.0.0", "::1", "[::1]", "2001:db8::1", "localhost", "169.254.1.1", "224.0.0.1", "255.255.255.255", "not-an-ip")) {
+            assertThrows("应拒绝 $bad", EgmException::class.java) {
+                EgmServer.Builder().apply { bindAddresses = mutableListOf(bad) }.build()
+            }
         }
         val emptyErr = assertThrows(EgmException::class.java) {
-            EgmServer.Builder().apply { networkMode = EgmNetworkMode.Selected(emptyList()) }.build()
+            EgmServer.Builder().apply { bindAddresses = mutableListOf() }.build()
         }
         assertTrue("空列表报错信息不清: ${emptyErr.message}", emptyErr.message?.contains("不能为空") == true)
     }
 
     @Test
-    fun allModeBuildsWithoutSelectionListAndBlankTokenStillBuilds() {
-        EgmServer.Builder().apply {
-            networkMode = EgmNetworkMode.All
+    fun multipleBindAddressesAndDuplicatesAndBlankTokenStillBuild() {
+        val server = EgmServer.Builder().apply {
+            bindAddresses = mutableListOf("127.0.0.1", "192.168.1.5", "127.0.0.1")
             token = "   "
         }.build()
-        EgmServer.Builder().apply {
-            networkMode = EgmNetworkMode.Selected(listOf("127.0.0.1", "127.0.0.1"))
-            token = "   "
-        }.build()
+        assertEquals(listOf("127.0.0.1", "192.168.1.5", "127.0.0.1"), server.bindAddresses)
     }
 }

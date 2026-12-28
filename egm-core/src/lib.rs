@@ -23,7 +23,7 @@
 //!     annotations: None,
 //!     handler,
 //! };
-//! let mut builder = EgmServerBuilder::new("egm-embed", "0.5.3", "embedded MCP server")
+//! let mut builder = EgmServerBuilder::new("egm-embed", "0.6.0", "embedded MCP server")
 //!     .bearer_token("egm_local_token");
 //! builder.register_tool(reg).unwrap();
 //! let _server = builder.build();
@@ -54,8 +54,8 @@ pub mod server;
 pub use rmcp::model::{CallToolResult, ContentBlock};
 
 pub use config::{
-    AccessConfig, AuthConfig, EgmConfig, EgmServerConfig, NetworkConfig, NetworkMode, Transport,
-    validate_selected_ip,
+    AccessConfig, AuthConfig, EgmConfig, EgmServerConfig, NetworkConfig, Transport,
+    normalize_bind_addresses, validate_bind_address,
 };
 pub use handler::EgmHandler;
 pub use host::{AccessPolicy, AccessPolicyConfig, ConcurrencyGate, PolicyDeny, TokenVault};

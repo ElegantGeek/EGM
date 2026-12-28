@@ -1,6 +1,6 @@
 # Android 层（Kotlin AAR）说明
 
-> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.5.3`。本文描述对外公共 API、
+> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.6.0`。本文描述对外公共 API、
 > 引用方式与 JNI 契约。内部类型（`EgmNative` / 回调 / 注册表实现 / Base64 工具）不对外暴露。
 > SDK 为纯 SDK：**无任何 UI / Compose 组件**，启停与地址选择界面由宿主自行实现。
 
@@ -17,12 +17,12 @@
 ```kotlin
 // 发布坐标
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.5.3")
+    implementation("com.elegantgeek.egm:egm:0.6.0")
 }
 
 // 或直接引用本地 AAR
 dependencies {
-    implementation(files("libs/egm-0.5.3.aar"))
+    implementation(files("libs/egm-0.6.0.aar"))
 }
 ```
 
@@ -39,9 +39,8 @@ class MyTools {
 val server = EgmServer.Builder().apply {
     name = "my-app-mcp"
     version = "1.0.0"
-    // 默认即 Selected(listOf("127.0.0.1"))；只绑勾选 IPv4，不自动叠加 127.0.0.1
-    networkMode = EgmNetworkMode.Selected(listOf("127.0.0.1"))
-    // 或 All：只绑 0.0.0.0，忽略选择列表（宿主隐藏地址选择行）
+    // 默认即 listOf("127.0.0.1")；只绑勾选 IPv4，不自动叠加 127.0.0.1
+    bindAddresses = mutableListOf("127.0.0.1")
     token = "egm_local_token"
     addTool(MyTools())
 }.build()
@@ -56,7 +55,7 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 ### `EgmServer`
 
 门面类。只读属性：`isRunning` / `bearerToken` / `port` / `addr` / `addrs` / `path` /
-`networkMode`。方法：`start()` / `stop()` / `status()` / `destroy()`，并实现 `AutoCloseable`
+`bindAddresses`。方法：`start()` / `stop()` / `status()` / `destroy()`，并实现 `AutoCloseable`
 （`close()` 等价 `stop()`）。
 
 - `start()`：启动前重新执行与 `build()` 相同的完整参数校验；扫描工具、创建 native 实例、注册工具并启动监听；重复调用不重复启动；任一环节（含状态解析）失败都会销毁已创建
@@ -71,10 +70,10 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 | 属性 | 说明 |
 | --- | --- |
 | `name` | MCP 实现名称（`serverInfo.name`），默认 `egm-android`。 |
-| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.5.3`。 |
+| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.6.0`。 |
 | `instructions` | 发给客户端的使用说明，可空。 |
 | `token` | 静态 Bearer token；留空则启动时自动生成 `egm_` + Base64Url(32B)。强制 Bearer，不允许匿名。 |
-| `networkMode` | `EgmNetworkMode`，默认 `Selected(listOf("127.0.0.1"))`。 |
+| `bindAddresses` | 要绑定的具体 IPv4 地址列表（`MutableList<String>`），默认 `mutableListOf("127.0.0.1")`；多选、去重、保持顺序（去重与校验在 `build()`/`start()`/配置序列化阶段生效），不自动叠加回环。 |
 | `port` | 绑定端口；`0` = 系统分配空闲端口（实际端口回读见 `EgmServer.port`）。 |
 | `path` | MCP 端点路径，默认 `/mcp`。 |
 | `taskEnabled` | 是否启用 Tasks 扩展（默认关闭）。 |
@@ -82,15 +81,18 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 | `shutdownTimeoutMs` | 优雅关闭等待在途请求的超时（毫秒）。 |
 
 方法：`addTool(vararg)` / `addTools(List)` / `build()`。`build()` / `start()` 使用同一套校验端口、路径、
-IP 字面量与并发 / 超时配置（`build()` 后字段仍可变，`start()` 会再次校验）；`Selected` 空列表、非法 IP 均抛 `EgmException`。
+IP 字面量与并发 / 超时配置（`build()` 后字段仍可变，`start()` 会再次校验）；空列表、`0.0.0.0`、
+IPv6、主机名、链路本地 / 组播 / 广播等非法项均抛 `EgmException`（消息含 `builder.bindAddresses`）。
 
 ### 网络类型
 
-- `EgmNetworkMode`：sealed，只保留两种模式：
-  - `Selected(ips: List<String>)`：只监听勾选 IPv4 地址（去重，不自动叠加 `127.0.0.1`）；
-    `127.0.0.1` 是可选列表中的普通选项；`ips` 必须非空且均为合法 IPv4 字面量。
-  - `All`：只监听 `0.0.0.0`，忽略并清空选择列表；宿主可隐藏地址选择列表行，SDK 无 UI。
-  - `wireName` 对齐 `network.mode`（只输出 `selected` / `all`）。
+- `bindAddresses`：Builder 与门面只读属性均为具体 IPv4 地址列表（`List<String>` /
+  `MutableList<String>`）；只读属性返回配置的原始输入（保留顺序与重复项，不去重）。
+  实际监听只绑定列出的地址（生效时按输入顺序去重、保序，不自动叠加 `127.0.0.1`）；
+  `127.0.0.1` 是可选列表中的普通选项；列表必须非空且每项均为合法 IPv4 字面量。
+  校验拒绝 `0.0.0.0`、IPv6（`::1`、`fe80::1`、`2001:db8::1`）、方括号（`[::1]`）、主机名
+  （`localhost`、`example.com`）、非法 IPv4、链路本地 `169.254.0.0/16`、组播 `224.0.0.0/4`、
+  广播 `255.255.255.255`。
 - `EgmNetworkAddress(address, interfaceName, displayName, isLoopback)`：`endpoint(port, path)`
   拼接可访问端点 URL；`isLoopback` 仅作展示标记。
 - `EgmNetworkInterface(name, displayName, addresses)`：一张网卡及其可选 IPv4 地址。
@@ -106,31 +108,30 @@ IP 字面量与并发 / 超时配置（`build()` 后字段仍可变，`start()` 
 - `EgmClientPrompt.HEADER`：固定首行 `请帮我配置这个 MCP 服务（Streamable HTTP）：`。
 - `EgmClientPrompt.build(server: EgmServer): String`：直接使用运行中服务器的实际 `status().addrs`
   （仅当 `addrs` 为空时由 `addr` / `port` 兜底）；服务器未启动 / 状态为空抛 `EgmException`。
-- `EgmClientPrompt.build(mode, addrs, port, path, token): String`：保留签名兼容，不按 `mode`
-  做任何分支，仅严格按 `addrs` 输出去重、保序的端点；`Selected` 只出现勾选 IP，`All` 原样出现
-  `0.0.0.0`，不过滤、不生成占位、不出现其它 IP。
+- `EgmClientPrompt.build(addrs: List<String>, port: Int, path: String, token: String): String`：
+  纯函数版本，严格按 `addrs` 输出去重、保序的端点；`0.0.0.0` 条目被防御性过滤，绝不进入输出，
+  不生成占位、不出现其它 IP。
 - 输出格式：固定头 → 端点 → 单独一行 `端口：<port>` → `Authorization: Bearer <token>`。
   单个端点写 `端点：http://<addr>:<port><path>`；多个端点先写 `端点：` 再逐行列出每个 URL；
-  端点 URL 内保留端口。`端口：<port>` 无论单 / 多端点、`Selected` / `All` 都恰好出现一次，
-  是整个提示词唯一端口行。不输出网络模式、可达性、占位替换、路径 / 请求头块、
-  `Content-Type`、`Accept` 或协议步骤等任何额外文字。
+  端点 URL 内保留端口。`端口：<port>` 无论单 / 多端点都恰好出现一次，是整个提示词唯一端口行。
+  不输出网络模式、可达性、占位替换、路径 / 请求头块、`Content-Type`、`Accept` 或协议步骤等任何额外文字。
 - 不提供 JSON 配置模板或其它模板。
 
-示例（`All`，固定 4 行）：
+示例（绑定局域网地址，固定 4 行）：
 
 ```text
 请帮我配置这个 MCP 服务（Streamable HTTP）：
-端点：http://0.0.0.0:41227/mcp
+端点：http://192.168.1.5:41227/mcp
 端口：41227
-Authorization: Bearer egm_all_token
+Authorization: Bearer egm_local_token
 ```
 
 ### 令牌与状态
 
 - `EgmToken`：`generate()` 生成 `egm_` + Base64Url(32B 无 padding)；`mask(token)` 展示脱敏。
-- `EgmStatus(addr, port, addrs, mode, path, running, tools, raw)`；`EgmStatus.fromJson(String)` 兼容运行态 `status:"running"`（0.5.3 同时输出 `running:true`）与 JNI 未运行 `running:false`；
-  `mode` 只上报 `selected` / `all`；`addrs` 只含实际绑定的纯 IPv4 `ip:port`（`Selected` 仅勾选
-  地址，`All` 仅 `0.0.0.0`）。`raw` 保留原始状态 JSON 串，便于取未建模字段。
+- `EgmStatus(addr, port, addrs, path, running, tools, raw)`；`EgmStatus.fromJson(String)` 兼容运行态 `status:"running"`（0.6.0 同时输出 `running:true`）与 JNI 未运行 `running:false`；
+  `addrs` 只含实际绑定的具体 IPv4 `ip:port`（绝不出现 `0.0.0.0`），`addr` 为首个绑定地址的
+  IPv4 便利字段。`raw` 保留原始状态 JSON 串，便于取未建模字段。
 - `EgmException(message, cause?)`：native 创建 / 启动失败、句柄无效、配置非法、工具重名等运行时错误。
 
 ### 注解
@@ -169,7 +170,7 @@ Authorization: Bearer egm_all_token
 - 数据类 / 自定义对象未做结构化 Schema 映射，请用 `Map` / `List` / 原始类型。
 - 前台保活服务、通知渠道由宿主 App 按需实现；SDK 不内置前台服务。
 - AAR `proguard.txt` 已保留公共类 `EgmClientPrompt`（`-keep class com.elegantgeek.egm.EgmClientPrompt { public *; }`），避免宿主 R8 裁剪极简提示词 API。
-- 0.5.3 尚未在真机实测，详见 [`SPEC.md`](SPEC.md) §8。
+- 真机连通与强制 token 真机链路以实测为准，详见 [`SPEC.md`](SPEC.md) §8。
 
 ## 8. 宿主嵌入
 
@@ -177,5 +178,6 @@ Authorization: Bearer egm_all_token
 `stop()` / `destroy()` 等阻塞调用放后台线程或 IO 协程，退出前调用 `destroy()`。SDK 不绑定特定
 部署场景，也不提供进程判定、单例持有或保活辅助类型。
 
-迁移：0.4.0 的 `EgmNetworkMode.Loopback` 改为默认 `EgmNetworkMode.Selected(listOf("127.0.0.1"))`；
-JSON 迁移与 Host 策略见 [`NETWORK-ACCESS.md`](NETWORK-ACCESS.md)。
+迁移：0.6.0 已移除 `EgmNetworkMode`（含 `Selected` / `All`）与 `networkMode` 字段，网络配置统一为
+`bindAddresses` 具体 IPv4 列表；旧 JSON `network.mode` / `network.selectedIps` / `bind.address=0.0.0.0`
+均报 0.6.0 迁移错误，见 [`NETWORK-ACCESS.md`](NETWORK-ACCESS.md)。

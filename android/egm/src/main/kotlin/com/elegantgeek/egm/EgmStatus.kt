@@ -7,8 +7,8 @@ import org.json.JSONObject
  *
  * @property addr 实际监听主地址；未启动为 null。
  * @property port 实际监听端口（端口回读，不等于配置端口）；未启动为 null。
- * @property addrs 实际绑定的全部 socket 地址串（IPv4 `host:port`）；缺省时由 [addr] + [port] 回退单元素。
- * @property mode 监听网卡模式（`selected` / `all`）；未上报为 null。
+ * @property addrs 实际绑定的全部 socket 地址串（具体 IPv4 `host:port`，绝不出现 `0.0.0.0`）；
+ *   缺省时由 [addr] + [port] 回退单元素。
  * @property path MCP 端点路径；未上报为 null。
  * @property running 是否在运行。
  * @property tools 已注册工具名列表（以 native 返回为准）。
@@ -18,7 +18,6 @@ data class EgmStatus(
     val addr: String?,
     val port: Int?,
     val addrs: List<String>,
-    val mode: String?,
     val path: String?,
     val running: Boolean,
     val tools: List<String>,
@@ -40,13 +39,11 @@ data class EgmStatus(
             val addrs = obj.optJSONArray("addrs")?.let { arr ->
                 List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
             } ?: addr?.let { a -> listOfNotNull(port?.let { "$a:$it" }) } ?: emptyList()
-            val mode = obj.optString("mode").ifBlank { null }
             val path = obj.optString("path").ifBlank { null }
             return EgmStatus(
                 addr = addr,
                 port = port,
                 addrs = addrs,
-                mode = mode,
                 path = path,
                 running = running,
                 tools = tools,

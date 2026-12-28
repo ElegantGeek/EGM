@@ -43,9 +43,10 @@ class JvmSmokeTest {
 
     @Test
     fun jvmSmoke() {
+        sessionId = null
         val builder: EgmServer.Builder = EgmServer.Builder()
         builder.name = "egm-jvm-smoke"
-        builder.version = "0.5.3"
+        builder.version = "0.6.0"
         builder.instructions = "JVM 冒烟验证"
         builder.token = "dev-token"
         builder.addTool(TestTools())
@@ -55,14 +56,15 @@ class JvmSmokeTest {
         try {
             server.start()
             port = server.port ?: error("status 无实际端口")
-            println("[smoke] server up port=$port mode=${server.networkMode.wireName} addrs=${server.addrs}")
+            println("[smoke] server up port=$port bindAddresses=${server.bindAddresses} addrs=${server.addrs}")
 
-            val st = server.status()
-            check(server.networkMode == EgmNetworkMode.Selected(listOf("127.0.0.1"))) {
-                "默认网络模式应为 Selected(127.0.0.1)，实际 ${server.networkMode}"
+            val st = server.status() ?: error("status 为空")
+            check(server.bindAddresses == listOf("127.0.0.1")) {
+                "默认绑定地址应为 [127.0.0.1]，实际 ${server.bindAddresses}"
             }
-            check(st?.mode == "selected") { "status.mode 应为 selected，实际 ${st?.mode}" }
-            check(st.addrs.size == 1) { "status.addrs 应仅含单个已选地址: ${st.addrs}" }
+            check(!st.raw.contains("\"mode\"")) { "status 不应再输出 mode: ${st.raw}" }
+            check(!st.raw.contains("0.0.0.0")) { "status 不应出现 0.0.0.0: ${st.raw}" }
+            check(st.addrs.size == 1) { "status.addrs 应仅含单个已绑定地址: ${st.addrs}" }
             check(st.addrs == listOf("127.0.0.1:$port")) { "status.addrs 应为 127.0.0.1:$port: ${st.addrs}" }
 
             val prompt = EgmClientPrompt.build(server)
@@ -72,9 +74,9 @@ class JvmSmokeTest {
                 端口：$port
                 Authorization: Bearer dev-token
             """.trimIndent()
-            check(prompt == expectedPrompt) { "Selected 提示词应恰为固定头+端点+端口+Authorization: $prompt" }
-            check(Regex("(?m)^端口：$port$").findAll(prompt).count() == 1) { "Selected 应恰有一行 端口：$port: $prompt" }
-            check(Regex("端口：").findAll(prompt).count() == 1) { "Selected 端口行应全局唯一: $prompt" }
+            check(prompt == expectedPrompt) { "默认提示词应恰为固定头+端点+端口+Authorization: $prompt" }
+            check(Regex("(?m)^端口：$port$").findAll(prompt).count() == 1) { "应恰有一行 端口：$port: $prompt" }
+            check(Regex("端口：").findAll(prompt).count() == 1) { "端口行应全局唯一: $prompt" }
             listOf(
                 "0.0.0.0",
                 "网络模式",
@@ -89,44 +91,21 @@ class JvmSmokeTest {
                 "initialize",
                 "Mcp-Session-Id",
             ).forEach { forbidden ->
-                check(!prompt.contains(forbidden)) { "Selected 提示词不应包含 '$forbidden': $prompt" }
+                check(!prompt.contains(forbidden)) { "提示词不应包含 '$forbidden': $prompt" }
             }
 
-            val allPrompt = EgmClientPrompt.build(
-                mode = "all",
-                addrs = listOf("0.0.0.0:41227"),
+            // 0.0.0.0 已彻底移除：即使误传入也被防御性过滤，绝不进入提示词。
+            val wildcardPrompt = EgmClientPrompt.build(
+                addrs = listOf("0.0.0.0:41227", "127.0.0.1:41227"),
                 port = 41227,
                 path = "/mcp",
-                token = "all-token",
+                token = "tok",
             )
-            val expectedAllPrompt = """
-                请帮我配置这个 MCP 服务（Streamable HTTP）：
-                端点：http://0.0.0.0:41227/mcp
-                端口：41227
-                Authorization: Bearer all-token
-            """.trimIndent()
-            check(allPrompt == expectedAllPrompt) { "All 提示词应恰为固定头+0.0.0.0 端点+端口+Authorization: $allPrompt" }
-            check(Regex("(?m)^端口：41227$").findAll(allPrompt).count() == 1) { "All 应恰有一行 端口：41227: $allPrompt" }
-            check(Regex("端口：").findAll(allPrompt).count() == 1) { "All 端口行应全局唯一: $allPrompt" }
-            listOf(
-                "127.0.0.1",
-                "占位",
-                "<本机局域网 IPv4>",
-                "网络模式",
-                "可达",
-                "路径：",
-                "请求头：",
-                "Content-Type",
-                "Accept",
-                "Streamable HTTP MCP 协议接入",
-                "initialize",
-                "Mcp-Session-Id",
-            ).forEach { forbidden ->
-                check(!allPrompt.contains(forbidden)) { "All 提示词不应包含 '$forbidden': $allPrompt" }
-            }
+            check(!wildcardPrompt.contains("0.0.0.0")) { "提示词绝不应出现 0.0.0.0: $wildcardPrompt" }
+            check(wildcardPrompt.contains("端点：http://127.0.0.1:41227/mcp")) { "应保留具体 IP 端点: $wildcardPrompt" }
+            check(Regex("端口：").findAll(wildcardPrompt).count() == 1) { "端口行应全局唯一: $wildcardPrompt" }
 
             val multiPrompt = EgmClientPrompt.build(
-                mode = "selected",
                 addrs = listOf("127.0.0.1:39293", "192.168.1.5:39293", "127.0.0.1:39293"),
                 port = 39293,
                 path = "/mcp",
@@ -140,10 +119,10 @@ class JvmSmokeTest {
                 端口：39293
                 Authorization: Bearer multi-token
             """.trimIndent()
-            check(multiPrompt == expectedMultiPrompt) { "Selected 多 IP 提示词应恰为固定头+多端点+端口+Authorization: $multiPrompt" }
-            check(Regex("(?m)^端口：39293$").findAll(multiPrompt).count() == 1) { "Selected 多 IP 应恰有一行 端口：39293: $multiPrompt" }
-            check(Regex("端口：").findAll(multiPrompt).count() == 1) { "Selected 多 IP 端口行应全局唯一: $multiPrompt" }
-            check(!multiPrompt.contains("0.0.0.0")) { "Selected 多 IP 不应出现 0.0.0.0: $multiPrompt" }
+            check(multiPrompt == expectedMultiPrompt) { "多 IP 提示词应恰为固定头+多端点+端口+Authorization: $multiPrompt" }
+            check(Regex("(?m)^端口：39293$").findAll(multiPrompt).count() == 1) { "多 IP 应恰有一行 端口：39293: $multiPrompt" }
+            check(Regex("端口：").findAll(multiPrompt).count() == 1) { "多 IP 端口行应全局唯一: $multiPrompt" }
+            check(!multiPrompt.contains("0.0.0.0")) { "多 IP 不应出现 0.0.0.0: $multiPrompt" }
 
             val base = "http://127.0.0.1:$port/mcp"
 
@@ -198,7 +177,54 @@ class JvmSmokeTest {
 
         // 7) 端口已释放
         assertPortReleased(port)
-        println("[smoke] PASS: server stopped, port $port released")
+
+        // 8) 多选具体 IPv4（127.0.0.1 + 127.0.0.2）：同端口双监听、status 无 mode/无 0.0.0.0、提示词两行端点。
+        sessionId = null
+        val multiBuilder = EgmServer.Builder()
+        multiBuilder.name = "egm-jvm-smoke-multi"
+        multiBuilder.version = "0.6.0"
+        multiBuilder.token = "dev-token"
+        multiBuilder.bindAddresses = mutableListOf("127.0.0.1", "127.0.0.2", "127.0.0.1")
+        val multiServer = multiBuilder.build()
+        var multiPort = 0
+        try {
+            multiServer.start()
+            multiPort = multiServer.port ?: error("多地址 status 无实际端口")
+            val mst = multiServer.status() ?: error("多地址 status 为空")
+            check(
+                mst.addrs == listOf("127.0.0.1:$multiPort", "127.0.0.2:$multiPort"),
+            ) { "多地址 status.addrs 应为去重后的两个具体地址: ${mst.addrs}" }
+            check(mst.addr == "127.0.0.1") { "多地址 addr 应为首个绑定地址: ${mst.addr}" }
+            check(!mst.raw.contains("\"mode\"")) { "多地址 status 不应输出 mode: ${mst.raw}" }
+            check(!mst.raw.contains("0.0.0.0")) { "多地址 status 不应出现 0.0.0.0: ${mst.raw}" }
+            val mp = EgmClientPrompt.build(multiServer)
+            val expectedMp = """
+                请帮我配置这个 MCP 服务（Streamable HTTP）：
+                端点：
+                http://127.0.0.1:$multiPort/mcp
+                http://127.0.0.2:$multiPort/mcp
+                端口：$multiPort
+                Authorization: Bearer dev-token
+            """.trimIndent()
+            check(mp == expectedMp) { "多地址提示词不符: $mp" }
+            check(!mp.contains("0.0.0.0")) { "多地址提示词不应出现 0.0.0.0: $mp" }
+            check(Regex("端口：").findAll(mp).count() == 1) { "多地址端口行应全局唯一: $mp" }
+            // 两个绑定地址均真实可访问。
+            val initParams2 = JSONObject()
+                .put("protocolVersion", "2025-11-25")
+                .put("capabilities", JSONObject())
+                .put("clientInfo", JSONObject().put("name", "egm-jvm-smoke").put("version", "0.1.0"))
+            for (ip in listOf("127.0.0.1", "127.0.0.2")) {
+                sessionId = null
+                val init2 = rpc("http://$ip:$multiPort/mcp", 10, "initialize", initParams2)
+                check(init2.body.contains("serverInfo")) { "$ip 多地址 initialize 失败: ${init2.body}" }
+            }
+        } finally {
+            multiServer.stop()
+            multiServer.destroy()
+        }
+        assertPortReleased(multiPort)
+        println("[smoke] PASS: server stopped, ports $port / $multiPort released, multi-address ok")
     }
 
     private data class RpcResult(val body: String, val status: Int)

@@ -19,8 +19,6 @@
 -keep class com.elegantgeek.egm.EgmServer$Builder { public *; }
 -keep class com.elegantgeek.egm.EgmStatus { *; }
 -keep class com.elegantgeek.egm.EgmException { *; }
--keep class com.elegantgeek.egm.EgmNetworkMode { *; }
--keep class com.elegantgeek.egm.EgmNetworkMode$* { *; }
 -keep class com.elegantgeek.egm.EgmNetworks { public *; }
 -keep class com.elegantgeek.egm.EgmNetworkAddress { *; }
 -keep class com.elegantgeek.egm.EgmNetworkInterface { *; }

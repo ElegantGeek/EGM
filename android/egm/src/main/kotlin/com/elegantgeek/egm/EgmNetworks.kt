@@ -44,7 +44,7 @@ data class EgmNetworkInterface(
 )
 
 /**
- * 本机网卡与可选 IPv4 地址的统一枚举工具：供 `Selected` 模式勾选与 IPv4 字面量校验。
+ * 本机网卡与可选 IPv4 地址的统一枚举工具：供 `bindAddresses` 多选与 IPv4 字面量校验。
  *
  * 说明：
  * - 唯一地址枚举入口为 [list]：返回全部可选 IPv4 地址（含本机 `127.0.0.1` 选项，按地址去重、不重复）；
@@ -112,18 +112,18 @@ object EgmNetworks {
      */
     fun validateIpLiteral(raw: String): String {
         if (raw.isBlank()) {
-            throw EgmException("builder.networkMode.ips 不能为空，仅支持 IPv4 地址字面量，实际 '$raw'")
+            throw EgmException("builder.bindAddresses 不能为空，仅支持 IPv4 地址字面量，实际 '$raw'")
         }
         val trimmed = raw.trim()
         val v4 = normalizeV4(trimmed) ?: throw EgmException(
-            "builder.networkMode.ips 不是合法 IPv4 地址字面量（禁止主机名 / DNS 解析 / IPv6），实际 '$raw'",
+            "builder.bindAddresses 不是合法 IPv4 地址字面量（禁止主机名 / DNS 解析 / IPv6），实际 '$raw'",
         )
         rejectV4Special(v4, raw)
         return v4
     }
 
     /**
-     * 地址是否可作为 `Selected` 监听目标（internal，供 JVM 单测直接覆盖过滤规则）。
+     * 地址是否可作为绑定目标（internal，供 JVM 单测直接覆盖过滤规则）。
      *
      * 非 IPv4 地址一律不可选；排除未指定、链路本地、组播、广播地址；允许本机回环地址
      * （`127.0.0.1` 作为普通可选选项）。
@@ -157,17 +157,17 @@ object EgmNetworks {
 
     private fun rejectV4Special(v4: String, raw: String) {
         if (v4 == "0.0.0.0") {
-            throw EgmException("builder.networkMode.ips 不允许未指定地址（0.0.0.0），实际 '$raw'")
+            throw EgmException("builder.bindAddresses 不允许未指定地址（0.0.0.0），实际 '$raw'")
         }
         if (v4 == "255.255.255.255") {
-            throw EgmException("builder.networkMode.ips 不允许广播地址（255.255.255.255），实际 '$raw'")
+            throw EgmException("builder.bindAddresses 不允许广播地址（255.255.255.255），实际 '$raw'")
         }
         val parts = v4.split('.').map { it.toInt() }
         if (parts[0] == 169 && parts[1] == 254) {
-            throw EgmException("builder.networkMode.ips 不允许链路本地地址（169.254.0.0/16），实际 '$raw'")
+            throw EgmException("builder.bindAddresses 不允许链路本地地址（169.254.0.0/16），实际 '$raw'")
         }
         if (parts[0] in 224..239) {
-            throw EgmException("builder.networkMode.ips 不允许组播地址（224.0.0.0/4），实际 '$raw'")
+            throw EgmException("builder.bindAddresses 不允许组播地址（224.0.0.0/4），实际 '$raw'")
         }
     }
 

@@ -3,6 +3,9 @@
 //! `EgmConfig` 为全量配置；`from_json_str` 解析 SPEC §10 JSON（camelCase 键，
 //! 缺省取默认值，未知字段忽略）。为兼容 M1/M2 既有 API，保留旧的
 //! [`EgmServerConfig`] 链式构造器与转换路径。
+//!
+//! 0.6.0 起网络模型只有一种：绑定一组具体 IPv4 地址（默认 `["127.0.0.1"]`）。
+//! `All` / `0.0.0.0` 模式已彻底移除，出现即报迁移错误。
 
 use serde_json::Value;
 
@@ -24,106 +27,87 @@ impl Transport {
     }
 }
 
-/// 网络接入模式：`Selected` / `All` 二选一互斥（仅 IPv4）。
+/// 网络接入配置：只绑定一组具体 IPv4 地址（去重、保持顺序；默认 `["127.0.0.1"]`）。
 ///
-/// - [`NetworkMode::Selected`]（默认）：只监听被勾选的 IPv4 地址（去重），不自动叠加
-///   `127.0.0.1`；默认勾选 `["127.0.0.1"]`，即仅本机可达。空列表非法。
-/// - [`NetworkMode::All`]：监听 `0.0.0.0`，覆盖全部 IPv4 网卡与回环；忽略勾选列表，
-///   必须由使用方显式开启。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum NetworkMode {
-    #[default]
-    Selected,
-    All,
-}
-
-impl NetworkMode {
-    /// 配置 JSON / 状态 JSON 使用的模式名（只有 `selected` / `all`）。
-    pub fn as_str(self) -> &'static str {
-        match self {
-            NetworkMode::Selected => "selected",
-            NetworkMode::All => "all",
-        }
-    }
-
-    /// 解析模式名（仅 `selected` / `all`；历史 `loopback` 不再属于模式，由配置解析报迁移错误）。
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim() {
-            "selected" => Some(NetworkMode::Selected),
-            "all" => Some(NetworkMode::All),
-            _ => None,
-        }
-    }
-}
-
-/// 网络接入配置：模式 + `selected` 模式下的勾选 IP 列表。
+/// 不存在通配 / `0.0.0.0` 监听模式；未列出的地址端口不开，空列表非法。
 #[derive(Debug, Clone)]
 pub struct NetworkConfig {
-    /// 当前网络模式。
-    pub mode: NetworkMode,
-    /// `selected` 模式勾选的 IPv4 字面量（不含方括号）；`all` 模式忽略并清空。
-    pub selected_ips: Vec<String>,
+    /// 要绑定的具体 IPv4 字面量（不含方括号）；默认 `["127.0.0.1"]`。
+    pub addresses: Vec<String>,
 }
 
 impl Default for NetworkConfig {
     fn default() -> Self {
         Self {
-            mode: NetworkMode::Selected,
-            selected_ips: vec!["127.0.0.1".to_string()],
+            addresses: vec!["127.0.0.1".to_string()],
         }
     }
 }
 
 impl NetworkConfig {
-    /// 从未显式配置 `network` 时的旧版 `bind.address` 推导网络模式：
-    /// `""`/`127.0.0.1`/`localhost` → `selected` + `["127.0.0.1"]`；`0.0.0.0` → `all`；
-    /// 其余具体 IPv4 → `selected` + `[该地址]`。
-    pub fn from_legacy_address(addr: &str) -> Self {
+    /// 从未显式配置 `network` 时的旧版 `bind.address` 推导具体地址列表：
+    /// `""`/`127.0.0.1`/`localhost` → `["127.0.0.1"]`；`0.0.0.0` → 报迁移错误（0.6.0 已移除 All）；
+    /// 其余具体 IPv4 → `[该地址]`。
+    pub fn from_legacy_address(addr: &str) -> anyhow::Result<Self> {
         let a = addr.trim();
         match a {
-            "" | "127.0.0.1" | "localhost" => Self {
-                mode: NetworkMode::Selected,
-                selected_ips: vec!["127.0.0.1".to_string()],
-            },
-            "0.0.0.0" => Self {
-                mode: NetworkMode::All,
-                selected_ips: Vec::new(),
-            },
-            _ => Self {
-                mode: NetworkMode::Selected,
-                selected_ips: vec![a.to_string()],
-            },
+            "" | "127.0.0.1" | "localhost" => Ok(Self::default()),
+            "0.0.0.0" => anyhow::bail!(
+                "bind.address '0.0.0.0' is not allowed since EGM 0.6.0: All / 0.0.0.0 mode was removed; \
+                 use network.addresses with concrete IPv4 literals (e.g. [\"127.0.0.1\"] or specific LAN/VPN IPs)"
+            ),
+            _ => Ok(Self {
+                addresses: vec![a.to_string()],
+            }),
         }
     }
 }
 
-/// 校验并规范化 `selected` 模式下的 IPv4 字面量。
+/// 校验并规范化要绑定的具体 IPv4 地址字面量。
 ///
 /// 仅接受 IPv4 字面量（去首尾空白，不剥离方括号，不解析 IPv6 / 主机名）；拒绝：
-/// 非 IPv4 字面量、未指定地址（`0.0.0.0`，避免误开全部网卡）、
+/// 非 IPv4 字面量、未指定地址（`0.0.0.0`，0.6.0 已移除 All 模式）、
 /// 链路本地（`169.254.0.0/16`）、多播（`224.0.0.0/4`）、广播（`255.255.255.255`）。
-pub fn validate_selected_ip(raw: &str) -> anyhow::Result<std::net::Ipv4Addr> {
+pub fn validate_bind_address(raw: &str) -> anyhow::Result<std::net::Ipv4Addr> {
     let trimmed = raw.trim();
     let ip: std::net::Ipv4Addr = trimmed
         .parse()
-        .map_err(|_| anyhow::anyhow!("invalid selected IP '{raw}': expected an IPv4 literal"))?;
+        .map_err(|_| anyhow::anyhow!("invalid bind address '{raw}': expected an IPv4 literal"))?;
     if ip.is_unspecified() {
         anyhow::bail!(
-            "selected IP '{raw}' is unspecified (use network.mode=all explicitly to listen on all interfaces)"
+            "bind address '{raw}' is unspecified (0.0.0.0): All / 0.0.0.0 mode was removed in EGM 0.6.0, \
+             list concrete IPv4 addresses instead (e.g. [\"127.0.0.1\"] or specific LAN/VPN IPs)"
         );
     }
     if ip.is_multicast() {
-        anyhow::bail!("selected IP '{raw}' is a multicast address");
+        anyhow::bail!("bind address '{raw}' is a multicast address");
     }
     if ip.is_link_local() {
         anyhow::bail!(
-            "selected IP '{raw}' is link-local (169.254.0.0/16) and cannot be safely bound"
+            "bind address '{raw}' is link-local (169.254.0.0/16) and cannot be safely bound"
         );
     }
     if ip == std::net::Ipv4Addr::BROADCAST {
-        anyhow::bail!("selected IP '{raw}' is a broadcast address");
+        anyhow::bail!("bind address '{raw}' is a broadcast address");
     }
     Ok(ip)
+}
+
+/// 校验并规范化地址列表：逐项校验、去重并保持首次出现顺序；空列表报错。
+pub fn normalize_bind_addresses<S: AsRef<str>>(raw: &[S]) -> anyhow::Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::with_capacity(raw.len());
+    for item in raw {
+        let ip = validate_bind_address(item.as_ref())?.to_string();
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    if out.is_empty() {
+        anyhow::bail!(
+            "network.addresses must not be empty: at least one concrete IPv4 address is required (default [\"127.0.0.1\"])"
+        );
+    }
+    Ok(out)
 }
 
 /// 鉴权配置。
@@ -189,10 +173,9 @@ pub struct EgmConfig {
     pub name: String,
     pub version: String,
     pub instructions: Option<String>,
-    pub bind_address: String,
     pub bind_port: u16,
     pub bind_path: String,
-    /// 网络接入模式与勾选 IP（v0.2.0）。
+    /// 网络接入配置：要绑定的具体 IPv4 地址列表（v0.6.0）。
     pub network: NetworkConfig,
     pub auth: AuthConfig,
     pub access: AccessConfig,
@@ -208,7 +191,6 @@ impl Default for EgmConfig {
             name: "egm-server".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             instructions: None,
-            bind_address: "127.0.0.1".to_string(),
             bind_port: 0,
             bind_path: "/mcp".to_string(),
             network: NetworkConfig::default(),
@@ -241,12 +223,15 @@ fn get_u16(v: &serde_json::Map<String, Value>, key: &str) -> Option<u16> {
     v.get(key)?.as_u64().and_then(|n| u16::try_from(n).ok())
 }
 
+const NETWORK_MIGRATION_HINT: &str = "use network.addresses=[\"127.0.0.1\", ...] with concrete IPv4 literals \
+     (All / 0.0.0.0 mode and network.mode / network.selectedIps were removed in EGM 0.6.0)";
+
 impl EgmConfig {
     /// 从 SPEC §10 JSON 配置构造（缺省字段取默认值；未知字段忽略）。
     ///
-    /// 键：`server{name,version,instructions}`、`bind{address,port,path}`、
-    /// `network{mode,selectedIps}`（仅 `selected`|`all`，缺省由 `bind.address` 推导；
-    /// 历史 `loopback` 明确报迁移错误）、
+    /// 键：`server{name,version,instructions}`、`bind{address,port,path}`（`address` 仅作旧版兼容推导：
+    /// 缺省 `network` 时按它得到具体地址，`0.0.0.0` 明确报迁移错误）、
+    /// `network{addresses}`（具体 IPv4 列表；旧 `mode` / `selectedIps` 明确报 0.6.0 迁移错误）、
     /// `auth{enabled,token,tokenTtlMs,gracePeriodMs,allowAnonymous}`（v0.2.0 起匿名被拒绝，仅用于显式报错）、
     /// `access{whitelistPaths,allowedOrigins}`、
     /// `session{maxConcurrent,idleTimeoutMs,shutdownTimeoutMs}`、
@@ -278,9 +263,10 @@ impl EgmConfig {
             }
         }
 
+        let mut legacy_address: Option<String> = None;
         if let Some(bind) = obj(&root, "bind") {
             if let Some(a) = bind.get("address").and_then(|v| v.as_str()) {
-                cfg.bind_address = a.to_string();
+                legacy_address = Some(a.to_string());
             }
             if let Some(p) = get_u16(bind, "port") {
                 cfg.bind_port = p;
@@ -290,78 +276,40 @@ impl EgmConfig {
             }
         }
 
-        // 0.5.0 网络接入模式：`network{mode,selectedIps}`，仅 selected | all；
-        // 缺省时由旧 `bind.address` 推导；历史 `loopback` 配置明确报迁移错误。
+        // 0.6.0：唯一网络配置 `network{addresses}`；旧 `mode` / `selectedIps` 报迁移错误。
         if let Some(net) = obj(&root, "network") {
-            let mode = match net.get("mode") {
+            if net.contains_key("mode") {
+                anyhow::bail!("network.mode was removed in EGM 0.6.0: {NETWORK_MIGRATION_HINT}");
+            }
+            if net.contains_key("selectedIps") {
+                anyhow::bail!(
+                    "network.selectedIps was renamed in EGM 0.6.0: {NETWORK_MIGRATION_HINT}"
+                );
+            }
+            match net.get("addresses") {
                 Some(v) => {
-                    let m = v
-                        .as_str()
-                        .ok_or_else(|| anyhow::anyhow!("network.mode must be a string"))?;
-                    if m.trim() == "loopback" {
-                        anyhow::bail!(
-                            "network.mode 'loopback' was removed in EGM 0.5.0: use network.mode='selected' with network.selectedIps=['127.0.0.1'] (or omit network to use the default selected 127.0.0.1)"
-                        );
-                    }
-                    NetworkMode::parse(m).ok_or_else(|| {
-                        anyhow::anyhow!("unknown network.mode '{m}' (expected selected|all)")
-                    })?
-                }
-                None => cfg.network.mode,
-            };
-            cfg.network.mode = mode;
-            if mode == NetworkMode::All {
-                // All 模式忽略并清空勾选列表。
-                cfg.network.selected_ips.clear();
-            } else {
-                match net.get("selectedIps") {
-                    Some(v) => {
-                        let arr = v.as_array().ok_or_else(|| {
-                            anyhow::anyhow!("network.selectedIps must be an array of IP strings")
+                    let arr = v.as_array().ok_or_else(|| {
+                        anyhow::anyhow!("network.addresses must be an array of IPv4 strings")
+                    })?;
+                    let mut raw: Vec<String> = Vec::with_capacity(arr.len());
+                    for item in arr {
+                        let s = item.as_str().ok_or_else(|| {
+                            anyhow::anyhow!("network.addresses entries must be strings")
                         })?;
-                        let mut out = Vec::with_capacity(arr.len());
-                        for item in arr {
-                            let s = item.as_str().ok_or_else(|| {
-                                anyhow::anyhow!("network.selectedIps entries must be strings")
-                            })?;
-                            let ip = validate_selected_ip(s)?.to_string();
-                            if !out.contains(&ip) {
-                                out.push(ip);
-                            }
-                        }
-                        if out.is_empty() {
-                            anyhow::bail!(
-                                "network.selectedIps must not be empty when network.mode=selected (use network.mode='all' to listen on 0.0.0.0)"
-                            );
-                        }
-                        cfg.network.selected_ips = out;
+                        raw.push(s.to_string());
                     }
-                    None => {
-                        // 未提供 selectedIps：保留默认 selected 的 127.0.0.1；若调用方覆盖为空则校验报错。
-                        let mut out: Vec<String> = Vec::new();
-                        for raw in &cfg.network.selected_ips {
-                            let ip = validate_selected_ip(raw)?.to_string();
-                            if !out.contains(&ip) {
-                                out.push(ip);
-                            }
-                        }
-                        if out.is_empty() {
-                            anyhow::bail!(
-                                "network.selectedIps must not be empty when network.mode=selected (use network.mode='all' to listen on 0.0.0.0)"
-                            );
-                        }
-                        cfg.network.selected_ips = out;
-                    }
+                    cfg.network.addresses = normalize_bind_addresses(&raw)?;
+                }
+                None => {
+                    // 提供 network 对象但未给 addresses：沿用安全默认 ["127.0.0.1"]。
+                    cfg.network.addresses = normalize_bind_addresses(&cfg.network.addresses)?;
                 }
             }
+        } else if let Some(addr) = legacy_address {
+            let network = NetworkConfig::from_legacy_address(&addr)?;
+            cfg.network.addresses = normalize_bind_addresses(&network.addresses)?;
         } else {
-            let network = NetworkConfig::from_legacy_address(&cfg.bind_address);
-            if network.mode == NetworkMode::Selected {
-                for raw in &network.selected_ips {
-                    validate_selected_ip(raw)?;
-                }
-            }
-            cfg.network = network;
+            cfg.network.addresses = normalize_bind_addresses(&cfg.network.addresses)?;
         }
 
         if let Some(auth) = obj(&root, "auth") {
@@ -413,36 +361,31 @@ impl EgmConfig {
         Ok(cfg)
     }
 
-    /// 绑定地址 + 端口（用于日志/状态展示）。
+    /// 首个绑定地址 + 端口（用于日志/状态展示）。
     pub fn bind_socket(&self) -> String {
-        format!("{}:{}", self.bind_address, self.bind_port)
+        let first = self
+            .network
+            .addresses
+            .first()
+            .map(String::as_str)
+            .unwrap_or("127.0.0.1");
+        format!("{first}:{}", self.bind_port)
     }
 
-    /// 解析本次启动实际要绑定的候选 IPv4 列表（去重、保持稳定顺序）。
+    /// 解析本次启动实际要绑定的具体 IPv4 列表（逐项校验、去重、保持顺序）。
     ///
-    /// - `selected`：只绑定被勾选的 IPv4（去重），**不自动叠加 `127.0.0.1`**；
-    ///   空列表或非法 IP 直接报错（启动前校验）。
-    /// - `all`：只绑定 `0.0.0.0`，忽略勾选列表。
+    /// 只绑定列出的具体 IPv4 地址，**不自动叠加 `127.0.0.1`**；
+    /// 空列表、`0.0.0.0` 或其它非法 IP 直接报错（启动前校验）。
     pub fn resolve_listen_ips(&self) -> anyhow::Result<Vec<std::net::Ipv4Addr>> {
         use std::net::Ipv4Addr;
-        match self.network.mode {
-            NetworkMode::All => Ok(vec![Ipv4Addr::UNSPECIFIED]),
-            NetworkMode::Selected => {
-                let mut ips = Vec::new();
-                for raw in &self.network.selected_ips {
-                    let ip = validate_selected_ip(raw)?;
-                    if !ips.contains(&ip) {
-                        ips.push(ip);
-                    }
-                }
-                if ips.is_empty() {
-                    anyhow::bail!(
-                        "network.selectedIps must not be empty when network.mode=selected (use network.mode='all' to listen on 0.0.0.0)"
-                    );
-                }
-                Ok(ips)
-            }
-        }
+        let normalized = normalize_bind_addresses(&self.network.addresses)?;
+        Ok(normalized
+            .iter()
+            .map(|s| {
+                s.parse::<Ipv4Addr>()
+                    .expect("normalize_bind_addresses returned a validated IPv4 literal")
+            })
+            .collect())
     }
 }
 
@@ -504,12 +447,21 @@ impl EgmServerConfig {
     }
 
     /// 解析旧 `bind_addr`（`host:port`）并转换为全量配置。
+    ///
+    /// `0.0.0.0` 等非法/未指定地址保留原值（不回退默认 `["127.0.0.1"]`），由启动校验
+    /// （`resolve_listen_ips` / [`validate_bind_address`]）明确报错。
     pub fn into_egm_config(self) -> EgmConfig {
         let (address, port) = match self.bind_addr.rsplit_once(':') {
             Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(0)),
             None => (self.bind_addr.clone(), 0),
         };
-        let network = NetworkConfig::from_legacy_address(&address);
+        let network = match NetworkConfig::from_legacy_address(&address) {
+            Ok(n) => n,
+            // 旧兼容路径保留原地址，让启动校验（resolve_listen_ips）给出明确报错。
+            Err(_) => NetworkConfig {
+                addresses: vec![address.clone()],
+            },
+        };
         // v0.2.0：鉴权恒启用；token 留空由启动流程自动生成 `egm_…`，不允许匿名。
         let auth = AuthConfig {
             enabled: true,
@@ -520,7 +472,6 @@ impl EgmServerConfig {
             name: self.name,
             version: self.version,
             instructions: self.instructions,
-            bind_address: address,
             bind_port: port,
             network,
             auth,
@@ -560,85 +511,93 @@ mod tests {
     }
 
     #[test]
-    fn network_modes_parse_and_legacy_address_derives() {
+    fn default_and_single_and_multi_bind_addresses() {
         let cfg = EgmConfig::from_json_str("{}").unwrap();
-        assert_eq!(cfg.network.mode, NetworkMode::Selected);
-        assert_eq!(cfg.network.selected_ips, vec!["127.0.0.1".to_string()]);
+        assert_eq!(cfg.network.addresses, vec!["127.0.0.1".to_string()]);
         assert_eq!(
             cfg.resolve_listen_ips().unwrap(),
             vec![std::net::Ipv4Addr::LOCALHOST]
         );
 
-        let cfg = EgmConfig::from_json_str(r#"{"bind":{"address":"0.0.0.0"}}"#).unwrap();
-        assert_eq!(cfg.network.mode, NetworkMode::All);
-        assert!(cfg.network.selected_ips.is_empty());
-
         let cfg = EgmConfig::from_json_str(r#"{"bind":{"address":"127.0.0.1"}}"#).unwrap();
-        assert_eq!(cfg.network.mode, NetworkMode::Selected);
-        assert_eq!(cfg.network.selected_ips, vec!["127.0.0.1".to_string()]);
+        assert_eq!(cfg.network.addresses, vec!["127.0.0.1".to_string()]);
 
         let cfg = EgmConfig::from_json_str(r#"{"bind":{"address":"localhost"}}"#).unwrap();
-        assert_eq!(cfg.network.mode, NetworkMode::Selected);
-        assert_eq!(cfg.network.selected_ips, vec!["127.0.0.1".to_string()]);
+        assert_eq!(cfg.network.addresses, vec!["127.0.0.1".to_string()]);
 
         let cfg = EgmConfig::from_json_str(r#"{"bind":{"address":"192.168.1.5"}}"#).unwrap();
-        assert_eq!(cfg.network.mode, NetworkMode::Selected);
-        assert_eq!(cfg.network.selected_ips, vec!["192.168.1.5".to_string()]);
+        assert_eq!(cfg.network.addresses, vec!["192.168.1.5".to_string()]);
 
-        let cfg = EgmConfig::from_json_str(
-            r#"{"network":{"mode":"selected","selectedIps":["127.0.0.2"]}}"#,
-        )
-        .unwrap();
-        assert_eq!(cfg.network.mode, NetworkMode::Selected);
-        assert_eq!(cfg.network.selected_ips, vec!["127.0.0.2".to_string()]);
-        // Selected 只绑定勾选地址，不再自动叠加 127.0.0.1。
-        let ips = cfg.resolve_listen_ips().unwrap();
-        assert_eq!(ips, vec![std::net::Ipv4Addr::new(127, 0, 0, 2)]);
+        let cfg =
+            EgmConfig::from_json_str(r#"{"network":{"addresses":["127.0.0.1","192.168.1.5"]}}"#)
+                .unwrap();
+        assert_eq!(
+            cfg.resolve_listen_ips().unwrap(),
+            vec![
+                std::net::Ipv4Addr::LOCALHOST,
+                std::net::Ipv4Addr::new(192, 168, 1, 5)
+            ]
+        );
 
-        // 去重并保持顺序；127.0.0.1 只是普通可选地址。
+        // 去重并保持顺序；127.0.0.1 只是普通可选地址（不自动叠加）。
         let cfg = EgmConfig::from_json_str(
-            r#"{"network":{"mode":"selected","selectedIps":["127.0.0.2","127.0.0.1","127.0.0.2"]}}"#,
+            r#"{"network":{"addresses":["127.0.0.2","192.168.1.5","127.0.0.2"]}}"#,
         )
         .unwrap();
         assert_eq!(
             cfg.resolve_listen_ips().unwrap(),
             vec![
                 std::net::Ipv4Addr::new(127, 0, 0, 2),
-                std::net::Ipv4Addr::LOCALHOST
+                std::net::Ipv4Addr::new(192, 168, 1, 5)
             ]
         );
+
+        // 提供 network 但未给 addresses：沿用安全默认 127.0.0.1。
+        let cfg = EgmConfig::from_json_str(r#"{"network":{}}"#).unwrap();
+        assert_eq!(cfg.network.addresses, vec!["127.0.0.1".to_string()]);
     }
 
     #[test]
-    fn network_rejects_legacy_loopback_and_empty_selected() {
-        let err = EgmConfig::from_json_str(r#"{"network":{"mode":"loopback"}}"#)
+    fn all_mode_and_legacy_network_keys_are_rejected_with_migration_error() {
+        // network.mode（含 all / selected / loopback）整体移除。
+        for mode in ["all", "selected", "loopback"] {
+            let err = EgmConfig::from_json_str(&format!(r#"{{"network":{{"mode":"{mode}"}}}}"#))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("0.6.0"), "err={err}");
+            assert!(err.contains("network.addresses"), "err={err}");
+        }
+        // 旧 network.selectedIps 更名。
+        let err = EgmConfig::from_json_str(r#"{"network":{"selectedIps":["127.0.0.1"]}}"#)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("removed"), "err={err}");
-        assert!(err.contains("selected"), "err={err}");
+        assert!(err.contains("0.6.0"), "err={err}");
+        assert!(err.contains("network.addresses"), "err={err}");
 
-        let err = EgmConfig::from_json_str(r#"{"network":{"mode":"selected","selectedIps":[]}}"#)
+        // 旧 bind.address=0.0.0.0 明确迁移报错。
+        let err = EgmConfig::from_json_str(r#"{"bind":{"address":"0.0.0.0"}}"#)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("selectedIps"), "err={err}");
+        assert!(err.contains("0.0.0.0"), "err={err}");
+        assert!(err.contains("0.6.0"), "err={err}");
 
-        // 未显式提供 selectedIps 时沿用安全默认 127.0.0.1。
-        let cfg = EgmConfig::from_json_str(r#"{"network":{"mode":"selected"}}"#).unwrap();
-        assert_eq!(cfg.network.mode, NetworkMode::Selected);
-        assert_eq!(cfg.network.selected_ips, vec!["127.0.0.1".to_string()]);
+        // 空地址列表非法。
+        let err = EgmConfig::from_json_str(r#"{"network":{"addresses":[]}}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("addresses"), "err={err}");
+        assert!(err.contains("empty"), "err={err}");
 
-        // 手工构造的 Selected 空列表同样在解析监听地址时被拒绝。
+        // 手工构造空地址列表在解析监听地址时同样被拒绝。
         let mut cfg = EgmConfig::default();
         cfg.network = NetworkConfig {
-            mode: NetworkMode::Selected,
-            selected_ips: Vec::new(),
+            addresses: Vec::new(),
         };
         assert!(cfg.resolve_listen_ips().is_err());
     }
 
     #[test]
-    fn network_rejects_invalid_mode_and_risky_selected_ips() {
-        assert!(EgmConfig::from_json_str(r#"{"network":{"mode":"bogus"}}"#).is_err());
+    fn network_rejects_unspecified_v4_and_risky_addresses() {
         for bad in [
             "not-an-ip",
             "0.0.0.0",
@@ -651,39 +610,30 @@ mod tests {
             "224.0.0.1",
             "255.255.255.255",
         ] {
-            assert!(validate_selected_ip(bad).is_err(), "应拒绝 {bad}");
+            assert!(validate_bind_address(bad).is_err(), "应拒绝 {bad}");
         }
-        // 旧地址推导为 Selected 时，IPv6 / 方括号写法必须报错。
+        // 0.6.0 明确拒绝 0.0.0.0，错误信息指明模式已移除。
+        let err = validate_bind_address("0.0.0.0").unwrap_err().to_string();
+        assert!(err.contains("0.0.0.0"), "err={err}");
+        assert!(err.contains("0.6.0"), "err={err}");
+        assert!(err.contains("concrete IPv4"), "err={err}");
+
+        // JSON 地址列表中的 0.0.0.0 同样拒绝。
+        let err = EgmConfig::from_json_str(r#"{"network":{"addresses":["127.0.0.1","0.0.0.0"]}}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("0.0.0.0"), "err={err}");
+
+        // 旧地址推导：IPv6 / 方括号写法必须报错。
         assert!(EgmConfig::from_json_str(r#"{"bind":{"address":"::1"}}"#).is_err());
         assert!(EgmConfig::from_json_str(r#"{"bind":{"address":"::"}}"#).is_err());
         assert_eq!(
-            validate_selected_ip(" 192.168.1.5 ").unwrap().to_string(),
+            validate_bind_address(" 192.168.1.5 ").unwrap().to_string(),
             "192.168.1.5"
         );
         assert_eq!(
-            validate_selected_ip("127.0.0.1").unwrap().to_string(),
+            validate_bind_address("127.0.0.1").unwrap().to_string(),
             "127.0.0.1"
-        );
-    }
-
-    #[test]
-    fn all_mode_resolves_unspecified_v4_and_ignores_selected_ips() {
-        let cfg = EgmConfig::from_json_str(r#"{"network":{"mode":"all"}}"#).unwrap();
-        assert_eq!(cfg.network.mode, NetworkMode::All);
-        assert!(cfg.network.selected_ips.is_empty());
-        let ips = cfg.resolve_listen_ips().unwrap();
-        assert_eq!(ips.len(), 1);
-        assert_eq!(ips[0].to_string(), "0.0.0.0");
-
-        // All 模式忽略并清空调用方带来的 selectedIps。
-        let cfg =
-            EgmConfig::from_json_str(r#"{"network":{"mode":"all","selectedIps":["127.0.0.2"]}}"#)
-                .unwrap();
-        assert_eq!(cfg.network.mode, NetworkMode::All);
-        assert!(cfg.network.selected_ips.is_empty());
-        assert_eq!(
-            cfg.resolve_listen_ips().unwrap(),
-            vec![std::net::Ipv4Addr::UNSPECIFIED]
         );
     }
 }

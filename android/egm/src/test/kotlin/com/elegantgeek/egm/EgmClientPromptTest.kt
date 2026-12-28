@@ -6,7 +6,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** [EgmClientPrompt] 纯 JVM 单测：固定头 + 端点 + 单独一次端口行 + Authorization 的极简提示词。 */
+/** [EgmClientPrompt] 纯 JVM 单测：固定头 + 端点 + 单独一次端口行 + Authorization 的极简提示词；绝不出现 0.0.0.0。 */
 class EgmClientPromptTest {
 
     private val forbiddenExtraText = listOf(
@@ -25,9 +25,8 @@ class EgmClientPromptTest {
     )
 
     @Test
-    fun selectedPromptIncludesOnlySelectedEndpointsDeduplicated() {
+    fun multiIpPromptIncludesOnlyConcreteEndpointsDeduplicated() {
         val prompt = EgmClientPrompt.build(
-            mode = "selected",
             addrs = listOf("127.0.0.1:39293", "192.168.1.5:39293", "127.0.0.1:39293"),
             port = 39293,
             path = "mcp",
@@ -45,16 +44,14 @@ class EgmClientPromptTest {
             prompt,
         )
         assertFalse(prompt.contains("0.0.0.0"))
-        assertFalse(prompt.contains("10.0.0.1"))
         assertEquals(1, Regex("(?m)^端口：39293$").findAll(prompt).count())
         assertEquals(1, Regex("端口：").findAll(prompt).count())
         forbiddenExtraText.forEach { assertFalse("不应包含 '$it': $prompt", prompt.contains(it)) }
     }
 
     @Test
-    fun selectedPromptSingleCustomIpHasMinimalExactOutput() {
+    fun singleCustomIpHasMinimalExactOutput() {
         val prompt = EgmClientPrompt.build(
-            mode = "selected",
             addrs = listOf("192.168.1.5:39293"),
             port = 39293,
             path = "/mcp",
@@ -77,59 +74,31 @@ class EgmClientPromptTest {
     }
 
     @Test
-    fun allPromptWildcardHasMinimalExactOutput() {
+    fun wildcardAddressIsNeverEmitted() {
+        // 0.0.0.0 已彻底移除：即使调用方传入也会被防御性过滤，绝不进入提示词。
         val prompt = EgmClientPrompt.build(
-            mode = "all",
-            addrs = listOf("0.0.0.0:41227"),
+            addrs = listOf("0.0.0.0:41227", "127.0.0.1:41227", "0.0.0.0:41227"),
             port = 41227,
             path = "/mcp",
-            token = "egm_all_token",
+            token = "egm_token",
         )
-        assertEquals(
-            """
-            请帮我配置这个 MCP 服务（Streamable HTTP）：
-            端点：http://0.0.0.0:41227/mcp
-            端口：41227
-            Authorization: Bearer egm_all_token
-            """.trimIndent(),
-            prompt,
-        )
-        assertFalse(prompt.contains("127.0.0.1"))
-        assertFalse(prompt.contains("192.168."))
-        assertTrue(prompt.contains("http://0.0.0.0:41227/mcp"))
-        assertEquals(1, Regex("(?m)^端口：41227$").findAll(prompt).count())
+        assertFalse(prompt.contains("0.0.0.0"))
+        assertTrue(prompt.contains("端点：http://127.0.0.1:41227/mcp"))
+        assertTrue(prompt.contains("端口：41227"))
         assertEquals(1, Regex("端口：").findAll(prompt).count())
-        forbiddenExtraText.forEach { assertFalse("不应包含 '$it': $prompt", prompt.contains(it)) }
-    }
 
-    @Test
-    fun pureOverloadIgnoresModeAndUsesAddrsOnly() {
-        val allModeWithConcreteAddr = EgmClientPrompt.build(
-            mode = "all",
-            addrs = listOf("192.168.1.5:39293"),
-            port = 39293,
-            path = "/mcp",
-            token = "egm_token",
-        )
-        assertTrue(allModeWithConcreteAddr.contains("端点：http://192.168.1.5:39293/mcp"))
-        assertTrue(allModeWithConcreteAddr.contains("端口：39293"))
-        assertEquals(1, Regex("端口：").findAll(allModeWithConcreteAddr).count())
-        assertFalse(allModeWithConcreteAddr.contains("0.0.0.0"))
-        assertFalse(allModeWithConcreteAddr.contains("网络模式"))
-
-        val selectedModeWithWildcard = EgmClientPrompt.build(
-            mode = "selected",
+        val onlyWildcard = EgmClientPrompt.build(
             addrs = listOf("0.0.0.0:41227"),
             port = 41227,
             path = "/mcp",
             token = "egm_token",
         )
-        assertTrue(selectedModeWithWildcard.contains("端点：http://0.0.0.0:41227/mcp"))
-        assertTrue(selectedModeWithWildcard.contains("端口：41227"))
-        assertEquals(1, Regex("端口：").findAll(selectedModeWithWildcard).count())
-        assertFalse(selectedModeWithWildcard.contains("127.0.0.1"))
-        assertFalse(selectedModeWithWildcard.contains("<本机局域网 IPv4>"))
-        assertFalse(selectedModeWithWildcard.contains("网络模式"))
+        assertFalse(onlyWildcard.contains("0.0.0.0"))
+        assertFalse(onlyWildcard.contains("端点："))
+        assertTrue(onlyWildcard.contains("端口：41227"))
+        assertTrue(onlyWildcard.contains("Authorization: Bearer egm_token"))
+        assertEquals(1, Regex("端口：").findAll(onlyWildcard).count())
+        forbiddenExtraText.forEach { assertFalse("不应包含 '$it': $onlyWildcard", onlyWildcard.contains(it)) }
     }
 
     @Test
