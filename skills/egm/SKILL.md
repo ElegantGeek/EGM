@@ -1,14 +1,14 @@
 ---
 name: egm
-description: "V1.6.1 · EGM 两大职责：(A) 对接 EGM 服务端 SDK（0.5.3，纯 IPv4、无 UI）：Gradle/AAR 集成、@EgmTool 业务工具、Rust EgmServerBuilder、Selected/All 网络模式、强制 Bearer token、EgmClientPrompt 一键接入提示词、状态查询、verify 验收、JNI/原生构建排障；(B) 所有 MCP 配置：MCP 接入/连接、MCP 客户端/探针配置、MCP 服务配置、MCP 端口校验与冲突重选、端口档案 ~/.egm/mcp-ports.md 按项目登记更新。**每次使用第一步强制 MCP 端口校验与档案管理**。触发词：EGM、Elegant Geek MCP Server SDK、egm-core、egm-jni、@EgmTool、@EgmToolParam、EgmServer、EgmNetworkMode、EgmNetworks、EgmClientPrompt、EgmToken、Android 接入 MCP 服务端、EGM AAR 排障、MCP、MCP 配置、配置 MCP、MCP 接入、连接 MCP、MCP 服务配置、MCP 客户端配置、给 App/模块加 MCP、MCP 端口校验、MCP 端口冲突、修改 MCP 端口、MCP 端口档案、mcp-ports。只要任务涉及配置 MCP（接入、连接、端口、客户端、服务配置）或对接/开发/排查 EGM 服务端 SDK，就使用本 skill；每次使用第一步必须强制端口校验与档案管理；通用 MCP 协议知识查 MCP 规范文档。"
+description: "V1.6.2 · EGM 两大职责：(A) 对接 EGM 服务端 SDK（0.5.3，纯 IPv4、无 UI）：Gradle/AAR 集成、@EgmTool 业务工具、Rust EgmServerBuilder、Selected/All 网络模式、强制 Bearer token、EgmClientPrompt 一键接入提示词、状态查询、verify 验收、JNI/原生构建排障；(B) 所有 MCP 配置：MCP 接入/连接、MCP 客户端/探针配置、MCP 服务配置、MCP 端口校验与冲突重选、端口档案 ~/.egm/mcp-ports.md 按项目登记更新。**每次使用第一步强制 MCP 端口校验与档案管理**。触发词：EGM、Elegant Geek MCP Server SDK、egm-core、egm-jni、@EgmTool、@EgmToolParam、EgmServer、EgmNetworkMode、EgmNetworks、EgmClientPrompt、EgmToken、Android 接入 MCP 服务端、EGM AAR 排障、MCP、MCP 配置、配置 MCP、MCP 接入、连接 MCP、MCP 服务配置、MCP 客户端配置、给 App/模块加 MCP、MCP 端口校验、MCP 端口冲突、修改 MCP 端口、MCP 端口档案、mcp-ports。仅当任务涉及配置 MCP（接入、连接、端口、客户端、服务配置）或对接/开发/排查 EGM 服务端 SDK 时使用；不用于通用 MCP 协议/概念问答（查 MCP 规范文档）；每次使用第一步必须强制端口校验与档案管理。"
 metadata:
-  version: "1.6.1"
+  version: "1.6.2"
   category: "workflow"
   tags: "egm, mcp, sdk, android, rust, server"
   owner: "ElegantGeek"
 ---
 
-# EGM — Elegant Geek MCP Server SDK v0.5.3（skill V1.6.1）
+# EGM — Elegant Geek MCP Server SDK v0.5.3（skill V1.6.2）
 
 职责边界：两大块——**A. EGM SDK 对接与接入**：纯通用 MCP Server SDK，只做 MCP 服务端能力（tools/resources/templates/prompts/completions、Streamable HTTP + stdio、IPv4 绑定/端口、强制 Bearer、Host/Origin、4MiB、并发控制、状态查询、EgmClientPrompt 文本提示词）；**无任何 UI / Compose / 示例工程**；业务封装由宿主 App 自行实现，SDK 不内置业务工具，不绑定部署场景。**B. MCP 配置（凡涉及配置 MCP 都归这里，都触发本 skill）**：MCP 接入/连接、MCP 客户端/探针配置与验证（initialize→tools/list→调用）、MCP 端口校验与冲突重选、端口档案 `P` 按项目登记更新。**每次使用本 skill 的强制入口（先于一切操作与结论）：读/校验/修正/登记 `P`。**
 
@@ -72,7 +72,7 @@ metadata:
 | `all` 模式同网络设备可尝试连接 | 只绑 `0.0.0.0`，Host 白名单关闭 | UI/文档必须风险提示并隐藏地址选择列表；强制 token、配 Origin 白名单、仅可信网络 |
 | Selected 填非 IPv4 / 主机名 / 特殊地址报错 | 校验仅接受合法 IPv4 字面量 | 改合法 IPv4 字面量；`0.0.0.0`、`169.254.0.0/16`、`224.0.0.0/4`、`255.255.255.255` 均拒绝 |
 | 绑定失败 / 端口占用报错带 `ip:port` | 任一地址绑定失败即回滚已绑监听 | 换端口或释放占用后重启 |
-| 目标端口与 `P` 内其它项目重复 / 已被占用 | 未做端口校验或沿用旧端口（如两项目同为 5555） | 按步 2 选不重复且空闲的端口，改 `Builder.port` / 配置 JSON 的 `port`，重新构建启动、复验并更新 `P` |
+| 目标端口与 `P` 内其它项目重复 / 已被占用 | 未做端口校验或沿用旧端口（如两项目同为 5555） | 按步 1 选不重复且空闲的端口，改 `Builder.port` / 配置 JSON 的 `port`，重新构建启动、复验并更新 `P` |
 | MCP 客户端连到旧端口 / 端口与提示词不一致 | 改端口后未重发接入词或未改客户端配置 | 重新 `EgmClientPrompt.build(server)`（含唯一的 `端口：<port>` 行）或改客户端配置，并同步 `P` |
 | 枚举不到可用网卡 / 地址重复 | 网卡可用性随环境 | 用 `EgmNetworks.list()`（已含 `127.0.0.1` 且去重）；异常回退也保证含 `127.0.0.1` |
 | `EgmClientPrompt.build(server)` 报未启动 | 服务器未运行或状态快照为空 | 在 `start()` 成功并拿到 `status()` 后调用 |
