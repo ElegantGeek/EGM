@@ -30,6 +30,19 @@
   `egm` skill `V1.5.5`。
 - 本地 maven 只保留 `0.5.3`（删除 `0.5.2` 目录并重写 metadata / 校验和），零历史版本残留。
 
+### Docs / skill
+
+- **`egm` skill 升 `V1.6.1`（只改 skill / 文档，不改 SDK 代码）**：
+  - 定位为 EGM 两大职责：A. EGM 服务端 SDK 对接；B. 所有 MCP 配置（MCP 接入/连接、客户端/探针配置、端口校验、按项目登记端口档案）；凡涉及配置 MCP 的请求均触发本 skill。
+  - 入口门禁：每次使用 skill 第一步必须强制执行 MCP 端口校验与 `~/.egm/mcp-ports.md` 档案核对/修正/更新，不得跳过。
+  - 端口档案改为 EGM skill 专属 `~/.egm/mcp-ports.md`（**必查必登记**，不再是可选）；首次从旧
+    `~/.doubao/mcp-ports.md` 迁移 14 条记录（保留内容、不删旧文件）；记录列：项目/位置 · 端口 ·
+    协议 · 地址/模式 · 来源 · 日期；增量合并，不删其它项目记录。
+  - 流程新增强制「MCP 端口校验与登记」步骤（冲突证据 → 重选端口 → 改 EGM 配置 → 重新构建/启动 →
+    复验实际绑定与 MCP 接入 → 更新档案；`port=0` 启动后按 `server.status()` 实际端口同规处理）与
+    「MCP 接入」步骤（`EgmClientPrompt.build(server)` 四段接入词或客户端配置 + 探针验证）；
+    未通过端口校验 / 未登记不得开始 MCP 接入。
+
 ### 发布资产（0.5.3）
 
 完成 Rust 与 Android 构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
