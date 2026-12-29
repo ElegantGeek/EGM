@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (fmt / clippy / test / doc)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      # 首次运行先联网拉取依赖（填充 cargo 缓存），后续编译/测试/文档均走离线。
+      - name: Fetch dependencies
+        run: cargo fetch
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      # 不挂 -D warnings：代码内 rmcp 弃用告警较多，普通 clippy 有 0 error 即通过。
+      - name: cargo clippy
+        run: cargo clippy --workspace --offline --all-targets
+
+      - name: cargo test
+        run: cargo test --workspace --offline
+
+      - name: cargo doc
+        run: cargo doc --no-deps --offline
+
+  android:
+    name: Android (NDK build + JVM unit tests)
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_NDK_VERSION: 27.2.12479018
+      ANDROID_PLATFORM: android-34
+      ANDROID_BUILD_TOOLS: 34.0.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platforms;${{ env.ANDROID_PLATFORM }}
+            build-tools;${{ env.ANDROID_BUILD_TOOLS }}
+            ndk;${{ env.ANDROID_NDK_VERSION }}
+
+      - name: Install Rust target (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version 3.5.1 --locked
+
+      - name: Build Rust (host + Android NDK)
+        env:
+          # build-rust.sh 优先读 ANDROID_NDK_HOME / ANDROID_NDK_ROOT，再从
+          # ANDROID_HOME/ANDROID_SDK_ROOT/ndk/<version> 自动探测；这里显式覆盖。
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
+        run: bash android/build-rust.sh
+
+      - name: Gradle JVM unit tests (:egm:testDebugUnitTest)
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
+        working-directory: android
+        run: ./gradlew :egm:testDebugUnitTest --no-daemon
