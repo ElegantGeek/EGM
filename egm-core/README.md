@@ -14,7 +14,7 @@ EGM（Elegant Geek MCP）协议内核：基于 [rmcp](https://crates.io/crates/r
 - 强制 Bearer 鉴权、具体 IPv4 地址列表绑定（纯 IPv4，多选、去重保序，默认 `["127.0.0.1"]`）、
   Host / 路径 / Origin 策略、并发闸门（许可随响应体 / SSE 流生命周期释放，覆盖工具执行期；超限
   503 `max_concurrent_reached`）、优雅关闭。`status_json()` 含 `status:"running"` /
-  `running:true` / `concurrentRequests` / `maxConcurrent` 等，不含遗留 `endpoint`、不输出 `mode`。
+  `running:true` / `concurrentRequests` / `maxConcurrent` 等。
 - 双传输：stdio、Streamable HTTP（端口 `0` 由系统分配并回读）。
 
 ## 快速上手（Rust 嵌入）
@@ -40,7 +40,7 @@ let reg = ToolRegistration {
     handler,
 };
 
-let mut builder = EgmServerBuilder::new("egm-embed", "0.8.0", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.9.0", "embedded server")
     .bind_addr("127.0.0.1:0") // 兼容推导为 ["127.0.0.1"]
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
@@ -52,13 +52,14 @@ let _server = builder.build();
 - 装配：`EgmServerBuilder::new` / `.bearer_token` / `.bind_addr` / `.instructions` /
   `.network` / `.bind_addresses` /
   `.from_config_json` / `.register_tool` / `.register_resource` / `.register_template` /
-  `.register_prompt` / `.register_completion` / `.build()`。
-- 默认网络为 `["127.0.0.1"]`；只绑列出的具体 IPv4（去重、保序、不自动加回环、空列表 / 非法项
-  报错）；`0.0.0.0` 通配监听已移除。
+  `.register_prompt` / `.register_completion` / `.list_tools()` / `.build()`。
+- 默认网络为 `["127.0.0.1"]`；只绑列出的具体 IPv4（去重、保序、空列表 / 非法项报错）。
+- 工具列表：`EgmServer::list_tools()` / `EgmServerBuilder::list_tools()` / `SharedRegistry::list_tools()`
+  返回按名称排序的 `ToolInfo`（不含回调）。
 - 服务器：`EgmServer`（`handler` / `registry` / `status_json` / `token` /
   `serve_stdio` / `serve_http` / `start_http`）；运行句柄 `RunningServer`（`addr` / `addrs` /
   `port` / `token` / `status_json` / `shutdown` / `wait`）。
-- 登记模型：`ToolRegistration` / `ToolEntry` / `ToolHandler` / `ToolFuture` /
+- 登记模型：`ToolRegistration` / `ToolInfo` / `ToolEntry` / `ToolHandler` / `ToolFuture` /
   `ResourceRegistration` / `ResourceTemplateRegistration` / `PromptRegistration` /
   `CompletionRegistration` / `SharedRegistry`。
 - 结果类型：重导出 `CallToolResult` / `ContentBlock`。
@@ -74,5 +75,5 @@ let _server = builder.build();
 
 ## 版本与许可证
 
-- 版本 `0.8.0`；许可证 Apache-2.0。
+- 版本 `0.9.0`；许可证 Apache-2.0。
 - 测试与验收以 `bash scripts/verify.sh` 实测为准。

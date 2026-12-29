@@ -4,8 +4,7 @@
 //! 缺省取默认值，未知字段忽略）。为兼容 M1/M2 既有 API，保留旧的
 //! [`EgmServerConfig`] 链式构造器与转换路径。
 //!
-//! 0.6.0 起网络模型只有一种：绑定一组具体 IPv4 地址（默认 `["127.0.0.1"]`）。
-//! `All` / `0.0.0.0` 模式已彻底移除，出现即报迁移错误。
+//! 网络模型：绑定一组具体 IPv4 地址（默认 `["127.0.0.1"]`）；通配地址被拒绝。
 
 use serde_json::Value;
 
@@ -45,16 +44,15 @@ impl Default for NetworkConfig {
 }
 
 impl NetworkConfig {
-    /// 从未显式配置 `network` 时的旧版 `bind.address` 推导具体地址列表：
-    /// `""`/`127.0.0.1`/`localhost` → `["127.0.0.1"]`；`0.0.0.0` → 报迁移错误（0.6.0 已移除 All）；
-    /// 其余具体 IPv4 → `[该地址]`。
+    /// 未显式配置 `network` 时由 `bind.address` 推导具体地址列表：
+    /// `""`/`127.0.0.1`/`localhost` → `["127.0.0.1"]`；其余具体 IPv4 → `[该地址]`；`0.0.0.0` 报错。
     pub fn from_legacy_address(addr: &str) -> anyhow::Result<Self> {
         let a = addr.trim();
         match a {
             "" | "127.0.0.1" | "localhost" => Ok(Self::default()),
             "0.0.0.0" => anyhow::bail!(
-                "bind.address '0.0.0.0' is not allowed since EGM 0.6.0: All / 0.0.0.0 mode was removed; \
-                 use network.addresses with concrete IPv4 literals (e.g. [\"127.0.0.1\"] or specific LAN/VPN IPs)"
+                "bind.address '0.0.0.0' is not allowed; use network.addresses with concrete IPv4 literals \
+                 (e.g. [\"127.0.0.1\"] or specific LAN/VPN IPs)"
             ),
             _ => Ok(Self {
                 addresses: vec![a.to_string()],
@@ -66,8 +64,8 @@ impl NetworkConfig {
 /// 校验并规范化要绑定的具体 IPv4 地址字面量。
 ///
 /// 仅接受 IPv4 字面量（去首尾空白，不剥离方括号，不解析 IPv6 / 主机名）；拒绝：
-/// 非 IPv4 字面量、未指定地址（`0.0.0.0`，0.6.0 已移除 All 模式）、
-/// 链路本地（`169.254.0.0/16`）、多播（`224.0.0.0/4`）、广播（`255.255.255.255`）。
+/// 非 IPv4 字面量、未指定地址（`0.0.0.0`）、链路本地（`169.254.0.0/16`）、
+/// 多播（`224.0.0.0/4`）、广播（`255.255.255.255`）。
 pub fn validate_bind_address(raw: &str) -> anyhow::Result<std::net::Ipv4Addr> {
     let trimmed = raw.trim();
     let ip: std::net::Ipv4Addr = trimmed
@@ -75,8 +73,8 @@ pub fn validate_bind_address(raw: &str) -> anyhow::Result<std::net::Ipv4Addr> {
         .map_err(|_| anyhow::anyhow!("invalid bind address '{raw}': expected an IPv4 literal"))?;
     if ip.is_unspecified() {
         anyhow::bail!(
-            "bind address '{raw}' is unspecified (0.0.0.0): All / 0.0.0.0 mode was removed in EGM 0.6.0, \
-             list concrete IPv4 addresses instead (e.g. [\"127.0.0.1\"] or specific LAN/VPN IPs)"
+            "bind address '{raw}' is unspecified (0.0.0.0); list concrete IPv4 addresses instead \
+             (e.g. [\"127.0.0.1\"] or specific LAN/VPN IPs)"
         );
     }
     if ip.is_multicast() {
@@ -223,15 +221,14 @@ fn get_u16(v: &serde_json::Map<String, Value>, key: &str) -> Option<u16> {
     v.get(key)?.as_u64().and_then(|n| u16::try_from(n).ok())
 }
 
-const NETWORK_MIGRATION_HINT: &str = "use network.addresses=[\"127.0.0.1\", ...] with concrete IPv4 literals \
-     (All / 0.0.0.0 mode and network.mode / network.selectedIps were removed in EGM 0.6.0)";
+const NETWORK_MIGRATION_HINT: &str =
+    "use network.addresses=[\"127.0.0.1\", ...] with concrete IPv4 literals";
 
 impl EgmConfig {
     /// 从 SPEC §10 JSON 配置构造（缺省字段取默认值；未知字段忽略）。
     ///
-    /// 键：`server{name,version,instructions}`、`bind{address,port,path}`（`address` 仅作旧版兼容推导：
-    /// 缺省 `network` 时按它得到具体地址，`0.0.0.0` 明确报迁移错误）、
-    /// `network{addresses}`（具体 IPv4 列表；旧 `mode` / `selectedIps` 明确报 0.6.0 迁移错误）、
+    /// 键：`server{name,version,instructions}`、`bind{address,port,path}`（`address` 仅作缺省网络时的推导：
+    /// 按它得到具体地址，`0.0.0.0` 报错）、`network{addresses}`（具体 IPv4 列表；非法键报错）、
     /// `auth{enabled,token,tokenTtlMs,gracePeriodMs,allowAnonymous}`（v0.2.0 起匿名被拒绝，仅用于显式报错）、
     /// `access{whitelistPaths,allowedOrigins}`、
     /// `session{maxConcurrent,idleTimeoutMs,shutdownTimeoutMs}`、
@@ -276,15 +273,13 @@ impl EgmConfig {
             }
         }
 
-        // 0.6.0：唯一网络配置 `network{addresses}`；旧 `mode` / `selectedIps` 报迁移错误。
+        // 网络配置只接受 `network.addresses`；其它网络键明确报错。
         if let Some(net) = obj(&root, "network") {
             if net.contains_key("mode") {
-                anyhow::bail!("network.mode was removed in EGM 0.6.0: {NETWORK_MIGRATION_HINT}");
+                anyhow::bail!("network.mode is not supported: {NETWORK_MIGRATION_HINT}");
             }
             if net.contains_key("selectedIps") {
-                anyhow::bail!(
-                    "network.selectedIps was renamed in EGM 0.6.0: {NETWORK_MIGRATION_HINT}"
-                );
+                anyhow::bail!("network.selectedIps is not supported: {NETWORK_MIGRATION_HINT}");
             }
             match net.get("addresses") {
                 Some(v) => {
@@ -558,28 +553,22 @@ mod tests {
     }
 
     #[test]
-    fn all_mode_and_legacy_network_keys_are_rejected_with_migration_error() {
-        // network.mode（含 all / selected / loopback）整体移除。
+    fn invalid_network_keys_are_rejected() {
         for mode in ["all", "selected", "loopback"] {
             let err = EgmConfig::from_json_str(&format!(r#"{{"network":{{"mode":"{mode}"}}}}"#))
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("0.6.0"), "err={err}");
             assert!(err.contains("network.addresses"), "err={err}");
         }
-        // 旧 network.selectedIps 更名。
         let err = EgmConfig::from_json_str(r#"{"network":{"selectedIps":["127.0.0.1"]}}"#)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("0.6.0"), "err={err}");
         assert!(err.contains("network.addresses"), "err={err}");
 
-        // 旧 bind.address=0.0.0.0 明确迁移报错。
         let err = EgmConfig::from_json_str(r#"{"bind":{"address":"0.0.0.0"}}"#)
             .unwrap_err()
             .to_string();
         assert!(err.contains("0.0.0.0"), "err={err}");
-        assert!(err.contains("0.6.0"), "err={err}");
 
         // 空地址列表非法。
         let err = EgmConfig::from_json_str(r#"{"network":{"addresses":[]}}"#)
@@ -612,10 +601,8 @@ mod tests {
         ] {
             assert!(validate_bind_address(bad).is_err(), "应拒绝 {bad}");
         }
-        // 0.6.0 明确拒绝 0.0.0.0，错误信息指明模式已移除。
         let err = validate_bind_address("0.0.0.0").unwrap_err().to_string();
         assert!(err.contains("0.0.0.0"), "err={err}");
-        assert!(err.contains("0.6.0"), "err={err}");
         assert!(err.contains("concrete IPv4"), "err={err}");
 
         // JSON 地址列表中的 0.0.0.0 同样拒绝。

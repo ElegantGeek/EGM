@@ -60,6 +60,9 @@ internal class ToolRegistry {
     val descriptors: List<String>
         get() = tools.values.map { it.descriptorJson }
 
+    /** 已注册工具列表（声明顺序），供宿主展示/校验。 */
+    fun toolInfos(): List<EgmToolInfo> = tools.values.map { infoFromDescriptor(it.descriptorJson) }
+
     /** 回调分发：按工具名找到方法，解析入参，反射调用，序列化返回值。 */
     fun invoke(toolName: String, argumentsJson: String): String {
         val tool = tools[toolName] ?: throw EgmException("unknown tool: $toolName")
@@ -105,6 +108,21 @@ internal class ToolRegistry {
                 description = paramAnn?.description ?: "",
             )
         }
+    }
+
+    private fun infoFromDescriptor(descriptorJson: String): EgmToolInfo {
+        val obj = JSONObject(descriptorJson)
+        val annotations = obj.optJSONObject("annotations")
+        return EgmToolInfo(
+            name = obj.optString("name"),
+            title = obj.optString("title").ifBlank { null },
+            description = obj.optString("description"),
+            inputSchema = (obj.optJSONObject("inputSchema") ?: JSONObject()).toPlainMap(),
+            readOnly = annotations?.optBoolean("readOnlyHint", false) ?: false,
+            destructive = annotations?.optBoolean("destructiveHint", false) ?: false,
+            idempotent = annotations?.optBoolean("idempotentHint", false) ?: false,
+            openWorld = annotations?.optBoolean("openWorldHint", false) ?: false,
+        )
     }
 
     private fun buildDescriptor(name: String, ann: EgmTool, params: List<ParamSpec>): String {

@@ -100,12 +100,12 @@ pub async fn bind_http_listener(
     }))
 }
 
-/// 绑定单个 IPv4 地址的 TCP 监听器（IPv4 域）；拒绝未指定地址 `0.0.0.0`（0.6.0 已移除通配监听）。
+/// 绑定单个 IPv4 地址的 TCP 监听器（IPv4 域）；拒绝未指定地址 `0.0.0.0`。
 fn bind_one(ip: Ipv4Addr, port: u16) -> std::io::Result<std::net::TcpListener> {
     if ip.is_unspecified() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "bind address 0.0.0.0 is not allowed since EGM 0.6.0: bind concrete IPv4 addresses instead",
+            "bind address 0.0.0.0 is not allowed: bind concrete IPv4 addresses instead",
         ));
     }
     let sock_addr = SocketAddrV4::new(ip, port);

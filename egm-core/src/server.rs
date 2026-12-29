@@ -79,9 +79,8 @@ impl EgmServerBuilder {
 
     /// 设置 HTTP 绑定地址（`host:port`，仅 IPv4；支持 `localhost:7310` 与 `127.0.0.1:7310`）。
     /// 无法解析时保留 host 原值、port=0；IPv6 字面量（裸写或带方括号）不解析为绑定地址。
-    /// 仅当尚未显式设置网络配置时，按旧地址兼容推导具体地址列表：`127.0.0.1`/`localhost` →
-    /// `["127.0.0.1"]`，其余 host（含 `0.0.0.0`）→ `[该 host]`；`0.0.0.0` / 非法地址在
-    /// `start_http` 校验阶段明确报错（0.6.0 已移除 All / 0.0.0.0 模式）。已调用
+    /// 仅当尚未显式设置网络配置时，按 `addr` 推导具体地址列表：`127.0.0.1`/`localhost` →
+    /// `["127.0.0.1"]`，其余 host → `[该 host]`；非法地址在 `start_http` 校验阶段报错。已调用
     /// `network` / `bind_addresses` 或 JSON 已含 `network` 时，绑定地址列表不被覆盖。
     pub fn bind_addr(mut self, addr: impl Into<String>) -> Self {
         let addr = addr.into();
@@ -147,6 +146,11 @@ impl EgmServerBuilder {
     /// 动态登记一个工具。
     pub fn register_tool(&mut self, reg: ToolRegistration) -> anyhow::Result<()> {
         self.registry.register_tool(reg)
+    }
+
+    /// 当前已登记工具列表（不含回调；按工具名排序，供宿主展示/校验）。
+    pub fn list_tools(&self) -> Vec<crate::registry::ToolInfo> {
+        self.registry.list_tools()
     }
 
     /// 登记一个静态资源。
@@ -244,6 +248,11 @@ impl EgmServer {
         self.registry.clone()
     }
 
+    /// 当前已登记工具列表（不含回调；按工具名排序，供宿主展示/校验）。
+    pub fn list_tools(&self) -> Vec<crate::registry::ToolInfo> {
+        self.registry.list_tools()
+    }
+
     /// 状态快照 JSON（addr/port 为实际回读值）。
     pub fn status_json(&self) -> Value {
         self.handler.status_json()
@@ -293,7 +302,7 @@ impl EgmServer {
         self.handler.set_actual_addrs(addrs.clone());
 
         // Host 白名单：始终由实际绑定的具体 IP 推导（防 DNS rebinding）；仅当绑定含 127.0.0.1
-        // 时允许 localhost 别名。0.6.0 起不存在 0.0.0.0 / 关闭白名单的特例。
+        // 时允许 localhost 别名。
         let allowed_hosts: Vec<String> = {
             let mut hosts: Vec<String> = addrs.iter().map(|a| a.ip().to_string()).collect();
             if addrs
@@ -440,20 +449,20 @@ mod tests {
 
     #[test]
     fn bind_addr_parses_host_port_and_rejects_ipv6() {
-        let b = EgmServerBuilder::new("t", "0.6.0", "d").bind_addr("127.0.0.1:0");
+        let b = EgmServerBuilder::new("t", "0.9.0", "d").bind_addr("127.0.0.1:0");
         assert_eq!(b.config.bind_port, 0);
         assert_eq!(b.config.network.addresses, vec!["127.0.0.1".to_string()]);
 
-        let b = EgmServerBuilder::new("t", "0.6.0", "d").bind_addr("localhost:7310");
+        let b = EgmServerBuilder::new("t", "0.9.0", "d").bind_addr("localhost:7310");
         assert_eq!(b.config.bind_port, 7310);
         assert_eq!(b.config.network.addresses, vec!["127.0.0.1".to_string()]);
 
         // 方括号 / 裸 IPv6 不得解析成有效绑定：保留原值、port=0，启动校验拒绝。
-        let b = EgmServerBuilder::new("t", "0.6.0", "d").bind_addr("[::1]:8080");
+        let b = EgmServerBuilder::new("t", "0.9.0", "d").bind_addr("[::1]:8080");
         assert_eq!(b.config.bind_port, 0);
         assert_eq!(b.config.network.addresses, vec!["[::1]:8080".to_string()]);
         assert!(b.build().config.resolve_listen_ips().is_err());
-        let b = EgmServerBuilder::new("t", "0.6.0", "d").bind_addr("::1");
+        let b = EgmServerBuilder::new("t", "0.9.0", "d").bind_addr("::1");
         assert_eq!(b.config.bind_port, 0);
         assert_eq!(b.config.network.addresses, vec!["::1".to_string()]);
         assert!(b.build().config.resolve_listen_ips().is_err());
@@ -461,10 +470,10 @@ mod tests {
 
     #[test]
     fn bind_addr_invalid_keeps_host_port_zero() {
-        let b = EgmServerBuilder::new("t", "0.6.0", "d").bind_addr("bad:port:80");
+        let b = EgmServerBuilder::new("t", "0.9.0", "d").bind_addr("bad:port:80");
         assert_eq!(b.config.bind_port, 0);
 
-        let b = EgmServerBuilder::new("t", "0.6.0", "d").bind_addr("127.0.0.1:abc");
+        let b = EgmServerBuilder::new("t", "0.9.0", "d").bind_addr("127.0.0.1:abc");
         assert_eq!(b.config.bind_port, 0);
         assert_eq!(b.config.network.addresses, vec!["127.0.0.1".to_string()]);
     }
@@ -472,15 +481,15 @@ mod tests {
     #[test]
     fn bind_addr_derives_address_list_and_wildcard_is_rejected() {
         // 默认 = 仅 127.0.0.1（不存在 All 模式）。
-        let b = EgmServerBuilder::new("t", "0.6.0", "d");
+        let b = EgmServerBuilder::new("t", "0.9.0", "d");
         assert_eq!(b.config.network.addresses, vec!["127.0.0.1".to_string()]);
 
-        let b = EgmServerBuilder::new("t", "0.6.0", "d").bind_addr("192.168.1.5:7310");
+        let b = EgmServerBuilder::new("t", "0.9.0", "d").bind_addr("192.168.1.5:7310");
         assert_eq!(b.config.network.addresses, vec!["192.168.1.5".to_string()]);
         assert_eq!(b.config.bind_port, 7310);
 
-        // bind_addr("0.0.0.0") 不再进入 All 模式，启动校验明确报错。
-        let b = EgmServerBuilder::new("t", "0.6.0", "d").bind_addr("0.0.0.0:7310");
+        // bind_addr("0.0.0.0") 在启动校验阶段报错。
+        let b = EgmServerBuilder::new("t", "0.9.0", "d").bind_addr("0.0.0.0:7310");
         assert_eq!(b.config.network.addresses, vec!["0.0.0.0".to_string()]);
         let err = b
             .build()
@@ -489,12 +498,12 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("0.0.0.0"), "err={err}");
-        assert!(err.contains("0.6.0"), "err={err}");
+        assert!(err.contains("0.0.0.0") || err.contains("bind"), "err={err}");
     }
 
     #[test]
     fn bind_addresses_supports_multiple_dedup_and_rejects_invalid() {
-        let b = EgmServerBuilder::new("t", "0.6.0", "d").bind_addresses([
+        let b = EgmServerBuilder::new("t", "0.9.0", "d").bind_addresses([
             "127.0.0.1",
             "192.168.1.5",
             "127.0.0.1",
@@ -515,10 +524,10 @@ mod tests {
             "224.0.0.1",
             "255.255.255.255",
         ] {
-            let b = EgmServerBuilder::new("t", "0.6.0", "d").bind_addresses([bad]);
+            let b = EgmServerBuilder::new("t", "0.9.0", "d").bind_addresses([bad]);
             assert!(b.config.resolve_listen_ips().is_err(), "应拒绝 {bad}");
         }
-        let b = EgmServerBuilder::new("t", "0.6.0", "d").bind_addresses(Vec::<String>::new());
+        let b = EgmServerBuilder::new("t", "0.9.0", "d").bind_addresses(Vec::<String>::new());
         let err = b.config.resolve_listen_ips().unwrap_err().to_string();
         assert!(err.contains("empty"), "err={err}");
     }
@@ -592,7 +601,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_default_binds_only_loopback_and_enforces_token_and_host() {
-        let server = EgmServerBuilder::new("t", "0.6.0", "d")
+        let server = EgmServerBuilder::new("t", "0.9.0", "d")
             .bearer_token("test-token")
             .build();
         let mut running = server.start_http().await.unwrap();
@@ -683,7 +692,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_multiple_concrete_ips_dedup_status_and_host_whitelist() {
-        let server = EgmServerBuilder::new("t", "0.6.0", "d")
+        let server = EgmServerBuilder::new("t", "0.9.0", "d")
             .bearer_token("test-token")
             .bind_addresses(["127.0.0.1", "127.0.0.2", "127.0.0.1"])
             .build();
@@ -742,7 +751,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_concrete_ip_only_does_not_open_loopback_or_allow_localhost() {
-        let server = EgmServerBuilder::new("t", "0.6.0", "d")
+        let server = EgmServerBuilder::new("t", "0.9.0", "d")
             .bearer_token("test-token")
             .bind_addresses(["127.0.0.2", "127.0.0.2"])
             .build();
@@ -802,7 +811,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_http_auto_generates_token_when_missing_or_blank() {
         for blank in [None, Some("   ")] {
-            let mut builder = EgmServerBuilder::new("t", "0.6.0", "d");
+            let mut builder = EgmServerBuilder::new("t", "0.9.0", "d");
             if let Some(t) = blank {
                 builder = builder.bearer_token(t);
             }
@@ -842,17 +851,16 @@ mod tests {
 
     #[tokio::test]
     async fn start_http_rejects_wildcard_empty_and_invalid_addresses() {
-        // 0.0.0.0 彻底移除：明确报错并指明 0.6.0 已移除。
-        let server = EgmServerBuilder::new("t", "0.6.0", "d")
+        // 0.0.0.0 明确报错。
+        let server = EgmServerBuilder::new("t", "0.9.0", "d")
             .bearer_token("t")
             .bind_addresses(["0.0.0.0"])
             .build();
         let err = server.start_http().await.err().expect("应拒绝 0.0.0.0");
         assert!(err.to_string().contains("0.0.0.0"), "err={err}");
-        assert!(err.to_string().contains("0.6.0"), "err={err}");
 
         // bind_addr("0.0.0.0") 同样在启动校验阶段明确报错。
-        let server = EgmServerBuilder::new("t", "0.6.0", "d")
+        let server = EgmServerBuilder::new("t", "0.9.0", "d")
             .bearer_token("t")
             .bind_addr("0.0.0.0:7310")
             .build();
@@ -860,7 +868,7 @@ mod tests {
         assert!(err.to_string().contains("0.0.0.0"), "err={err}");
 
         // 空列表报错，不退化为仅回环。
-        let server = EgmServerBuilder::new("t", "0.6.0", "d")
+        let server = EgmServerBuilder::new("t", "0.9.0", "d")
             .bearer_token("t")
             .bind_addresses(Vec::<String>::new())
             .build();
@@ -868,7 +876,7 @@ mod tests {
         assert!(err.to_string().contains("addresses"), "err={err}");
         assert!(err.to_string().contains("empty"), "err={err}");
 
-        let server = EgmServerBuilder::new("t", "0.6.0", "d")
+        let server = EgmServerBuilder::new("t", "0.9.0", "d")
             .bearer_token("t")
             .bind_addresses(["192.0.2.1"])
             .build();
@@ -877,7 +885,7 @@ mod tests {
 
         // IPv6（裸写 / 方括号 / 链路本地）在启动校验阶段拒绝，错误信息指明需 IPv4。
         for bad in ["::1", "[::1]", "fe80::1", "2001:db8::1"] {
-            let server = EgmServerBuilder::new("t", "0.6.0", "d")
+            let server = EgmServerBuilder::new("t", "0.9.0", "d")
                 .bearer_token("t")
                 .bind_addresses([bad])
                 .build();
@@ -889,7 +897,7 @@ mod tests {
     #[test]
     fn bind_addr_does_not_override_explicit_addresses() {
         // bind_addresses 后再 bind_addr：显式地址列表保持，仅更新端口。
-        let b = EgmServerBuilder::new("t", "0.6.0", "d")
+        let b = EgmServerBuilder::new("t", "0.9.0", "d")
             .bind_addresses(["127.0.0.1", "127.0.0.2"])
             .bind_addr("192.168.1.5:7310");
         assert_eq!(
@@ -899,7 +907,7 @@ mod tests {
         assert_eq!(b.config.bind_port, 7310);
 
         // bind_addr 后再显式 bind_addresses：以显式配置为准。
-        let b = EgmServerBuilder::new("t", "0.6.0", "d")
+        let b = EgmServerBuilder::new("t", "0.9.0", "d")
             .bind_addr("192.168.1.5:7310")
             .bind_addresses(["127.0.0.1", "192.168.1.5"]);
         assert_eq!(
@@ -936,7 +944,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("应拒绝 {json}"))
                 .to_string();
             assert!(
-                err.contains("0.0.0.0") || err.contains("0.6.0"),
+                err.contains("0.0.0.0")
+                    || err.contains("not allowed")
+                    || err.contains("unsupported")
+                    || err.contains("not supported"),
                 "json={json} err={err}"
             );
         }
@@ -945,7 +956,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn status_json_field_contract_and_bearer_case_insensitive_and_origin_reject() {
         let server = EgmServerBuilder::from_config_json(
-            r#"{"server":{"name":"t","version":"0.6.0","instructions":"d"},"access":{"allowedOrigins":["https://ok.example"]}}"#,
+            r#"{"server":{"name":"t","version":"0.9.0","instructions":"d"},"access":{"allowedOrigins":["https://ok.example"]}}"#,
         )
         .unwrap()
         .bearer_token("test-token")
@@ -961,7 +972,7 @@ mod tests {
             "status 不应再输出 mode: {status}"
         );
         assert_eq!(status["name"], "t");
-        assert_eq!(status["version"], "0.6.0");
+        assert_eq!(status["version"], "0.9.0");
         assert_eq!(status["transport"], "streamable-http");
         assert_eq!(status["addr"], "127.0.0.1");
         assert_eq!(status["port"], port);

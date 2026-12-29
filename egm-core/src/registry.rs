@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use rmcp::model::CallToolResult;
+use serde::Serialize;
 use serde_json::Value;
 
 /// 工具调用异步返回值：成功为原生 MCP `CallToolResult`，`Err(msg)` 由 Core 映射为
@@ -30,6 +31,20 @@ pub struct ToolRegistration {
     pub handler: ToolHandler,
 }
 
+/// 工具列表条目（不含回调函数，可序列化为 MCP 工具描述）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ToolInfo {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub description: String,
+    pub input_schema: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<Value>,
+}
+
 /// 内部工具条目（登记后不可变）。
 #[derive(Clone)]
 pub struct ToolEntry {
@@ -40,6 +55,19 @@ pub struct ToolEntry {
     pub output_schema: Option<Value>,
     pub annotations: Option<Value>,
     pub(crate) handler: ToolHandler,
+}
+
+impl From<&ToolEntry> for ToolInfo {
+    fn from(entry: &ToolEntry) -> Self {
+        Self {
+            name: entry.name.clone(),
+            title: entry.title.clone(),
+            description: entry.description.clone(),
+            input_schema: entry.input_schema.clone(),
+            output_schema: entry.output_schema.clone(),
+            annotations: entry.annotations.clone(),
+        }
+    }
 }
 
 impl ToolEntry {
@@ -156,6 +184,14 @@ impl SharedRegistry {
     pub fn tools_snapshot(&self) -> Vec<ToolEntry> {
         let inner = self.inner.lock().expect("registry lock poisoned");
         let mut entries: Vec<ToolEntry> = inner.tools.values().cloned().collect();
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        entries
+    }
+
+    /// 工具列表（不含回调；按工具名排序，可直接返回给宿主或序列化）。
+    pub fn list_tools(&self) -> Vec<ToolInfo> {
+        let inner = self.inner.lock().expect("registry lock poisoned");
+        let mut entries: Vec<ToolInfo> = inner.tools.values().map(ToolInfo::from).collect();
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         entries
     }
@@ -285,5 +321,33 @@ mod tests {
         let registry = SharedRegistry::new();
         assert!(registry.register_tool(reg("Echo-Tool")).is_err());
         assert!(registry.register_tool(reg("")).is_err());
+    }
+
+    #[test]
+    fn list_tools_returns_sorted_metadata_without_handlers() {
+        let registry = SharedRegistry::new();
+        let mut a = reg("zeta_tool");
+        a.title = Some("Zeta".into());
+        a.description = "zeta desc".into();
+        a.annotations = Some(json!({"readOnlyHint": true}));
+        let mut b = reg("alpha_tool");
+        b.description = "alpha desc".into();
+        registry.register_tool(a).unwrap();
+        registry.register_tool(b).unwrap();
+        let list = registry.list_tools();
+        assert_eq!(
+            list.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["alpha_tool", "zeta_tool"]
+        );
+        assert_eq!(list[0].description, "alpha desc");
+        assert_eq!(list[1].title.as_deref(), Some("Zeta"));
+        assert_eq!(list[1].annotations, Some(json!({"readOnlyHint": true})));
+        assert_eq!(list[1].input_schema, json!({ "type": "object" }));
+        assert!(
+            serde_json::to_value(&list[1])
+                .unwrap()
+                .get("handler")
+                .is_none()
+        );
     }
 }

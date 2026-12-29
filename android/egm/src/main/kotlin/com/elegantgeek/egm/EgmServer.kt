@@ -56,6 +56,12 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
     fun status(): EgmStatus? = synchronized(lock) { status }
 
     /**
+     * 返回已登记工具的完整列表（按声明顺序，含 name/title/description/inputSchema/annotations）。
+     * 只扫描 Builder 的工具持有类，不启动服务、不发起网络请求；可随时调用（未启动也可用）。
+     */
+    fun listTools(): List<EgmToolInfo> = ToolRegistry().scan(builder.toolHolders()).toolInfos()
+
+    /**
      * 扫描工具、创建 native 实例、注册工具并启动监听。
      * 重复调用不重复启动；启动失败会销毁已创建的 native 句柄并抛 [EgmException]。
      */
@@ -139,7 +145,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         val bind = JSONObject()
             .put("port", builder.port)
             .put("path", builder.path)
-        // 0.8.0：唯一网络配置 network.addresses（具体 IPv4 列表，统一走 EgmNetworks.validateBindAddresses
+        // 0.9.0：唯一网络配置 network.addresses（具体 IPv4 列表，统一走 EgmNetworks.validateBindAddresses
         // 校验、去重保序，不自动叠加 127.0.0.1；127.0.0.1 只是普通一项；空列表报错）。
         val normalizedIps = EgmNetworks.validateBindAddresses(builder.bindAddresses)
         // Android 的 org.json.JSONObject.put(String, Object) 遇到 Kotlin/Java List 会直接
@@ -170,7 +176,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var name: String = "egm-android"
 
         /** MCP 实现版本（`serverInfo.version`）。 */
-        var version: String = "0.8.0"
+        var version: String = "0.9.0"
 
         /** 发给客户端的使用说明；可空。 */
         var instructions: String? = null
@@ -219,6 +225,9 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
             tools.addAll(holders)
             return this
         }
+
+        /** 返回当前已添加工具的完整列表（按添加/声明顺序；不启动服务）。 */
+        fun listTools(): List<EgmToolInfo> = ToolRegistry().scan(tools).toolInfos()
 
         /** 装配 [EgmServer]；尚未启动，调用 [EgmServer.start] 后监听。 */
         fun build(): EgmServer {

@@ -317,7 +317,7 @@ def validate_config_obj(obj):
         if not isinstance(net, dict):
             raise ValueError("network 必须是对象")
         if "mode" in net or "selectedIps" in net:
-            raise ValueError("network.mode / network.selectedIps 已在 EGM 0.6.0 移除；请使用 network.addresses 列具体 IPv4")
+            raise ValueError("仅支持 network.addresses（具体 IPv4 字符串数组）")
         addrs = net.get("addresses", ["127.0.0.1"])
         if not isinstance(addrs, list) or not all(isinstance(x, str) for x in addrs):
             raise ValueError("network.addresses must be an array of IP strings")
@@ -335,7 +335,7 @@ def validate_config_obj(obj):
     if addr.strip() in ("", "127.0.0.1", "localhost"):
         return {"network": {"addresses": ["127.0.0.1"]}}
     if addr.strip() == "0.0.0.0":
-        raise ValueError("bind.address \"0.0.0.0\" 已在 EGM 0.6.0 移除；请使用 network.addresses 列具体 IPv4")
+        raise ValueError("bind.address 不允许 0.0.0.0；请使用 network.addresses 列具体 IPv4")
     return {"network": {"addresses": validate_list([addr])}}
 
 

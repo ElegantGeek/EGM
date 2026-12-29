@@ -1,0 +1,40 @@
+package com.elegantgeek.egm
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 一个已登记工具的描述（对应 MCP `tools/list` 的 Tool 项）。
+ *
+ * @property name 工具名。
+ * @property title 人类可读标题；未设置时为 null。
+ * @property description 工具说明。
+ * @property inputSchema 由参数类型推导的 JSON Schema（`type: object`，值为 Kotlin Map/List/标量）。
+ * @property readOnly 只读提示（annotations.readOnlyHint）。
+ * @property destructive 破坏性提示（annotations.destructiveHint）。
+ * @property idempotent 幂等提示（annotations.idempotentHint）。
+ * @property openWorld 开放世界提示（annotations.openWorldHint）。
+ */
+data class EgmToolInfo(
+    val name: String,
+    val title: String?,
+    val description: String,
+    val inputSchema: Map<String, Any?>,
+    val readOnly: Boolean,
+    val destructive: Boolean,
+    val idempotent: Boolean,
+    val openWorld: Boolean,
+)
+
+internal fun JSONObject.toPlainMap(): Map<String, Any?> =
+    keys().asSequence().associateWith { key -> plainJsonValue(opt(key)) }
+
+internal fun JSONArray.toPlainList(): List<Any?> =
+    List(length()) { i -> plainJsonValue(opt(i)) }
+
+private fun plainJsonValue(value: Any?): Any? = when (value) {
+    null, JSONObject.NULL -> null
+    is JSONObject -> value.toPlainMap()
+    is JSONArray -> value.toPlainList()
+    else -> value
+}

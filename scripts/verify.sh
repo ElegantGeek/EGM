@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# EGM（Elegant Geek MCP Server SDK）0.8.0 纯 SDK 验收脚本。
+# EGM（Elegant Geek MCP Server SDK）0.9.0 纯 SDK 验收脚本。
 # 步骤：Rust build / test（计数基线）/ doc / fmt+clippy / package；
 # Android AAR 与本地 maven（POM、校验和、metadata、AAR 公共类收敛、.so ELF/JNI 符号）；
 # Android JVM 测试结果；纯 SDK 发布集与 SHA-256 校验单；文档 / 版本 / skill 双副本一致性。
@@ -22,19 +22,19 @@ for arg in "$@"; do
   esac
 done
 
-# ---------- 0.8.0 基线快照（2026-12-29：新增 EgmNetworks.validateBindAddresses 前置校验 + 宿主接入契约） ----------
-VERSION="0.8.0"
+# ---------- 0.9.0 基线快照（2026-12-30：新增工具列表 API listTools/list_tools + 文档/ skill 清理） ----------
+VERSION="0.9.0"
 SKILL_VERSION="$(sed -n 's/^  version: "\(.*\)"/\1/p' skills/egm/SKILL.md | head -1)"
 [ -n "$SKILL_VERSION" ] || { echo "ERROR: 无法从 skills/egm/SKILL.md 读取 version" >&2; exit 2; }
-BASE_AAR_SIZE=2595728
-BASE_AAR_SHA="7b59951adcf1e2b8ba44a54de45a20f6a27360db2c7368fc10b64d31dd0d476b"
+BASE_AAR_SIZE=2600516
+BASE_AAR_SHA="baa3d9021dc7872e18438bea48d55817359c896c83e979ab667639acfd7355e0"
 BASE_POM_SIZE=1087
-BASE_POM_SHA="6446651ee855b9a329ce55bdd0a6faa5e3266a7c1bc459a47cab1454a34b2afd"
-BASE_SO_SIZE=8820632
-BASE_SO_SHA="bb8d30ae4d6813e95ffbda35b8bfac7d49767ee76f1d4131e4aebd541597c215"
-BASE_TESTS_UNIT_MIN=47
+BASE_POM_SHA="80d84f221906f2b843fd57bdf7f356352ee63848972c8ef92425a1ea2777b06d"
+BASE_SO_SIZE=8820696
+BASE_SO_SHA="0361bf4918dc92b855e2a196de135d346a875d73dd51b47e251b04f02b9e696f"
+BASE_TESTS_UNIT_MIN=48
 BASE_DOCTEST_MIN=2
-BASE_JVM_TESTS_MIN=43
+BASE_JVM_TESTS_MIN=45
 
 PASS=0
 FAIL=0
@@ -220,14 +220,14 @@ else
   check_aar_classes() { # $1=classes.jar $2=label
     local jar="$1" label="$2" c missing=0
     unzip -Z1 "$jar" > "$TMP_DIR/classes.txt"
-    for c in EgmServer EgmServer\$Builder EgmNetworks EgmNetworkAddress EgmNetworkInterface EgmClientPrompt EgmStatus EgmToken ToolRegistry EgmTool EgmToolParam; do
+    for c in EgmServer EgmServer\$Builder EgmNetworks EgmNetworkAddress EgmNetworkInterface EgmClientPrompt EgmStatus EgmToken EgmToolInfo ToolRegistry EgmTool EgmToolParam; do
       if grep -qx "com/elegantgeek/egm/$c.class" "$TMP_DIR/classes.txt"; then
         :
       else
         bad "$label classes.jar 缺公共类 $c"; missing=1
       fi
     done
-    [ "$missing" -eq 0 ] && ok "$label classes.jar 含核心公共类型（EgmServer/Builder/EgmNetworks/EgmNetworkAddress/EgmNetworkInterface/EgmClientPrompt/EgmStatus/EgmToken/ToolRegistry/EgmTool/EgmToolParam）"
+    [ "$missing" -eq 0 ] && ok "$label classes.jar 含核心公共类型（EgmServer/Builder/EgmNetworks/EgmNetworkAddress/EgmNetworkInterface/EgmClientPrompt/EgmStatus/EgmToken/EgmToolInfo/ToolRegistry/EgmTool/EgmToolParam）"
     if grep -qE 'EgmTargetProcess|EgmNetworkMode' "$TMP_DIR/classes.txt"; then
       bad "$label classes.jar 仍含已移除类型 EgmTargetProcess / EgmNetworkMode（0.6.0 已删除网络模式概念）"
     else
@@ -239,9 +239,14 @@ else
       ok "$label EgmNetworkAddress 已无 isLoopback 回环专用字段"
     fi
     if unzip -p "$jar" com/elegantgeek/egm/EgmNetworks.class 2>/dev/null | grep -aq "validateBindAddresses"; then
-      ok "$label EgmNetworks 含 0.8.0 公共前置校验方法 validateBindAddresses"
+      ok "$label EgmNetworks 含 0.9.0 公共前置校验方法 validateBindAddresses"
     else
-      bad "$label EgmNetworks 缺 0.8.0 公共前置校验方法 validateBindAddresses"
+      bad "$label EgmNetworks 缺 0.9.0 公共前置校验方法 validateBindAddresses"
+    fi
+    if unzip -p "$jar" com/elegantgeek/egm/EgmServer.class 2>/dev/null | grep -aq "listTools"; then
+      ok "$label EgmServer 含工具列表方法 listTools"
+    else
+      bad "$label EgmServer 缺工具列表方法 listTools"
     fi
   }
 
@@ -503,17 +508,15 @@ else
   echo "$LEGACY_HITS" | head -20
 fi
 
-# 已移除概念守卫（0.6.0 网络模式 / 0.7.0 isLoopback）：仅允许出现在迁移/移除/拒绝/报错语境（如 “0.6.0 已移除 …”“旧 network.mode 报迁移错误”）。
+# 已移除概念守卫：对外文档 / skill 不再出现过期网络模式、旧字段或回环专用标记。
 REMOVED_API_RE='EgmNetworkMode|network\.mode|networkMode|selectedIps|listen_all|listen_selected|NetworkMode|isLoopback'
-REMOVED_ALLOW_RE='已移除|已删除|移除|迁移|不再|废弃|拒绝|报错|拒绝|旧|历史|无模式|removed|renamed'
 REMOVED_HITS="$(grep -rnE "$REMOVED_API_RE" \
   README.md docs/*.md egm-core/README.md egm-host/README.md egm-jni/README.md \
-  android/egm/README.md skills/egm/SKILL.md 2>/dev/null \
-  | grep -vE "$REMOVED_ALLOW_RE" || true)"
+  android/egm/README.md skills/egm/SKILL.md 2>/dev/null || true)"
 if [ -z "$REMOVED_HITS" ]; then
-  ok "对外文档 / skill 无 0.6.0 已移除网络模式概念的非迁移残留"
+  ok "对外文档 / skill 无过期网络模式/旧字段/回环专用标记引用"
 else
-  bad "对外文档 / skill 出现 0.6.0 已移除网络模式概念（非迁移语境）："
+  bad "对外文档 / skill 仍含过期网络模式/旧字段/回环专用标记引用："
   echo "$REMOVED_HITS" | head -20
 fi
 

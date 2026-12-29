@@ -3,6 +3,42 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## skill V3.1.0 (2026-12-30)
+
+- **清理 skill 冗余与过期能力描述**：删除网络模式/旧字段/回环专用标记等过期历史说明与重复段落，保留当前 SDK 事实、宿主契约、流程、坑表与红线。
+- **新增工具列表 API 事实**：Kotlin `EgmServer.listTools()` / `Builder.listTools()` → `List<EgmToolInfo>`；Rust `EgmServer::list_tools()` / `EgmServerBuilder::list_tools()` / `SharedRegistry::list_tools()` → `Vec<ToolInfo>`；同步 0.9.0 版本与 `egmctl` 校验文案。
+
+## 0.9.0 (2026-12-30)
+
+> **新增宿主侧工具列表 API + 全仓清理冗余/过期描述**：SDK 除 MCP 协议 `tools/list` 外，新增进程内 `listTools()` / `list_tools()` 返回完整工具描述；清理文档与 skill 中对已移除能力、旧字段和重复条款的冗余说明。
+
+### Added
+
+- **Kotlin 工具列表 API**：
+  - `EgmToolInfo(name, title, description, inputSchema, readOnly, destructive, idempotent, openWorld)`：对应 MCP `tools/list` 的 Tool 项。
+  - `EgmServer.listTools(): List<EgmToolInfo>` 与 `EgmServer.Builder.listTools(): List<EgmToolInfo>`：扫描 Builder 工具持有类，返回声明顺序的完整工具描述，不启动服务、不发起网络请求。
+  - `consumer-rules.pro` 保留 `EgmToolInfo`。
+- **Rust 工具列表 API**：
+  - `ToolInfo`（name / title / description / input_schema / output_schema / annotations，不含回调，实现 `Serialize`）。
+  - `SharedRegistry::list_tools()`、`EgmServerBuilder::list_tools()`、`EgmServer::list_tools()`，按工具名排序。
+- **测试**：Kotlin `EgmToolListTest`（Builder/Server 返回工具顺序、描述、Schema、annotations、空列表）；Rust `registry::tests::list_tools_returns_sorted_metadata_without_handlers`。
+- **文档与 skill**：README / SPEC / ANDROID / CORE-API / NETWORK-ACCESS / 各 crate README 增加工具列表 API 说明；删除重复条款及已移除能力的历史描述；`egm` skill 升 `V3.1.0` 并同步双副本。
+
+### Changed
+
+- 版本全链升 `0.9.0`：Rust workspace 三 crate / `Cargo.lock`、Android AAR / POM、本地 maven、`EgmServer.Builder.version` 默认值、发布脚本与验收脚本。
+- 无 breaking：既有 API 与行为保持不变；`listTools()` / `list_tools()` 为新增能力。
+
+### 发布资产（0.9.0）
+
+- `EGM-0.9.0.aar`
+- `EGM-0.9.0-maven.zip`
+- `EGM-0.9.0-src.tar.gz`
+- `EGM-CHANGELOG-v0.9.0.md`
+- `EGM-SHA256SUMS-v0.9.0.txt`
+
+验收命令：`bash scripts/verify.sh`（纯 SDK 全量验收，FAIL=0 为通过）。
+
 ## skill V3.0.0 (2026-12-29)
 
 - **`egm` skill 重构为「薄 skill + CLI」**（V2.1.0 → V3.0.0）：新增零依赖 CLI `skills/egm/egmctl.py`（安装软链 `~/.local/bin/egmctl`），提供 `info / preflight / verify / build-rust / build-android / package / validate-addresses / validate-config`；固定事实、版本核对、构建验收与地址/配置校验交 CLI，skill 只保留职责边界、判断流程、宿主接入契约与红线；仓库/安装副本同步，`egs-lint` PASS。

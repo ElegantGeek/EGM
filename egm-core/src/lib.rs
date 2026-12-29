@@ -23,7 +23,7 @@
 //!     annotations: None,
 //!     handler,
 //! };
-//! let mut builder = EgmServerBuilder::new("egm-embed", "0.8.0", "embedded MCP server")
+//! let mut builder = EgmServerBuilder::new("egm-embed", "0.9.0", "embedded MCP server")
 //!     .bearer_token("egm_local_token");
 //! builder.register_tool(reg).unwrap();
 //! let _server = builder.build();
@@ -61,6 +61,6 @@ pub use handler::EgmHandler;
 pub use host::{AccessPolicy, AccessPolicyConfig, ConcurrencyGate, PolicyDeny, TokenVault};
 pub use registry::{
     CompletionRegistration, PromptRegistration, ResourceRegistration, ResourceTemplateRegistration,
-    SharedRegistry, ToolEntry, ToolFuture, ToolHandler, ToolRegistration,
+    SharedRegistry, ToolEntry, ToolFuture, ToolHandler, ToolInfo, ToolRegistration,
 };
 pub use server::{EgmServer, EgmServerBuilder, RunningServer};
