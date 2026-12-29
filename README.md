@@ -7,7 +7,7 @@ SDK 只提供标准 MCP 服务端能力与基础宿主件，**不内置任何业
 - 协议底座：官方 Rust SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) 3.x（server 侧），
   不自研 JSON-RPC / Schema / 传输，不 fork rmcp。
 - 形态：Rust workspace（`egm-core` / `egm-host` / `egm-jni`）+ Kotlin AAR（`com.elegantgeek.egm:egm`）。
-- 许可证：Apache-2.0；当前版本 `0.6.0`（Rust crate / Android AAR 同版本；`egm` skill `V1.8.0`）。
+- 许可证：Apache-2.0；当前版本 `0.6.0`（Rust crate / Android AAR 同版本；`egm` skill `V2.0.0`）。
 - 网络口径：纯 IPv4；只绑定一组勾选的具体 IPv4 地址（多选、去重保序，默认 `["127.0.0.1"]`），不自动叠加回环、不监听 `0.0.0.0`；强制 Bearer 鉴权。
 
 ## 仓库结构
@@ -147,7 +147,7 @@ bash scripts/verify.sh --skip-android   # 仅 Rust 侧
 
 ## 版本与发布
 
-- 当前版本：SDK `0.6.0`（Rust workspace `egm-core` / `egm-host` / `egm-jni`、Android AAR `com.elegantgeek.egm:egm:0.6.0`）；`egm` skill `V1.8.0`（`skills/egm/SKILL.md`）。
+- 当前版本：SDK `0.6.0`（Rust workspace `egm-core` / `egm-host` / `egm-jni`、Android AAR `com.elegantgeek.egm:egm:0.6.0`）；`egm` skill `V2.0.0`（`skills/egm/SKILL.md`）。
 - 仓库：<https://github.com/ElegantGeek/EGM>（main）
 - 已发布最新：[v0.6.0 · EGM 0.6.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.6.0)（纯 MCP Server SDK；资产 `EGM-0.6.0.aar`、`EGM-0.6.0-maven.zip`、`EGM-0.6.0-src.tar.gz`、`EGM-CHANGELOG-v0.6.0.md`、`EGM-SHA256SUMS-v0.6.0.txt`）。
 - 历史发布：[v0.5.3](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.3)、[v0.5.2](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.2)、[v0.5.1](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.1)、[v0.5.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.0)、[v0.4.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.4.0)、[v0.3.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.3.0)、[v0.2.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.2.0)、[v0.1.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.1.0)。
