@@ -3,6 +3,11 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## skill V1.8.0 (2026-12-29)
+
+- **`egm` skill 收窄为只负责 EGM 服务端 SDK**（V1.7.1 → V1.8.0）：移除 MCP 接入/连接、MCP 客户端/探针配置、端口校验与端口档案 `~/.egm/mcp-ports.md` 职责与坑表；这些通用能力拆分到新 skill `mcp-link`（V1.0.0，端口档案迁至 `~/.mcp/mcp-ports.md`）。
+- `egm` 遇 MCP 接入/客户端/探针/端口治理需求时指引到 `mcp-link`；双副本同步，`egs-lint` PASS。
+
 ## 0.6.0 (2026-12-28)
 
 > **彻底移除 All / `0.0.0.0` 网络模式**：只保留「多选具体 IPv4 地址列表」绑定（默认 `["127.0.0.1"]`）。
