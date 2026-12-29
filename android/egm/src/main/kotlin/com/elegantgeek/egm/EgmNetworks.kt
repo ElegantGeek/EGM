@@ -126,6 +126,28 @@ object EgmNetworks {
     }
 
     /**
+     * 保存前校验一组待绑定的 IPv4 地址（供宿主保存配置前校验 / 弹窗提示使用；SDK 不提供 UI、保存按钮或弹窗）。
+     *
+     * 逐项调用 [validateIpLiteral]（拒绝 `0.0.0.0`、IPv6、方括号、主机名、链路本地、组播、广播与非法 IPv4），
+     * 结果去重并保持输入顺序；非法项透传 [validateIpLiteral] 的明确错误。
+     *
+     * 约定：`EgmServer.Builder.bindAddresses` 默认值 `["127.0.0.1"]` 只是初始（未配置）默认；宿主清空选择
+     * 必须得到真正的空列表（0 项，不得“伪清空”或自动回填 `127.0.0.1`），空列表保存必须失败并由宿主提示。
+     *
+     * @throws EgmException 空列表（消息与 Builder 一致：`builder.bindAddresses 不能为空：至少需要一个具体
+     *   IPv4 地址，实际 …`）或任一项非法 IPv4 字面量。
+     * @return 规范化后的 IPv4 字面量列表（去重、保序）。
+     */
+    fun validateBindAddresses(raw: List<String>): List<String> {
+        if (raw.isEmpty()) {
+            throw EgmException(
+                "builder.bindAddresses 不能为空：至少需要一个具体 IPv4 地址，实际 $raw",
+            )
+        }
+        return raw.map { validateIpLiteral(it) }.distinct()
+    }
+
+    /**
      * 地址是否可作为绑定目标（internal，供 JVM 单测直接覆盖过滤规则）。
      *
      * 非 IPv4 地址一律不可选；排除未指定、链路本地、组播、广播地址；允许本机回环地址

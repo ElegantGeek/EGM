@@ -23,7 +23,7 @@
 //!     annotations: None,
 //!     handler,
 //! };
-//! let mut builder = EgmServerBuilder::new("egm-embed", "0.7.0", "embedded MCP server")
+//! let mut builder = EgmServerBuilder::new("egm-embed", "0.8.0", "embedded MCP server")
 //!     .bearer_token("egm_local_token");
 //! builder.register_tool(reg).unwrap();
 //! let _server = builder.build();

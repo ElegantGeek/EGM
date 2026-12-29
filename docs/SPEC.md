@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | 0.7.0（2026-12-29） |
+| 版本 | 0.8.0（2026-12-29） |
 | 定位 | 纯粹、通用的 Android / JVM / Rust **MCP Server SDK**（Streamable HTTP + stdio），无任何 UI |
 | 协议基线 | MCP 规范 2026-07-28，兼容 2025-11-25；JSON-RPC 2.0 |
 | 内核底座 | 官方 Rust SDK `rmcp` 3.x（server 侧），不自研协议 / Schema / 传输栈 |
@@ -29,8 +29,9 @@
 ## 2. 不提供的能力
 
 - 任何业务工具实现（文件管理、设备操作、领域数据等）。
-- 任何 UI / Compose 组件、页面、开关控件；启停开关与地址选择界面由宿主自行实现。SDK 不提供单独的
-  `127.0.0.1` 回环开关或专用 API；宿主自行把 `EgmNetworks.list()` 展平成单一多选列表并实现全选 / 清空。
+- 任何 UI / Compose 组件、页面、开关控件、保存按钮或空选错误弹窗；启停开关与地址选择界面由宿主自行
+  实现。SDK 不提供单独的 `127.0.0.1` 回环开关或专用 API；宿主自行把 `EgmNetworks.list()` 展平成
+  单一多选列表并实现全选 / 清空。
 - LLM 对话管理、agent 循环、模型调用后端。
 - 业务级封装或领域协议（错误码体系、列表批量协议、并发写入控制、两阶段提交等均由宿主自行设计）。
 - 进程判定、单例持有、保活与部署场景相关能力；这些由宿主应用自行实现。
@@ -60,6 +61,16 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
     链路本地 / 组播 / 广播等非法项均报错。
   - 可选地址由 `EgmNetworks.list()` 枚举：按网卡 `EgmNetworkInterface` 分组，含 `lo` 的
     `127.0.0.1`，全局按地址去重；枚举异常时回退为仅含 `127.0.0.1` 的安全列表。
+  - 保存前校验：宿主在保存配置前调用 `EgmNetworks.validateBindAddresses(raw: List<String>):
+    List<String>` 逐项校验（复用 `validateIpLiteral`），返回去重、保序的规范化 IPv4 列表；空列表抛
+    `EgmException`，文案与 Builder 一致：`builder.bindAddresses 不能为空：至少需要一个具体 IPv4
+    地址，实际 [...]`；`0.0.0.0` / IPv6 / 方括号 / 主机名 / 链路本地 / 组播 / 广播 / 非法 IPv4 等
+    非法项透传 `validateIpLiteral` 的明确错误。`EgmServer.Builder.validate()` / `buildConfigJson()`
+    与 `build()` / `start()` 统一复用该方法，报错文案与行为一致。
+  - 宿主接入契约（SDK 不提供 UI）：默认 `["127.0.0.1"]` 仅是初始 / 未配置默认，不是清空后的回填值；
+    清空 = 0 项（真正的空列表），不得伪清空或自动补回 `127.0.0.1`；空列表保存必须失败。宿主提供保存
+    按钮（未保存不生效）与空选保存错误弹窗（阻止保存 / 重启）；全选 / 清空是宿主对同一列表的操作。
+    SDK 只提供 `list()` + `validateBindAddresses(...)` 做选择与保存前校验，不提供任何 UI / 保存按钮 / 弹窗。
   - 未列出的地址端口不开；0.6.0 已彻底移除 `0.0.0.0` 通配监听。
 - 强制 Bearer 鉴权：匿名、`auth.enabled=false`、`allowAnonymous=true` 均被拒绝；
   token 留空自动生成 `egm_` + base64url(32B)；状态 JSON 与日志不回显明文 token。
@@ -105,7 +116,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 
 - 验收以 `bash scripts/verify.sh` 实测为准（FAIL=0 为通过）；测试计数、产物大小与校验和
   以脚本输出为准，不写死在文档中。协议互操作验证并入 Rust 集成测试与 Android JVM 测试。
-- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.7.0.aar`、
-  `EGM-0.7.0-maven.zip`、`EGM-0.7.0-src.tar.gz`、`EGM-CHANGELOG-v0.7.0.md`、
-  `EGM-SHA256SUMS-v0.7.0.txt`。
+- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.8.0.aar`、
+  `EGM-0.8.0-maven.zip`、`EGM-0.8.0-src.tar.gz`、`EGM-CHANGELOG-v0.8.0.md`、
+  `EGM-SHA256SUMS-v0.8.0.txt`。
 - 真机连通与强制 token 真机链路以实测为准。

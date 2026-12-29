@@ -139,15 +139,9 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         val bind = JSONObject()
             .put("port", builder.port)
             .put("path", builder.path)
-        // 0.7.0：唯一网络配置 network.addresses（具体 IPv4 列表，校验、去重保序，不自动叠加 127.0.0.1；127.0.0.1 只是普通一项）。
-        val normalizedIps = builder.bindAddresses
-            .map { EgmNetworks.validateIpLiteral(it) }
-            .distinct()
-        if (normalizedIps.isEmpty()) {
-            throw EgmException(
-                "builder.bindAddresses 不能为空：至少需要一个具体 IPv4 地址，实际 ${builder.bindAddresses}",
-            )
-        }
+        // 0.8.0：唯一网络配置 network.addresses（具体 IPv4 列表，统一走 EgmNetworks.validateBindAddresses
+        // 校验、去重保序，不自动叠加 127.0.0.1；127.0.0.1 只是普通一项；空列表报错）。
+        val normalizedIps = EgmNetworks.validateBindAddresses(builder.bindAddresses)
         // Android 的 org.json.JSONObject.put(String, Object) 遇到 Kotlin/Java List 会直接
         // 调用 List.toString()，序列化成字符串 "[\"127.0.0.1\"]" 而不是 JSON 数组；JVM 版
         // org.json 不会暴露该差异。这里必须显式构造 JSONArray 并逐个 put 字符串。
@@ -176,7 +170,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var name: String = "egm-android"
 
         /** MCP 实现版本（`serverInfo.version`）。 */
-        var version: String = "0.7.0"
+        var version: String = "0.8.0"
 
         /** 发给客户端的使用说明；可空。 */
         var instructions: String? = null
@@ -237,12 +231,8 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
             if (port !in 0..65535) throw EgmException("builder.port 必须在 0..65535 之间，实际 $port")
             if (path.isBlank()) throw EgmException("builder.path 不能为空")
             if (!path.startsWith("/")) throw EgmException("builder.path 必须以 '/' 开头，实际 '$path'")
-            if (bindAddresses.isEmpty()) {
-                throw EgmException(
-                    "builder.bindAddresses 不能为空：至少需要一个具体 IPv4 地址，实际 $bindAddresses",
-                )
-            }
-            bindAddresses.forEach { EgmNetworks.validateIpLiteral(it) }
+            // 与 buildConfigJson / 宿主保存前校验统一复用 EgmNetworks.validateBindAddresses（空列表与非法项报错一致）。
+            EgmNetworks.validateBindAddresses(bindAddresses)
             if (maxConcurrent <= 0) throw EgmException("builder.maxConcurrent 必须为正整数，实际 $maxConcurrent")
             if (shutdownTimeoutMs <= 0) throw EgmException("builder.shutdownTimeoutMs 必须为正整数（毫秒），实际 $shutdownTimeoutMs")
         }

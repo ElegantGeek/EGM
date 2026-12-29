@@ -1,24 +1,26 @@
 # 网络接入与访问控制（NETWORK-ACCESS）
 
-> 适用版本 0.7.0。网络口径：纯 IPv4；只绑定一组勾选的具体 IPv4 地址（多选、去重保序，默认
+> 适用版本 0.8.0。网络口径：纯 IPv4；只绑定一组勾选的具体 IPv4 地址（多选、去重保序，默认
 > `["127.0.0.1"]`）；强制 Bearer 鉴权。本文只描述 SDK 对外可观察的行为与边界。
 
 ## 1. 地址列表绑定
 
-0.7.0 只有一种网络模型：绑定一组具体 IPv4 地址，默认 `["127.0.0.1"]`。`0.0.0.0` 通配监听
-及其旧模式概念已彻底移除。SDK 只提供「可选 IPv4 列表 + 选中地址校验 / 绑定」；`127.0.0.1`
+0.8.0 只有一种网络模型：绑定一组具体 IPv4 地址，默认 `["127.0.0.1"]`。`0.0.0.0` 通配监听
+及其旧模式概念已彻底移除。SDK 只提供「可选 IPv4 列表 + 保存前校验 / 绑定」；`127.0.0.1`
 只是列表里的普通一项，与其它地址同构，无回环专用字段 / 开关 / 入口。
 
 | 项 | 说明 |
 | --- | --- |
 | 绑定范围 | 仅 `bindAddresses` 列出的具体 IPv4 地址（多选、去重、保持顺序）。 |
 | 回环叠加 | **不自动叠加 `127.0.0.1`**；`127.0.0.1` 是可选列表中的普通选项，只列它即仅本机可达。未列出的地址端口不开。 |
-| 非法取值 | 空列表、`0.0.0.0`、IPv6、主机名、链路本地 / 组播 / 广播等非法项均报错。 |
+| 非法取值 | 空列表、`0.0.0.0`、IPv6、主机名、链路本地 / 组播 / 广播等非法项均报错；空列表保存必须失败。 |
 
 - **Kotlin**：`EgmServer.Builder.bindAddresses: MutableList<String>`，默认
-  `mutableListOf("127.0.0.1")`；`EgmServer.bindAddresses: List<String>` 只读。列表必须非空且全为
-  合法 IPv4 字面量，Builder 校验并去重；校验拒绝 `0.0.0.0`、IPv6、方括号、主机名、链路本地、
-  组播、广播。`build()` 与 `start()` 使用同一套校验，`build()` 后改字段 `start()` 会再次校验。
+  `mutableListOf("127.0.0.1")`（仅是初始 / 未配置默认，不是清空后的回填值）；
+  `EgmServer.bindAddresses: List<String>` 只读。列表必须非空且全为合法 IPv4 字面量，Builder 校验并去重；
+  校验拒绝 `0.0.0.0`、IPv6、方括号、主机名、链路本地、组播、广播。`build()` / `start()` /
+  `buildConfigJson()` 与内部 `validate()` 统一复用 `EgmNetworks.validateBindAddresses(...)`，
+  `build()` 后改字段 `start()` 会再次校验，四处报错文案与行为一致。
 - **Rust**：`NetworkConfig { addresses: Vec<String> }`，默认 `["127.0.0.1"]`；
   `EgmServerBuilder::bind_addresses(ips)` 多选、去重、保序，空列表 / 非法项在 `start_http` 前报错；
   `EgmServerBuilder::network(NetworkConfig)` 仍可用（只设 `addresses`）。
@@ -44,9 +46,23 @@
   去重、不重复；枚举异常时至少返回含 `127.0.0.1` 的安全列表。
 - `EgmNetworks.validateIpLiteral(raw)` 保留严格 IPv4 字面量校验与规范化；错误消息字段名为
   `builder.bindAddresses`（如“builder.bindAddresses 不允许未指定地址（0.0.0.0）”）。
+- `EgmNetworks.validateBindAddresses(raw: List<String>): List<String>` 供宿主在保存配置前校验：
+  逐项调用 `validateIpLiteral`，返回规范化 IPv4 列表（去重、保序）；空列表抛 `EgmException`，
+  文案与 Builder 一致：`builder.bindAddresses 不能为空：至少需要一个具体 IPv4 地址，实际 [...]`；
+  非法项透传 `validateIpLiteral` 的明确错误。SDK 不提供 UI、保存按钮或弹窗。
 - 不再提供 `loopback()` / `allAddresses()` 独立入口，避免重复概念；宿主展平 `list()` 即可得到
   全部可选地址，并自行实现全选 / 清空等列表操作；SDK 不提供 UI，也不提供单独的 `127.0.0.1`
   回环开关或专用 API。
+
+**宿主接入契约（SDK 不提供 UI）**：
+
+- 单一多选 IPv4 列表；`127.0.0.1` 只是普通一项，无回环专用字段 / 开关 / 入口 / 标记。
+- 默认 `["127.0.0.1"]` 仅是初始 / 未配置默认，不是清空后的回填值；清空 = 0 项（真正的空列表），
+  不得伪清空或自动补回 `127.0.0.1`；空列表保存必须失败（`validateBindAddresses` / `build()` /
+  `start()` 报错并阻止保存 / 重启）。
+- 宿主应提供保存按钮（未保存不生效）与空选保存错误弹窗；全选 / 清空是宿主对同一列表的操作。
+  SDK 只提供 `EgmNetworks.list()` + `validateBindAddresses(...)` 做选择与保存前校验，
+  不提供任何 UI / 保存按钮 / 弹窗。
 
 ### 配置 JSON 与迁移规则
 

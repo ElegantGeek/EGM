@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# EGM（Elegant Geek MCP Server SDK）0.7.0 纯 SDK 验收脚本。
+# EGM（Elegant Geek MCP Server SDK）0.8.0 纯 SDK 验收脚本。
 # 步骤：Rust build / test（计数基线）/ doc / fmt+clippy / package；
 # Android AAR 与本地 maven（POM、校验和、metadata、AAR 公共类收敛、.so ELF/JNI 符号）；
 # Android JVM 测试结果；纯 SDK 发布集与 SHA-256 校验单；文档 / 版本 / skill 双副本一致性。
@@ -22,19 +22,19 @@ for arg in "$@"; do
   esac
 done
 
-# ---------- 0.7.0 基线快照（2026-12-29：移除 EgmNetworkAddress.isLoopback，127.0.0.1 只是普通可选地址） ----------
-VERSION="0.7.0"
+# ---------- 0.8.0 基线快照（2026-12-29：新增 EgmNetworks.validateBindAddresses 前置校验 + 宿主接入契约） ----------
+VERSION="0.8.0"
 SKILL_VERSION="$(sed -n 's/^  version: "\(.*\)"/\1/p' skills/egm/SKILL.md | head -1)"
 [ -n "$SKILL_VERSION" ] || { echo "ERROR: 无法从 skills/egm/SKILL.md 读取 version" >&2; exit 2; }
-BASE_AAR_SIZE=2596195
-BASE_AAR_SHA="3f59cec9c6b7c6fa8324a4046300844d2b3a1b8b5404e8edda46995dad033b07"
+BASE_AAR_SIZE=2595728
+BASE_AAR_SHA="7b59951adcf1e2b8ba44a54de45a20f6a27360db2c7368fc10b64d31dd0d476b"
 BASE_POM_SIZE=1087
-BASE_POM_SHA="fd7081fd20afc601f71f89a73ebff6b639ce3499c4bcb757070a4a5a69b95aab"
-BASE_SO_SIZE=8820520
-BASE_SO_SHA="e3996dc0d29d16868e08de805c4e74736662df4c608599a8aff309d8dd32ec51"
+BASE_POM_SHA="6446651ee855b9a329ce55bdd0a6faa5e3266a7c1bc459a47cab1454a34b2afd"
+BASE_SO_SIZE=8820632
+BASE_SO_SHA="bb8d30ae4d6813e95ffbda35b8bfac7d49767ee76f1d4131e4aebd541597c215"
 BASE_TESTS_UNIT_MIN=47
 BASE_DOCTEST_MIN=2
-BASE_JVM_TESTS_MIN=39
+BASE_JVM_TESTS_MIN=43
 
 PASS=0
 FAIL=0
@@ -237,6 +237,11 @@ else
       bad "$label EgmNetworkAddress 仍含已移除的 isLoopback 字段（0.7.0 已删除回环专用展示标记）"
     else
       ok "$label EgmNetworkAddress 已无 isLoopback 回环专用字段"
+    fi
+    if unzip -p "$jar" com/elegantgeek/egm/EgmNetworks.class 2>/dev/null | grep -aq "validateBindAddresses"; then
+      ok "$label EgmNetworks 含 0.8.0 公共前置校验方法 validateBindAddresses"
+    else
+      bad "$label EgmNetworks 缺 0.8.0 公共前置校验方法 validateBindAddresses"
     fi
   }
 

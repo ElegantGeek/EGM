@@ -106,6 +106,53 @@ class EgmNetworksTest {
     }
 
     @Test
+    fun validateBindAddressesAcceptsMultiIpsDedupesPreservingOrder() {
+        assertEquals(
+            listOf("127.0.0.1", "192.168.1.5", "10.0.0.2"),
+            EgmNetworks.validateBindAddresses(
+                listOf("127.0.0.1", " 192.168.1.5 ", "127.0.0.1", "10.0.0.2", "192.168.1.5"),
+            ),
+        )
+        assertEquals(listOf("127.0.0.1"), EgmNetworks.validateBindAddresses(listOf("127.0.0.1")))
+    }
+
+    @Test
+    fun validateBindAddressesRejectsEmptyListWithBuilderMessage() {
+        val ex = assertThrows(EgmException::class.java) { EgmNetworks.validateBindAddresses(emptyList()) }
+        val msg = ex.message.orEmpty()
+        assertTrue("消息缺字段名: $msg", msg.contains("builder.bindAddresses"))
+        assertTrue("消息缺提示: $msg", msg.contains("不能为空") && msg.contains("至少需要一个具体 IPv4 地址"))
+        assertTrue("消息缺实际列表: $msg", msg.contains("实际 []"))
+    }
+
+    @Test
+    fun validateBindAddressesRejectsUnspecifiedAndInvalidEntries() {
+        val cases = mapOf(
+            listOf("0.0.0.0") to "0.0.0.0",
+            listOf("127.0.0.1", "0.0.0.0") to "0.0.0.0",
+            listOf("::1") to "::1",
+            listOf("[127.0.0.1]") to "[127.0.0.1]",
+            listOf("localhost") to "localhost",
+            listOf("192.168.1.5", "169.254.1.1") to "169.254.1.1",
+        )
+        cases.forEach { (input, bad) ->
+            val ex = assertThrows(EgmException::class.java) { EgmNetworks.validateBindAddresses(input) }
+            val msg = ex.message.orEmpty()
+            assertTrue("消息缺字段名: $msg", msg.contains("bindAddresses"))
+            assertTrue("消息缺非法项 $bad: $msg", msg.contains(bad))
+        }
+    }
+
+    @Test
+    fun builderEmptyListErrorMatchesValidateBindAddresses() {
+        val fromApi = assertThrows(EgmException::class.java) { EgmNetworks.validateBindAddresses(emptyList()) }.message
+        val fromBuilder = assertThrows(EgmException::class.java) {
+            EgmServer.Builder().apply { bindAddresses = mutableListOf() }.build()
+        }.message
+        assertEquals("Builder 与 validateBindAddresses 空列表报错文案应一致", fromApi, fromBuilder)
+    }
+
+    @Test
     fun networkAddressEndpointFormatsIpv4Url() {
         val addr = EgmNetworkAddress("192.168.1.5", "wlan0", "wlan0")
         assertEquals("http://192.168.1.5:39293/mcp", addr.endpoint(39293, "/mcp"))

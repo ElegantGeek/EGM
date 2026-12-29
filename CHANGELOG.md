@@ -12,6 +12,64 @@
 - **`egm` skill 收窄为只负责 EGM 服务端 SDK**（V1.7.1 → V1.8.0）：移除 MCP 接入/连接、MCP 客户端/探针配置、端口校验与端口档案 `~/.egm/mcp-ports.md` 职责与坑表；这些通用能力拆分到新 skill `mcp-link`（V1.0.0，端口档案迁至 `~/.mcp/mcp-ports.md`）。
 - `egm` 遇 MCP 接入/客户端/探针/端口治理需求时指引到 `mcp-link`；双副本同步，`egs-lint` PASS。
 
+## 0.8.0 (2026-12-29)
+
+> **纯 SDK + 前置校验 API + 宿主接入契约**：新增 `EgmNetworks.validateBindAddresses(raw)` 供宿主在
+> 保存配置前校验（错误文案与 Builder 一致）；`Builder.validate()` / `buildConfigJson()` 统一复用。
+> 明确宿主接入契约：`bindAddresses` 默认 `["127.0.0.1"]` 只是初始 / 未配置默认；清空必须为真正的
+> 0 项（不得「伪清空」或自动回填 `127.0.0.1`）；空列表保存必须失败；宿主应提供保存按钮（未保存不生效）
+> 与空选保存错误弹窗。SDK 不提供 UI / 保存按钮 / 弹窗，也不提供回环专用开关。
+
+### Added
+
+- **`EgmNetworks.validateBindAddresses(raw: List<String>): List<String>`**（Kotlin 公共 API）：
+  - 逐项调用 `validateIpLiteral`（拒绝 `0.0.0.0`、IPv6、方括号、主机名、链路本地 `169.254.0.0/16`、
+    组播 `224.0.0.0/4`、广播 `255.255.255.255`、非法 IPv4，非法项透传明确错误），返回规范化 IPv4
+    列表（去重、保持输入顺序）。
+  - 空列表抛 `EgmException`，文案与 Builder 现有空列表报错一致：
+    `builder.bindAddresses 不能为空：至少需要一个具体 IPv4 地址，实际 [...]`。
+  - KDoc 写明用途：宿主保存前校验 / 弹窗提示使用；默认值仅初始配置；清空必须为空、不得自动回填
+    `127.0.0.1`；SDK 不提供 UI / 保存按钮 / 弹窗。
+- **宿主接入契约（SDK 不提供 UI）**（文档 + 测试 + skill 同步）：
+  - 单一多选 IPv4 列表；`127.0.0.1` 只是普通一项（无回环专用字段 / 开关 / 入口 / 标记）。
+  - `bindAddresses` 默认 `["127.0.0.1"]` 只是初始 / 未配置默认，不是清空后的回填值；清空 = 0 项（真正
+    的空列表），不得「伪清空」或自动补回 `127.0.0.1`；空列表保存必须失败（`validateBindAddresses` /
+    `build()` / `start()` 报错并阻止保存 / 重启）。
+  - 宿主应提供保存按钮（未保存不生效）与空选保存错误弹窗；全选 / 清空是宿主对同一列表的操作。
+  - SDK 只提供 `EgmNetworks.list()` + `EgmNetworks.validateBindAddresses(...)` 做选择与保存前校验，
+    不提供 UI / 保存按钮 / 弹窗。
+
+### Changed
+
+- **`EgmServer.Builder.validate()` 与 `buildConfigJson()` 统一复用 `EgmNetworks.validateBindAddresses`**：
+  空列表与非法地址的报错文案、去重保序行为在 `validateBindAddresses` / `build()` / `start()` / 配置序列化
+  四处完全一致；Builder 原有报错文案与对外行为不变。
+- **测试**：`EgmNetworksTest` 新增 `validateBindAddresses` 用例（多 IP 去重保序含空白规范化、空列表报错
+  含字段名 / 实际列表 / 提示、拒绝 `0.0.0.0` / IPv6 / 方括号 / 主机名 / 链路本地、Builder 与
+  `validateBindAddresses` 空列表报错文案一致）；保留 0.7.0 `isLoopback` 移除检查（反射 + AAR class
+  字节校验）；JVM 冒烟 / 状态测试版本夹具同步 `0.8.0`。
+- **版本与同步**：SDK 升 `0.8.0`（Rust workspace 三 crate / `Cargo.lock`、Android AAR / POM 坐标、本地
+  maven 仅保留 `0.8.0`、`EgmServer.Builder.version` 默认 `0.8.0`、README / docs / 各 crate README /
+  脚本与基线同步）；`egm` skill 对齐 `0.8.0` 并升 `V2.1.0`（补 `validateBindAddresses` 与宿主接入契约，
+  双副本同步，`egs-lint` PASS）。
+- 版本口径：Rust workspace 全部 crate `0.8.0`；Android AAR 坐标 `com.elegantgeek.egm:egm:0.8.0`；
+  `EgmServer.Builder.version` 默认 `0.8.0`；`egm` skill `V2.1.0`。
+- 本地 maven 只保留 `0.8.0`（删除 `0.7.0` 目录并重写 metadata / 校验和），零历史版本残留。
+- 无 breaking：`EgmNetworkAddress`（0.7.0 已去 `isLoopback`）、`bindAddresses`、JSON `network.addresses`、
+  `status`、Host / Origin 白名单、`EgmClientPrompt`、Rust API 均与 0.7.0 一致。
+
+### 发布资产（0.8.0）
+
+完成 Rust 与 Android 构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
+
+- `EGM-0.8.0.aar`
+- `EGM-0.8.0-maven.zip`
+- `EGM-0.8.0-src.tar.gz`
+- `EGM-CHANGELOG-v0.8.0.md`
+- `EGM-SHA256SUMS-v0.8.0.txt`
+
+验收命令：`bash scripts/verify.sh`（纯 SDK 全量验收，FAIL=0 为通过）。
+
 ## 0.7.0 (2026-12-29)
 
 > **纯 SDK 只暴露「多选具体 IPv4 地址列表」，不把 `127.0.0.1` 特殊化**：删除
