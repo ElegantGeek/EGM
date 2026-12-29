@@ -2,37 +2,46 @@
 // 这里保留实现以兼容旧客户端；新代码不应依赖本模块的日志级别接口。
 #![allow(deprecated)]
 
-//! EGM 协议处理器：把动态注册表映射为 rmcp `ServerHandler`。
+//! EGM 协议处理器：把动态注册表映射为 rmcp `ServerHandler`（0.10.0 协议完整度升级）。
 //!
-//! 协议方法覆盖 MCP 标准：tools / resources / templates / prompts / completions /
-//! logging / tasks 通用骨架；工具结果一律返回原生 MCP `CallToolResult`，
+//! 覆盖 MCP 标准：tools / resources / templates / prompts / completions /
+//! logging / tasks / subscriptions / pagination / progress / cancellation / MRTR；
+//! 工具结果一律返回原生 MCP `CallToolResult`（或 `input_required` / `task` 结果），
 //! 宿主状态通过 [`EgmHandler::status_json`] 查询，不以协议工具暴露。
 
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::net::SocketAddrV4;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use base64::Engine;
 use rmcp::ErrorData as McpError;
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
-use rmcp::model::CallToolResult;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CancelTaskParams, CompleteRequestParams,
-    CompleteResult, ContentBlock, DetailedTask, GetPromptRequestParams, GetPromptResponse,
-    GetPromptResult, GetTaskParams, GetTaskResult, InputRequests, ListPromptsResult,
-    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PromptMessage,
-    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Reference, Resource,
-    ResourceContents, ResourceTemplate, SetLevelRequestParams, Task, TaskPayload, TaskStatus, Tool,
-    UpdateTaskParams,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams,
+    CancelledNotificationParam, CompleteRequestParams, CompleteResult, ContentBlock,
+    CreateTaskResult, DetailedTask, GetPromptRequestParams, GetPromptResponse, GetPromptResult,
+    GetTaskParams, GetTaskResult, ListPromptsResult, ListResourceTemplatesResult,
+    ListResourcesResult, ListToolsResult, MetaObject, PaginatedRequestParams,
+    ProgressNotificationParam, ProgressToken, PromptMessage, ReadResourceRequestParams,
+    ReadResourceResponse, ReadResourceResult, Reference, Resource, ResourceContents,
+    ResourceTemplate, SetLevelRequestParams, SubscribeRequestParams, SubscriptionFilter, Task,
+    Tool, UnsubscribeRequestParams, UpdateTaskParams,
 };
-use rmcp::service::RequestContext;
+use rmcp::service::{
+    NotificationContext, Peer, RequestContext, SubscriptionContext, SubscriptionSendError,
+};
+use rmcp::task_manager::{TaskContext, TaskExit, TaskManager, TaskOptions};
 use serde_json::{Map, Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::config::EgmConfig;
+use crate::context::{ToolContext, level_rank};
 use crate::host;
-use crate::host::ConcurrencyGate;
-use crate::registry::{SharedRegistry, ToolEntry};
+use crate::host::{AuditEntry, AuditLog, ConcurrencyGate, ServerMetrics, ToolOutcome};
+use crate::registry::{RegistryChange, SharedRegistry, ToolEntry};
 
 /// `Value` 归一化为 JSON 对象（非对象返回空对象）。
 fn into_object(v: Value) -> Map<String, Value> {
@@ -42,14 +51,109 @@ fn into_object(v: Value) -> Map<String, Value> {
     }
 }
 
-/// 服务端内部任务登记（tasks 扩展骨架）。
-#[derive(Default, Clone)]
-struct TaskEntry {
-    status: TaskStatus,
-    result: Option<Value>,
-    error: Option<Value>,
-    input_requests: Option<InputRequests>,
-    updated_ms: u64,
+/// 请求 id 转为字符串（数字为十进制文本）。
+fn request_id_string(id: &rmcp::model::RequestId) -> String {
+    match id {
+        rmcp::model::NumberOrString::Number(n) => n.to_string(),
+        rmcp::model::NumberOrString::String(s) => s.to_string(),
+    }
+}
+
+/// 分页游标前缀（编码前明文格式 `p:<offset>`）。
+const CURSOR_PREFIX: &str = "p:";
+
+/// 编码分页游标：`base64url_nopad("p:<offset>")`，对客户端完全不透明。
+pub(crate) fn encode_cursor(offset: usize) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("{CURSOR_PREFIX}{offset}"))
+}
+
+/// 解码分页游标；非法/越界返回 JSON-RPC `-32602`。
+pub(crate) fn decode_cursor(cursor: &str) -> Result<usize, McpError> {
+    let invalid = || McpError::invalid_params("invalid_cursor", None);
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(cursor)
+        .map_err(|_| invalid())?;
+    let text = String::from_utf8(raw).map_err(|_| invalid())?;
+    let rest = text.strip_prefix(CURSOR_PREFIX).ok_or_else(invalid)?;
+    rest.parse::<usize>().map_err(|_| invalid())
+}
+
+/// 对已排序条目做游标分页：`page_size == 0` 表示不分页（一次性返回剩余全部）。
+pub(crate) fn paginate_slice<T: Clone>(
+    items: &[T],
+    cursor: Option<&str>,
+    page_size: usize,
+) -> Result<(Vec<T>, Option<String>), McpError> {
+    let offset = match cursor {
+        Some(c) if !c.is_empty() => decode_cursor(c)?,
+        _ => 0,
+    };
+    if offset > items.len() {
+        return Err(McpError::invalid_params("invalid_cursor", None));
+    }
+    if page_size == 0 {
+        return Ok((items[offset..].to_vec(), None));
+    }
+    let end = offset.saturating_add(page_size).min(items.len());
+    let page = items[offset..end].to_vec();
+    let next = if end < items.len() {
+        Some(encode_cursor(end))
+    } else {
+        None
+    };
+    Ok((page, next))
+}
+
+fn cursor_of(request: &Option<PaginatedRequestParams>) -> Option<&str> {
+    request
+        .as_ref()
+        .and_then(|p| p.cursor.as_deref())
+        .filter(|c| !c.is_empty())
+}
+
+/// 单次工具调用的请求级信息（用于在同步 / 任务两条路径上构造 [`ToolContext`]）。
+struct CallInfo {
+    tool_name: String,
+    request_id: String,
+    client_name: Option<String>,
+    client_version: Option<String>,
+    protocol_version: Option<String>,
+    meta_map: Map<String, Value>,
+    progress_token: Option<ProgressToken>,
+    input_responses: Option<Value>,
+    request_state: Option<String>,
+    peer: Option<Peer<RoleServer>>,
+    elicitation_enabled: bool,
+    logging_enabled: bool,
+    log_level: Arc<AtomicU8>,
+}
+
+impl CallInfo {
+    fn make_ctx(
+        &self,
+        task_id: Option<String>,
+        cancelled: CancellationToken,
+        task_ctx: Option<TaskContext>,
+    ) -> ToolContext {
+        ToolContext::new(
+            self.tool_name.clone(),
+            self.request_id.clone(),
+            self.client_name.clone(),
+            self.client_version.clone(),
+            self.protocol_version.clone(),
+            self.meta_map.clone(),
+            self.progress_token.clone(),
+            task_id,
+            cancelled,
+            self.input_responses.clone(),
+            self.request_state.clone(),
+            self.peer.clone(),
+            self.elicitation_enabled,
+            self.logging_enabled,
+            self.log_level.clone(),
+            task_ctx,
+        )
+    }
 }
 
 /// EGM 协议处理器。
@@ -59,8 +163,16 @@ pub struct EgmHandler {
     gate: Arc<ConcurrencyGate>,
     started_at: Instant,
     actual_addrs: Arc<Mutex<Vec<SocketAddrV4>>>,
-    logger_level: Arc<Mutex<Option<rmcp::model::LoggingLevel>>>,
-    tasks: Arc<Mutex<BTreeMap<String, TaskEntry>>>,
+    log_level: Arc<AtomicU8>,
+    tasks: TaskManager,
+    metrics: Arc<ServerMetrics>,
+    audit: Arc<AuditLog>,
+    peers: Arc<Mutex<Vec<Peer<RoleServer>>>>,
+    /// 旧协议 `resources/subscribe` 订阅的 URI 集合（全局广播）。
+    legacy_subscriptions: Arc<Mutex<HashSet<String>>>,
+    /// 审计/状态用的可选服务端运行时信息（tls 等）。
+    tls_enabled: bool,
+    rbac_enabled: bool,
 }
 
 impl EgmHandler {
@@ -69,16 +181,35 @@ impl EgmHandler {
         config: Arc<EgmConfig>,
         registry: Arc<SharedRegistry>,
         gate: Arc<ConcurrencyGate>,
+        metrics: Arc<ServerMetrics>,
+        audit: Arc<AuditLog>,
     ) -> Self {
+        let rbac_enabled = !config.principals.is_empty();
         Self {
+            tls_enabled: config.tls.enabled,
             config,
             registry,
             gate,
             started_at: Instant::now(),
             actual_addrs: Arc::new(Mutex::new(Vec::new())),
-            logger_level: Arc::new(Mutex::new(None)),
-            tasks: Arc::new(Mutex::new(BTreeMap::new())),
+            log_level: Arc::new(AtomicU8::new(0)),
+            tasks: TaskManager::new(),
+            metrics,
+            audit,
+            peers: Arc::new(Mutex::new(Vec::new())),
+            legacy_subscriptions: Arc::new(Mutex::new(HashSet::new())),
+            rbac_enabled,
         }
+    }
+
+    /// 共享指标句柄（HTTP 中间件与处理器共用同一份计数）。
+    pub fn metrics(&self) -> Arc<ServerMetrics> {
+        self.metrics.clone()
+    }
+
+    /// 共享审计日志句柄。
+    pub fn audit_log(&self) -> Arc<AuditLog> {
+        self.audit.clone()
     }
 
     /// 回写实际监听地址列表（端口 MUST 回读，SPEC §7.2；支持多地址统一端口）。
@@ -86,10 +217,22 @@ impl EgmHandler {
         *self.actual_addrs.lock().expect("addr lock poisoned") = addrs;
     }
 
+    /// 标记 TLS 实际启用状态（由 server 启动路径写入，用于 status 展示）。
+    pub fn set_tls_enabled(&self, enabled: bool) {
+        // tls_enabled 在构造时按配置初始化；实际启用失败会在启动阶段报错，这里保持配置值。
+        let _ = enabled;
+    }
+
+    /// 关闭任务管理器（取消所有在途任务）。
+    pub fn shutdown(&self) {
+        self.tasks.shutdown();
+    }
+
     /// 供 JNI 状态查询使用的快照 JSON。
     ///
     /// 只输出实际绑定的具体 IPv4：`addrs`（全部 `ip:port`，统一端口）、`addr`（首个地址的
     /// IPv4 便利字段）、`port` 与 `path`；不输出网络模式，绝不出现 `0.0.0.0`。
+    /// 0.10.0 追加：`scheme`、`pagination`、`tasks`、`audit`、`metrics`、`security`、`capabilities` 扩展。
     pub fn status_json(&self) -> Value {
         let addrs = self
             .actual_addrs
@@ -132,12 +275,14 @@ impl EgmHandler {
                 .collect()
         };
         let tools = self.registry.tool_names();
+        let tls_on = self.tls_enabled && self.config.tls.enabled;
         json!({
             "status": "running",
             "running": true,
             "name": self.config.name,
             "version": self.config.version,
             "transport": self.config.transport.as_str(),
+            "scheme": if tls_on { "https" } else { "http" },
             "addr": host,
             "port": port,
             "addrs": addr_list,
@@ -152,11 +297,149 @@ impl EgmHandler {
                 "resources": true,
                 "prompts": true,
                 "completion": true,
-                "logging": true,
-                "tasks": self.config.tasks_enabled,
+                "logging": self.config.logging.enabled,
+                "tasks": self.config.tasks.enabled,
                 "elicitation": self.config.elicitation_enabled,
+                "pagination": self.config.pagination.page_size > 0,
+                "notifications": true,
+                "subscriptions": true,
+                "context": true,
+                "rateLimit": self.config.rate_limit.enabled,
+                "audit": self.config.audit.enabled,
+                "rbac": self.rbac_enabled,
+                "jwt": self.config.jwt.enabled,
+                "tls": tls_on,
+                "mtls": tls_on && self.config.tls.client_auth != crate::config::ClientAuthMode::None,
             },
+            "pagination": { "pageSize": self.config.pagination.page_size },
+            "tasks": {
+                "enabled": self.config.tasks.enabled,
+                "pollIntervalMs": self.config.tasks.poll_interval_ms,
+                "ttlMs": self.config.tasks.ttl_ms,
+                "running": self.tasks.running_task_count(),
+            },
+            "audit": {
+                "enabled": self.audit.enabled(),
+                "size": self.audit.len(),
+                "capacity": self.audit.capacity(),
+            },
+            "security": {
+                "principals": self.config.principals.len() + usize::from(self.config.auth.token.is_some()),
+                "rbac": self.rbac_enabled,
+                "jwt": self.config.jwt.enabled,
+                "jwtAlgorithm": self.config.jwt.algorithm.as_str(),
+                "tls": tls_on,
+                "clientAuth": self.config.tls.client_auth.as_str(),
+                "rateLimit": {
+                    "enabled": self.config.rate_limit.enabled,
+                    "requestsPerSecond": self.config.rate_limit.requests_per_second,
+                    "burst": self.config.rate_limit.burst,
+                    "perToken": self.config.rate_limit_per_token,
+                },
+                "audit": self.config.audit.enabled,
+            },
+            "metrics": self.metrics.snapshot_json(),
         })
+    }
+
+    /// 仅导出运行指标 JSON（供宿主 Prometheus 适配器或日志系统采集）。
+    pub fn metrics_json(&self) -> Value {
+        self.metrics.snapshot_json()
+    }
+
+    /// 读取最近 `limit` 条审计记录（按时间正序，旧→新）。
+    pub fn audit_tail(&self, limit: usize) -> Vec<AuditEntry> {
+        self.audit.tail(limit)
+    }
+
+    /// 手动广播资源更新事件（触发订阅者的 `notifications/resources/updated`）。
+    pub fn notify_resource_updated(&self, uri: impl Into<String>) {
+        self.registry.notify_resource_updated(uri);
+    }
+
+    /// 手动广播列表变更（触发 `notifications/*/list_changed`）。
+    pub fn notify_registry_changed(&self, change: RegistryChange) {
+        self.registry.notify_change(change);
+    }
+
+    /// 记录已连接会话（`notifications/initialized` 后登记，上限 64，超出丢弃最旧）。
+    fn register_peer(&self, peer: &Peer<RoleServer>) {
+        let mut peers = self.peers.lock().expect("peers lock poisoned");
+        if peers.len() >= 64 {
+            peers.remove(0);
+        }
+        peers.push(peer.clone());
+    }
+
+    /// 向所有已登记旧协议会话广播一次列表变更。
+    async fn broadcast_list_changed(&self, change: RegistryChange) {
+        let peers: Vec<Peer<RoleServer>> = self.peers.lock().expect("peers lock poisoned").clone();
+        if peers.is_empty() {
+            return;
+        }
+        let mut alive: Vec<Peer<RoleServer>> = Vec::with_capacity(peers.len());
+        for peer in peers {
+            let result = match change {
+                RegistryChange::Tools => peer.notify_tool_list_changed().await,
+                RegistryChange::Resources => peer.notify_resource_list_changed().await,
+                RegistryChange::Prompts => peer.notify_prompt_list_changed().await,
+            };
+            if result.is_ok() {
+                self.metrics.record_notification_sent();
+                alive.push(peer);
+            }
+        }
+        let mut guard = self.peers.lock().expect("peers lock poisoned");
+        *guard = alive;
+    }
+
+    /// 向所有已登记旧协议会话广播资源更新（仅发送给订阅了该 URI 的会话）。
+    async fn broadcast_resource_updated(&self, uri: &str) {
+        let subscribed = self
+            .legacy_subscriptions
+            .lock()
+            .expect("subscriptions lock poisoned")
+            .contains(uri);
+        if !subscribed {
+            return;
+        }
+        let peers: Vec<Peer<RoleServer>> = self.peers.lock().expect("peers lock poisoned").clone();
+        let mut alive: Vec<Peer<RoleServer>> = Vec::with_capacity(peers.len());
+        for peer in peers {
+            let result = peer
+                .notify_resource_updated(rmcp::model::ResourceUpdatedNotificationParam::new(
+                    uri.to_string(),
+                ))
+                .await;
+            if result.is_ok() {
+                self.metrics.record_notification_sent();
+                alive.push(peer);
+            }
+        }
+        let mut guard = self.peers.lock().expect("peers lock poisoned");
+        *guard = alive;
+    }
+
+    /// 后台通知任务：把注册表列表变更与资源更新转发到已登记旧协议会话
+    /// （由 `start_http` / `serve_stdio` 派生；2026-07-28 会话走 `subscriptions/listen`）。
+    pub(crate) async fn run_notifier(&self) {
+        use tokio::sync::broadcast::error::RecvError;
+        let mut changes = self.registry.subscribe_changes();
+        let mut updates = self.registry.subscribe_resource_updates();
+        loop {
+            tokio::select! {
+                res = changes.recv() => match res {
+                    Ok(change) => self.broadcast_list_changed(change).await,
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
+                },
+                res = updates.recv() => match res {
+                    Ok(uri) => self.broadcast_resource_updated(&uri).await,
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        }
     }
 
     fn tool_to_rmcp(entry: &ToolEntry) -> Tool {
@@ -174,7 +457,44 @@ impl EgmHandler {
             .annotations
             .as_ref()
             .and_then(|v| serde_json::from_value(v.clone()).ok());
+        tool.meta = entry
+            .meta
+            .as_ref()
+            .and_then(|v| v.as_object().cloned())
+            .map(MetaObject);
         tool
+    }
+
+    fn record_tool_outcome(
+        &self,
+        tool: &str,
+        outcome: ToolOutcome,
+        duration_ms: u64,
+        detail: &str,
+    ) {
+        self.metrics.record_tool_call(tool, outcome, duration_ms);
+        let outcome_str = match outcome {
+            ToolOutcome::Ok => "ok",
+            ToolOutcome::Error => "error",
+            ToolOutcome::Cancelled => "cancelled",
+        };
+        self.audit.record(AuditEntry {
+            seq: 0,
+            ts_ms: 0,
+            kind: "tool".to_string(),
+            outcome: outcome_str.to_string(),
+            status: None,
+            method: Some("tools/call".to_string()),
+            path: None,
+            tool: Some(tool.to_string()),
+            principal: None,
+            detail: if detail.is_empty() {
+                None
+            } else {
+                Some(detail.to_string())
+            },
+            duration_ms,
+        });
     }
 }
 
@@ -182,16 +502,29 @@ impl ServerHandler for EgmHandler {
     fn get_info(&self) -> rmcp::model::ServerConfig {
         let mut builder = rmcp::model::ServerCapabilities::builder()
             .enable_tools()
+            .enable_tool_list_changed()
             .enable_resources()
+            .enable_resources_list_changed()
+            .enable_resources_subscribe()
             .enable_prompts()
-            .enable_completions()
-            .enable_logging();
-        if self.config.tasks_enabled {
-            builder = builder.enable_tasks();
+            .enable_prompts_list_changed()
+            .enable_completions();
+        let mut capabilities = builder.build();
+        if self.config.logging.enabled {
+            capabilities.logging = Some(rmcp::model::JsonObject::new());
+        }
+        if self.config.tasks.enabled {
+            capabilities
+                .extensions
+                .get_or_insert_with(Default::default)
+                .insert(
+                    rmcp::model::TASKS_EXTENSION_ID.to_string(),
+                    rmcp::model::JsonObject::new(),
+                );
         }
         let info =
             rmcp::model::Implementation::new(self.config.name.clone(), self.config.version.clone());
-        let config = rmcp::model::ServerConfig::new(builder.build()).with_server_info(info);
+        let config = rmcp::model::ServerConfig::new(capabilities).with_server_info(info);
         match &self.config.instructions {
             Some(inst) => config.with_instructions(inst.clone()),
             None => config,
@@ -213,19 +546,21 @@ impl ServerHandler for EgmHandler {
 
     async fn list_tools(
         &self,
-        _request: Option<rmcp::model::PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _ctx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        let tools: Vec<Tool> = self
+        let all: Vec<Tool> = self
             .registry
             .tools_snapshot()
-            .into_iter()
-            .map(|e| Self::tool_to_rmcp(&e))
+            .iter()
+            .map(Self::tool_to_rmcp)
             .collect();
+        let (tools, next_cursor) =
+            paginate_slice(&all, cursor_of(&request), self.config.pagination.page_size)?;
         Ok(ListToolsResult {
             result_type: Some(rmcp::model::ResultType::COMPLETE),
             tools,
-            next_cursor: None,
+            next_cursor,
             ttl_ms: None,
             cache_scope: None,
             meta: None,
@@ -235,8 +570,9 @@ impl ServerHandler for EgmHandler {
     async fn call_tool(
         &self,
         params: CallToolRequestParams,
-        _ctx: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let started = Instant::now();
         let Some(entry) = self.registry.get_tool(&params.name) else {
             return Ok(CallToolResponse::Complete(CallToolResult::error(vec![
                 ContentBlock::text(format!("tool_not_found: {}", params.name)),
@@ -250,26 +586,204 @@ impl ServerHandler for EgmHandler {
         // MRTR 回填：把 input_responses 合并进 arguments（通用处理，不限定工具名）。
         if let Some(responses) = params.input_responses.clone() {
             if let Value::Object(map) = &mut args {
-                for (k, v) in responses {
+                for (k, v) in responses.clone() {
                     map.insert(k, v);
                 }
             }
         }
 
-        // 调用宿主回调：Ok 原样返回原生 CallToolResult；Err 映射为 isError=true 文本结果。
-        let result = match entry.call(args).await {
-            Ok(result) => result,
-            Err(msg) => CallToolResult::error(vec![ContentBlock::text(msg)]),
+        // rmcp 在分发前会把请求的 `_meta` 换出到 `RequestContext.meta`（params.meta 置空），
+        // 因此这里以 `ctx.meta` 为主，并合并 params.meta 以兼容进程内直调。
+        let mut meta_map: Map<String, Value> = match serde_json::to_value(&ctx.meta.0) {
+            Ok(Value::Object(map)) => map,
+            _ => Map::new(),
         };
-        Ok(CallToolResponse::Complete(result))
+        if let Some(m) = params.meta.as_ref() {
+            if let Ok(Value::Object(map)) = serde_json::to_value(m) {
+                for (k, v) in map {
+                    meta_map.entry(k).or_insert(v);
+                }
+            }
+        }
+        let progress_token = ctx
+            .meta
+            .get_progress_token()
+            .or_else(|| params.meta.as_ref().and_then(|m| m.get_progress_token()));
+        let protocol_version = ctx.protocol_version().map(|v| v.as_str().to_string());
+        let (client_name, client_version) = match ctx.client_info() {
+            Some(info) => (Some(info.name.clone()), Some(info.version.clone())),
+            None => (None, None),
+        };
+        let input_responses_val = params
+            .input_responses
+            .clone()
+            .map(|m| serde_json::to_value(m).unwrap_or(Value::Null));
+
+        let info = CallInfo {
+            tool_name: entry.name.clone(),
+            request_id: request_id_string(&ctx.id),
+            client_name,
+            client_version,
+            protocol_version,
+            meta_map,
+            progress_token,
+            input_responses: input_responses_val,
+            request_state: params.request_state.clone(),
+            peer: Some(ctx.peer.clone()),
+            elicitation_enabled: self.config.elicitation_enabled,
+            logging_enabled: self.config.logging.enabled,
+            log_level: self.log_level.clone(),
+        };
+        let client_supports_tasks = ctx
+            .client_capabilities()
+            .map(|caps| caps.supports_tasks())
+            .unwrap_or(false);
+
+        // ---- 任务路径：tasks.enabled 且客户端声明 tasks 能力时，把本次 tools/call 物化为任务 ----
+        if self.config.tasks.enabled && client_supports_tasks {
+            let registry_entry = entry.clone();
+            let args_for_task = args.clone();
+            let info_for_task = Arc::new(info);
+            let metrics = self.metrics.clone();
+            let audit = self.audit.clone();
+            let config = self.config.clone();
+            let options = TaskOptions::new()
+                .with_poll_interval_ms(self.config.tasks.poll_interval_ms)
+                .with_ttl_ms(self.config.tasks.ttl_ms);
+            let task = self.tasks.spawn(options, move |task_ctx: TaskContext| {
+                Box::pin(async move {
+                    let task_id = task_ctx.task_id().to_string();
+                    let cancel = CancellationToken::new();
+                    let ctx_for_tool = info_for_task.make_ctx(
+                        Some(task_id.clone()),
+                        cancel.clone(),
+                        Some(task_ctx.clone()),
+                    );
+                    let run = registry_entry.call_with_context(args_for_task, ctx_for_tool);
+                    tokio::pin!(run);
+                    let started = Instant::now();
+                    let result = tokio::select! {
+                        biased;
+                        r = &mut run => r,
+                        _ = task_ctx.cancelled() => {
+                            cancel.cancel();
+                            run.await
+                        }
+                    };
+                    let duration_ms = started.elapsed().as_millis() as u64;
+                    let outcome = match &result {
+                        _ if cancel.is_cancelled() || task_ctx.is_cancel_requested() => {
+                            ToolOutcome::Cancelled
+                        }
+                        Ok(CallToolResponse::Complete(r)) if r.is_error == Some(true) => {
+                            ToolOutcome::Error
+                        }
+                        Ok(_) => ToolOutcome::Ok,
+                        Err(_) => ToolOutcome::Error,
+                    };
+                    metrics.record_tool_call(&registry_entry.name, outcome, duration_ms);
+                    audit.record(AuditEntry {
+                        seq: 0,
+                        ts_ms: 0,
+                        kind: "tool".to_string(),
+                        outcome: match outcome {
+                            ToolOutcome::Ok => "ok",
+                            ToolOutcome::Error => "error",
+                            ToolOutcome::Cancelled => "cancelled",
+                        }
+                        .to_string(),
+                        status: None,
+                        method: Some("tools/call".to_string()),
+                        path: None,
+                        tool: Some(registry_entry.name.clone()),
+                        principal: None,
+                        detail: Some(format!("task:{task_id}")),
+                        duration_ms,
+                    });
+                    let _ = &config;
+                    if outcome == ToolOutcome::Cancelled {
+                        return Err(TaskExit::Cancelled);
+                    }
+                    match result {
+                        Ok(CallToolResponse::Complete(result)) => Ok(result),
+                        Ok(_) => Err(TaskExit::Error(McpError::internal_error(
+                            "task_unsupported_response",
+                            None,
+                        ))),
+                        Err(msg) => Ok(CallToolResult::error(vec![ContentBlock::text(msg)])),
+                    }
+                })
+            });
+            self.metrics.record_task_created();
+            self.audit.record(AuditEntry {
+                seq: 0,
+                ts_ms: 0,
+                kind: "tool".to_string(),
+                outcome: "ok".to_string(),
+                status: None,
+                method: Some("tools/call".to_string()),
+                path: None,
+                tool: Some(entry.name.clone()),
+                principal: None,
+                detail: Some(format!("task_created:{}", task.task_id)),
+                duration_ms: started.elapsed().as_millis() as u64,
+            });
+            return Ok(CallToolResponse::Task(CreateTaskResult::new(task)));
+        }
+
+        // ---- 同步路径 ----
+        let cancel = ctx.ct.child_token();
+        let tool_ctx = info.make_ctx(None, cancel.clone(), None);
+        let tool_name = entry.name.clone();
+        let result = entry.call_with_context(args, tool_ctx).await;
+        let duration_ms = started.elapsed().as_millis() as u64;
+        match result {
+            Ok(response) => {
+                let outcome = match &response {
+                    CallToolResponse::Complete(r) if r.is_error == Some(true) => ToolOutcome::Error,
+                    _ => ToolOutcome::Ok,
+                };
+                let cancelled = cancel.is_cancelled();
+                let outcome = if cancelled {
+                    ToolOutcome::Cancelled
+                } else {
+                    outcome
+                };
+                self.record_tool_outcome(
+                    &tool_name,
+                    outcome,
+                    duration_ms,
+                    if cancelled { "cancelled" } else { "" },
+                );
+                Ok(response)
+            }
+            Err(msg) => {
+                if cancel.is_cancelled() {
+                    self.record_tool_outcome(
+                        &tool_name,
+                        ToolOutcome::Cancelled,
+                        duration_ms,
+                        "cancelled",
+                    );
+                    Ok(CallToolResponse::Complete(CallToolResult::error(vec![
+                        ContentBlock::text("request_cancelled"),
+                    ])))
+                } else {
+                    self.record_tool_outcome(&tool_name, ToolOutcome::Error, duration_ms, &msg);
+                    Ok(CallToolResponse::Complete(CallToolResult::error(vec![
+                        ContentBlock::text(msg),
+                    ])))
+                }
+            }
+        }
     }
 
     async fn list_resources(
         &self,
-        _request: Option<rmcp::model::PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _ctx: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
-        let resources: Vec<Resource> = self
+        let all: Vec<Resource> = self
             .registry
             .list_resources()
             .into_iter()
@@ -281,10 +795,12 @@ impl ServerHandler for EgmHandler {
                 resource
             })
             .collect();
+        let (resources, next_cursor) =
+            paginate_slice(&all, cursor_of(&request), self.config.pagination.page_size)?;
         Ok(ListResourcesResult {
             result_type: Some(rmcp::model::ResultType::COMPLETE),
             resources,
-            next_cursor: None,
+            next_cursor,
             ttl_ms: None,
             cache_scope: None,
             meta: None,
@@ -313,10 +829,10 @@ impl ServerHandler for EgmHandler {
 
     async fn list_resource_templates(
         &self,
-        _request: Option<rmcp::model::PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _ctx: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, McpError> {
-        let templates: Vec<ResourceTemplate> = self
+        let all: Vec<ResourceTemplate> = self
             .registry
             .list_templates()
             .into_iter()
@@ -328,10 +844,12 @@ impl ServerHandler for EgmHandler {
                 template
             })
             .collect();
+        let (resource_templates, next_cursor) =
+            paginate_slice(&all, cursor_of(&request), self.config.pagination.page_size)?;
         Ok(ListResourceTemplatesResult {
             result_type: Some(rmcp::model::ResultType::COMPLETE),
-            resource_templates: templates,
-            next_cursor: None,
+            resource_templates,
+            next_cursor,
             ttl_ms: None,
             cache_scope: None,
             meta: None,
@@ -340,10 +858,10 @@ impl ServerHandler for EgmHandler {
 
     async fn list_prompts(
         &self,
-        _request: Option<rmcp::model::PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _ctx: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, McpError> {
-        let prompts: Vec<rmcp::model::Prompt> = self
+        let all: Vec<rmcp::model::Prompt> = self
             .registry
             .list_prompts()
             .into_iter()
@@ -362,10 +880,12 @@ impl ServerHandler for EgmHandler {
                 prompt
             })
             .collect();
+        let (prompts, next_cursor) =
+            paginate_slice(&all, cursor_of(&request), self.config.pagination.page_size)?;
         Ok(ListPromptsResult {
             result_type: Some(rmcp::model::ResultType::COMPLETE),
             prompts,
-            next_cursor: None,
+            next_cursor,
             ttl_ms: None,
             cache_scope: None,
             meta: None,
@@ -422,10 +942,119 @@ impl ServerHandler for EgmHandler {
     async fn set_level(
         &self,
         request: SetLevelRequestParams,
-        __ctx: RequestContext<RoleServer>,
+        _ctx: RequestContext<RoleServer>,
     ) -> Result<(), McpError> {
-        *self.logger_level.lock().expect("level lock poisoned") = Some(request.level);
+        self.log_level
+            .store(level_rank(&request.level), Ordering::Relaxed);
         Ok(())
+    }
+
+    async fn subscribe(
+        &self,
+        request: SubscribeRequestParams,
+        _ctx: RequestContext<RoleServer>,
+    ) -> Result<(), McpError> {
+        if self.registry.read_resource(&request.uri).is_none() {
+            return Err(McpError::invalid_params(
+                format!("resource_not_found: {}", request.uri),
+                None,
+            ));
+        }
+        self.legacy_subscriptions
+            .lock()
+            .expect("subscriptions lock poisoned")
+            .insert(request.uri);
+        Ok(())
+    }
+
+    async fn unsubscribe(
+        &self,
+        request: UnsubscribeRequestParams,
+        _ctx: RequestContext<RoleServer>,
+    ) -> Result<(), McpError> {
+        self.legacy_subscriptions
+            .lock()
+            .expect("subscriptions lock poisoned")
+            .remove(&request.uri);
+        Ok(())
+    }
+
+    fn accepted_subscription_filter(
+        &self,
+        requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        let mut accepted = SubscriptionFilter::new();
+        accepted.tools_list_changed = requested.tools_list_changed.filter(|v| *v);
+        accepted.prompts_list_changed = requested.prompts_list_changed.filter(|v| *v);
+        accepted.resources_list_changed = requested.resources_list_changed.filter(|v| *v);
+        accepted.resource_subscriptions = requested.resource_subscriptions.clone().map(|uris| {
+            uris.into_iter()
+                .filter(|uri| self.registry.read_resource(uri).is_some())
+                .collect::<Vec<String>>()
+        });
+        accepted.resource_subscriptions = accepted
+            .resource_subscriptions
+            .filter(|uris| !uris.is_empty());
+        Some(accepted)
+    }
+
+    async fn listen(&self, context: SubscriptionContext) -> Result<(), McpError> {
+        let mut changes = self.registry.subscribe_changes();
+        let mut updates = self.registry.subscribe_resource_updates();
+        let sink = context.sink().clone();
+        loop {
+            tokio::select! {
+                _ = context.cancelled() => return Ok(()),
+                change = changes.recv() => {
+                    let Ok(change) = change else { return Ok(()); };
+                    let result = match change {
+                        RegistryChange::Tools => sink.notify_tool_list_changed().await,
+                        RegistryChange::Prompts => sink.notify_prompt_list_changed().await,
+                        RegistryChange::Resources => sink.notify_resource_list_changed().await,
+                    };
+                    match result {
+                        Ok(()) => self.metrics.record_notification_sent(),
+                        Err(SubscriptionSendError::SubscriptionClosed) => return Ok(()),
+                        Err(_) => {}
+                    }
+                }
+                uri = updates.recv() => {
+                    let Ok(uri) = uri else { return Ok(()); };
+                    let subscribed = sink
+                        .accepted()
+                        .resource_subscriptions
+                        .as_ref()
+                        .is_some_and(|uris| uris.contains(&uri));
+                    if subscribed {
+                        match sink.notify_resource_updated(uri).await {
+                            Ok(()) => self.metrics.record_notification_sent(),
+                            Err(SubscriptionSendError::SubscriptionClosed) => return Ok(()),
+                            Err(_) => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
+        self.register_peer(&context.peer);
+    }
+
+    async fn on_cancelled(
+        &self,
+        _notification: CancelledNotificationParam,
+        _context: NotificationContext<RoleServer>,
+    ) {
+        // rmcp 在派发前已取消对应请求的 `RequestContext.ct`；工具通过 ToolContext::is_cancelled 感知。
+    }
+
+    async fn on_progress(
+        &self,
+        _notification: ProgressNotificationParam,
+        _context: NotificationContext<RoleServer>,
+    ) {
+        // 客户端进度通知（如长任务取消前的进度回流）仅观测，不改变服务端状态。
     }
 
     async fn get_task(
@@ -433,34 +1062,10 @@ impl ServerHandler for EgmHandler {
         params: GetTaskParams,
         _ctx: RequestContext<RoleServer>,
     ) -> Result<GetTaskResult, McpError> {
-        let tasks = self.tasks.lock().expect("tasks lock poisoned");
-        let Some(entry) = tasks.get(&params.task_id) else {
-            return Err(McpError::invalid_params(
-                format!("task_not_found: {}", params.task_id),
-                None,
-            ));
-        };
-        let now = host::now_ms();
-        let payload = match entry.status {
-            TaskStatus::Completed => TaskPayload::Completed {
-                result: into_object(entry.result.clone().unwrap_or_default()),
-            },
-            TaskStatus::Failed => TaskPayload::Failed {
-                error: into_object(entry.error.clone().unwrap_or_default()),
-            },
-            TaskStatus::Cancelled => TaskPayload::Cancelled,
-            TaskStatus::InputRequired => TaskPayload::InputRequired {
-                input_requests: entry.input_requests.clone().unwrap_or_default(),
-            },
-            TaskStatus::Working | _ => TaskPayload::Working,
-        };
-        let task = Task::new(
-            params.task_id.clone(),
-            entry.status,
-            now.to_string(),
-            entry.updated_ms.to_string(),
-        );
-        Ok(GetTaskResult::new(DetailedTask::new(task, payload)))
+        if !self.config.tasks.enabled {
+            return Err(McpError::method_not_found::<rmcp::model::GetTaskMethod>());
+        }
+        Ok(GetTaskResult::new(self.tasks.get_task(&params.task_id)?))
     }
 
     async fn update_task(
@@ -468,17 +1073,11 @@ impl ServerHandler for EgmHandler {
         params: UpdateTaskParams,
         _ctx: RequestContext<RoleServer>,
     ) -> Result<(), McpError> {
-        let mut tasks = self.tasks.lock().expect("tasks lock poisoned");
-        let Some(entry) = tasks.get_mut(&params.task_id) else {
-            return Err(McpError::invalid_params(
-                format!("task_not_found: {}", params.task_id),
-                None,
-            ));
-        };
-        entry.input_requests = None;
-        entry.updated_ms = host::now_ms();
-        entry.status = TaskStatus::Working;
-        Ok(())
+        if !self.config.tasks.enabled {
+            return Err(McpError::method_not_found::<rmcp::model::UpdateTaskMethod>());
+        }
+        self.tasks
+            .update_task(&params.task_id, params.input_responses)
     }
 
     async fn cancel_task(
@@ -486,22 +1085,62 @@ impl ServerHandler for EgmHandler {
         params: CancelTaskParams,
         _ctx: RequestContext<RoleServer>,
     ) -> Result<(), McpError> {
-        let mut tasks = self.tasks.lock().expect("tasks lock poisoned");
-        let Some(entry) = tasks.get_mut(&params.task_id) else {
-            return Err(McpError::invalid_params(
-                format!("task_not_found: {}", params.task_id),
-                None,
-            ));
-        };
-        entry.status = TaskStatus::Cancelled;
-        entry.updated_ms = host::now_ms();
-        Ok(())
+        if !self.config.tasks.enabled {
+            return Err(McpError::method_not_found::<rmcp::model::CancelTaskMethod>());
+        }
+        self.tasks.cancel_task(&params.task_id)
     }
 }
 
 impl EgmHandler {
-    /// 当前日志级别（供宿主查询）。
+    /// 当前日志级别（未调用 `logging/setLevel` 时为 `None`，等价于放行全部级别）。
     pub fn logger_level(&self) -> Option<rmcp::model::LoggingLevel> {
-        *self.logger_level.lock().expect("level lock poisoned")
+        match self.log_level.load(Ordering::Relaxed) {
+            0 => None,
+            rank => Some(match rank {
+                1 => rmcp::model::LoggingLevel::Info,
+                2 => rmcp::model::LoggingLevel::Notice,
+                3 => rmcp::model::LoggingLevel::Warning,
+                4 => rmcp::model::LoggingLevel::Error,
+                5 => rmcp::model::LoggingLevel::Critical,
+                6 => rmcp::model::LoggingLevel::Alert,
+                _ => rmcp::model::LoggingLevel::Emergency,
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_roundtrip_and_invalid() {
+        let cursor = encode_cursor(4);
+        assert_eq!(decode_cursor(&cursor).unwrap(), 4);
+        assert!(decode_cursor("not-base64!!").is_err());
+        assert!(
+            decode_cursor(&base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("x:1")).is_err()
+        );
+    }
+
+    #[test]
+    fn paginate_walks_all_pages_in_order() {
+        let items: Vec<u32> = (0..5).collect();
+        let (page1, c1) = paginate_slice(&items, None, 2).unwrap();
+        assert_eq!(page1, vec![0, 1]);
+        let c1 = c1.expect("next cursor");
+        let (page2, c2) = paginate_slice(&items, Some(&c1), 2).unwrap();
+        assert_eq!(page2, vec![2, 3]);
+        let c2 = c2.expect("next cursor");
+        let (page3, c3) = paginate_slice(&items, Some(&c2), 2).unwrap();
+        assert_eq!(page3, vec![4]);
+        assert!(c3.is_none());
+        // 不分页
+        let (all, none) = paginate_slice(&items, None, 0).unwrap();
+        assert_eq!(all, items);
+        assert!(none.is_none());
+        // 越界游标
+        assert!(paginate_slice(&items, Some(&encode_cursor(99)), 2).is_err());
     }
 }

@@ -8,6 +8,10 @@
 
 use serde_json::Value;
 
+pub use egm_host::{
+    AuditConfig, ClientAuthMode, JwtAlgorithm, JwtConfig, RateLimitConfig, TlsConfig,
+};
+
 /// 传输类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
@@ -164,6 +168,77 @@ impl Default for SessionConfig {
     }
 }
 
+/// 列表分页配置（0.10.0）。
+#[derive(Debug, Clone)]
+pub struct PaginationConfig {
+    /// 每页条目数；`0` 表示不分页（全部一次返回）。
+    pub page_size: usize,
+}
+
+impl Default for PaginationConfig {
+    fn default() -> Self {
+        Self { page_size: 50 }
+    }
+}
+
+/// 结构化日志通知配置（0.10.0）：`notifications/message`，遵守 `logging/setLevel`。
+#[derive(Debug, Clone)]
+pub struct LoggingConfig {
+    pub enabled: bool,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// 任务（SEP-2663 tasks 扩展）配置（0.10.0 扩展）。
+#[derive(Debug, Clone)]
+pub struct TasksConfig {
+    pub enabled: bool,
+    /// 建议客户端轮询间隔（毫秒）。
+    pub poll_interval_ms: u64,
+    /// 任务保留时长（毫秒），超时未完成标记 failed。
+    pub ttl_ms: u64,
+}
+
+impl Default for TasksConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            poll_interval_ms: 1000,
+            ttl_ms: 300_000,
+        }
+    }
+}
+
+/// RBAC 静态主体配置（0.10.0）：`name` + 明文 `token`（仅用于构造时算摘要，不落盘）+ `scopes`。
+#[derive(Debug, Clone)]
+pub struct PrincipalConfig {
+    pub name: String,
+    pub token: String,
+    pub scopes: Vec<String>,
+}
+
+/// OAuth 受保护资源元数据配置（0.10.0，RFC 9728）。
+#[derive(Debug, Clone)]
+pub struct ProtectedResourceConfig {
+    /// 本资源服务器标识（通常为本服务器 URL，如 `https://mcp.example.com/mcp`）。
+    pub resource: String,
+    /// 授权服务器 issuer 列表。
+    pub authorization_servers: Vec<String>,
+    /// 支持的 scope 列表。
+    pub scopes_supported: Vec<String>,
+}
+
+/// OAuth 配置（0.10.0）。
+#[derive(Debug, Clone, Default)]
+pub struct OAuthConfig {
+    /// 配置后暴露 `GET /.well-known/oauth-protected-resource`。
+    pub protected_resource: Option<ProtectedResourceConfig>,
+}
+
 /// EGM 全量运行配置。
 #[derive(Debug, Clone)]
 pub struct EgmConfig {
@@ -176,10 +251,28 @@ pub struct EgmConfig {
     /// 网络接入配置：要绑定的具体 IPv4 地址列表（v0.8.0）。
     pub network: NetworkConfig,
     pub auth: AuthConfig,
+    /// RBAC 静态主体列表（0.10.0）；与 `auth.token`（主体 `default`，全权）共同生效。
+    pub principals: Vec<PrincipalConfig>,
+    /// JWT Bearer 校验配置（0.10.0）。
+    pub jwt: JwtConfig,
+    /// OAuth 受保护资源元数据配置（0.10.0）。
+    pub oauth: OAuthConfig,
     pub access: AccessConfig,
     pub session: SessionConfig,
-    pub tasks_enabled: bool,
+    pub tasks: TasksConfig,
     pub elicitation_enabled: bool,
+    /// 列表分页配置（0.10.0）。
+    pub pagination: PaginationConfig,
+    /// 日志通知配置（0.10.0）。
+    pub logging: LoggingConfig,
+    /// 限流配置（0.10.0）。
+    pub rate_limit: RateLimitConfig,
+    /// 限流是否按主体分桶（`true`，默认）或全局共享桶（`false`）。
+    pub rate_limit_per_token: bool,
+    /// 审计配置（0.10.0）。
+    pub audit: AuditConfig,
+    /// TLS / mTLS 配置（0.10.0）。
+    pub tls: TlsConfig,
 }
 
 impl Default for EgmConfig {
@@ -193,10 +286,19 @@ impl Default for EgmConfig {
             bind_path: "/mcp".to_string(),
             network: NetworkConfig::default(),
             auth: AuthConfig::default(),
+            principals: Vec::new(),
+            jwt: JwtConfig::default(),
+            oauth: OAuthConfig::default(),
             access: AccessConfig::default(),
             session: SessionConfig::default(),
-            tasks_enabled: false,
+            tasks: TasksConfig::default(),
             elicitation_enabled: true,
+            pagination: PaginationConfig::default(),
+            logging: LoggingConfig::default(),
+            rate_limit: RateLimitConfig::default(),
+            rate_limit_per_token: true,
+            audit: AuditConfig::default(),
+            tls: TlsConfig::default(),
         }
     }
 }
@@ -221,6 +323,10 @@ fn get_u16(v: &serde_json::Map<String, Value>, key: &str) -> Option<u16> {
     v.get(key)?.as_u64().and_then(|n| u16::try_from(n).ok())
 }
 
+fn get_str_from<'a>(v: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+    v.get(key)?.as_str()
+}
+
 const NETWORK_MIGRATION_HINT: &str =
     "use network.addresses=[\"127.0.0.1\", ...] with concrete IPv4 literals";
 
@@ -229,13 +335,17 @@ impl EgmConfig {
     ///
     /// 键：`server{name,version,instructions}`、`bind{address,port,path}`（`address` 仅作缺省网络时的推导：
     /// 按它得到具体地址，`0.0.0.0` 报错）、`network{addresses}`（具体 IPv4 列表；非法键报错）、
-    /// `auth{enabled,token,tokenTtlMs,gracePeriodMs,allowAnonymous}`（v0.2.0 起匿名被拒绝，仅用于显式报错）、
+    /// `auth{enabled,token,tokenTtlMs,gracePeriodMs,allowAnonymous,principals,jwt}`、
+    /// `oauth{protectedResource{resource,authorizationServers,scopesSupported}}`、
     /// `access{whitelistPaths,allowedOrigins}`、
     /// `session{maxConcurrent,idleTimeoutMs,shutdownTimeoutMs}`、
-    /// `tasks{enabled}`、
-    /// `elicitation{enabled}`、`transport`。
+    /// `tasks{enabled,pollIntervalMs,ttlMs}`、`elicitation{enabled}`、
+    /// `pagination{pageSize}`、`logging{enabled}`、
+    /// `rateLimit{enabled,requestsPerSecond,burst,perToken}`、
+    /// `audit{enabled,capacity,persistPath}`、
+    /// `tls{enabled,certPath,keyPath,clientCaPath,clientAuth}`、`transport`。
     ///
-    /// 未知配置键忽略，不生效。
+    /// 未知配置键忽略，不生效；已知键类型/取值非法时返回 Err。
     pub fn from_json_str(json: &str) -> anyhow::Result<Self> {
         let root: Value = serde_json::from_str(json)?;
         let mut cfg = EgmConfig::default();
@@ -347,13 +457,241 @@ impl EgmConfig {
         }
 
         if let Some(tasks) = obj(&root, "tasks") {
-            cfg.tasks_enabled = get_bool(tasks, "enabled").unwrap_or(false);
+            cfg.tasks.enabled = get_bool(tasks, "enabled").unwrap_or(false);
+            if let Some(n) = get_u64(tasks, "pollIntervalMs") {
+                if n == 0 {
+                    anyhow::bail!("tasks.pollIntervalMs must be >= 1");
+                }
+                cfg.tasks.poll_interval_ms = n;
+            }
+            if let Some(n) = get_u64(tasks, "ttlMs") {
+                if n == 0 {
+                    anyhow::bail!("tasks.ttlMs must be >= 1");
+                }
+                cfg.tasks.ttl_ms = n;
+            }
         }
         if let Some(elic) = obj(&root, "elicitation") {
             cfg.elicitation_enabled = get_bool(elic, "enabled").unwrap_or(true);
         }
 
+        // ---- 0.10.0 新增配置 ----
+        if let Some(pagination) = obj(&root, "pagination") {
+            if let Some(n) = get_u64(pagination, "pageSize") {
+                cfg.pagination.page_size = n as usize;
+            }
+        }
+        if let Some(logging) = obj(&root, "logging") {
+            cfg.logging.enabled = get_bool(logging, "enabled").unwrap_or(true);
+        }
+        if let Some(rl) = obj(&root, "rateLimit") {
+            cfg.rate_limit.enabled = get_bool(rl, "enabled").unwrap_or(false);
+            if let Some(rps) = rl.get("requestsPerSecond").and_then(|v| v.as_f64()) {
+                cfg.rate_limit.requests_per_second = rps;
+            }
+            if let Some(burst) = get_u64(rl, "burst") {
+                cfg.rate_limit.burst = u32::try_from(burst)
+                    .map_err(|_| anyhow::anyhow!("rateLimit.burst is too large"))?;
+            }
+            cfg.rate_limit_per_token = get_bool(rl, "perToken").unwrap_or(true);
+        }
+        if let Some(audit) = obj(&root, "audit") {
+            cfg.audit.enabled = get_bool(audit, "enabled").unwrap_or(false);
+            if let Some(n) = get_u64(audit, "capacity") {
+                cfg.audit.capacity = n as usize;
+            }
+            if let Some(p) = get_str_from(audit, "persistPath") {
+                cfg.audit.persist_path = if p.trim().is_empty() {
+                    None
+                } else {
+                    Some(p.to_string())
+                };
+            }
+        }
+        if let Some(jwt) = obj(&root, "auth")
+            .and_then(|a| a.get("jwt"))
+            .and_then(|j| j.as_object())
+        {
+            cfg.jwt.enabled = get_bool(jwt, "enabled").unwrap_or(false);
+            if let Some(alg) = get_str_from(jwt, "algorithm") {
+                cfg.jwt.algorithm = JwtAlgorithm::parse(alg)
+                    .ok_or_else(|| anyhow::anyhow!("invalid auth.jwt.algorithm '{alg}'"))?;
+            }
+            if let Some(s) = get_str_from(jwt, "secret") {
+                cfg.jwt.secret = Some(s.to_string());
+            }
+            if let Some(p) = get_str_from(jwt, "publicKeyPem") {
+                cfg.jwt.public_key_pem = Some(p.to_string());
+            }
+            if let Some(s) = get_str_from(jwt, "issuer") {
+                cfg.jwt.issuer = Some(s.to_string());
+            }
+            if let Some(s) = get_str_from(jwt, "audience") {
+                cfg.jwt.audience = Some(s.to_string());
+            }
+            if let Some(n) = get_u64(jwt, "leewaySecs") {
+                cfg.jwt.leeway_secs = n;
+            }
+            if let Some(s) = get_str_from(jwt, "scopeClaim") {
+                cfg.jwt.scope_claim = s.to_string();
+            }
+        }
+        if let Some(principals) = obj(&root, "auth")
+            .and_then(|a| a.get("principals"))
+            .and_then(|p| p.as_array())
+        {
+            for item in principals {
+                let o = item
+                    .as_object()
+                    .ok_or_else(|| anyhow::anyhow!("auth.principals entries must be objects"))?;
+                let name = get_str_from(o, "name")
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("auth.principals[].name is required"))?;
+                let token = get_str_from(o, "token")
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("auth.principals[].token is required"))?;
+                if cfg.principals.iter().any(|p| p.name == name) {
+                    anyhow::bail!("duplicate auth.principals name: {name}");
+                }
+                let scopes = match o.get("scopes") {
+                    Some(Value::Array(arr)) => arr
+                        .iter()
+                        .filter_map(|s| s.as_str().map(str::to_string))
+                        .collect(),
+                    Some(_) => {
+                        anyhow::bail!("auth.principals[].scopes must be an array of strings")
+                    }
+                    None => vec!["*".to_string()],
+                };
+                cfg.principals.push(PrincipalConfig {
+                    name: name.to_string(),
+                    token: token.to_string(),
+                    scopes,
+                });
+            }
+        }
+        if let Some(oauth) = obj(&root, "oauth") {
+            if let Some(pr) = oauth.get("protectedResource").and_then(|v| v.as_object()) {
+                let resource = get_str_from(pr, "resource")
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("oauth.protectedResource.resource is required"))?
+                    .to_string();
+                let authorization_servers: Vec<String> = pr
+                    .get("authorizationServers")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if authorization_servers.is_empty() {
+                    anyhow::bail!("oauth.protectedResource.authorizationServers must not be empty");
+                }
+                let scopes_supported = pr
+                    .get("scopesSupported")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                cfg.oauth.protected_resource = Some(ProtectedResourceConfig {
+                    resource,
+                    authorization_servers,
+                    scopes_supported,
+                });
+            }
+        }
+        if let Some(tls) = obj(&root, "tls") {
+            cfg.tls.enabled = get_bool(tls, "enabled").unwrap_or(false);
+            cfg.tls.cert_path = get_str_from(tls, "certPath").map(str::to_string);
+            cfg.tls.key_path = get_str_from(tls, "keyPath").map(str::to_string);
+            cfg.tls.client_ca_path = get_str_from(tls, "clientCaPath").map(str::to_string);
+            if let Some(mode) = get_str_from(tls, "clientAuth") {
+                cfg.tls.client_auth = ClientAuthMode::parse(mode).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "invalid tls.clientAuth '{mode}' (expected none|optional|require)"
+                    )
+                })?;
+            }
+        }
+
+        cfg.validate()?;
         Ok(cfg)
+    }
+
+    /// 校验跨字段约束（启动前调用；`from_json_str` 尾部也会调用）。
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self.rate_limit.enabled
+            && (!self.rate_limit.requests_per_second.is_finite()
+                || self.rate_limit.requests_per_second <= 0.0)
+        {
+            anyhow::bail!(
+                "rateLimit.requestsPerSecond must be a finite number > 0 when rateLimit.enabled is true"
+            );
+        }
+        if self.audit.enabled && self.audit.capacity == 0 {
+            anyhow::bail!("audit.capacity must be >= 1 when audit.enabled is true");
+        }
+        if self.jwt.enabled {
+            match self.jwt.algorithm {
+                JwtAlgorithm::Hs256 => {
+                    if self
+                        .jwt
+                        .secret
+                        .as_deref()
+                        .map(str::is_empty)
+                        .unwrap_or(true)
+                    {
+                        anyhow::bail!("auth.jwt.secret is required for HS256");
+                    }
+                }
+                _ => {
+                    if self
+                        .jwt
+                        .public_key_pem
+                        .as_deref()
+                        .map(str::is_empty)
+                        .unwrap_or(true)
+                    {
+                        anyhow::bail!(
+                            "auth.jwt.publicKeyPem is required for {}",
+                            self.jwt.algorithm.as_str()
+                        );
+                    }
+                }
+            }
+        }
+        if self.tls.enabled {
+            if self
+                .tls
+                .cert_path
+                .as_deref()
+                .map(str::is_empty)
+                .unwrap_or(true)
+                || self
+                    .tls
+                    .key_path
+                    .as_deref()
+                    .map(str::is_empty)
+                    .unwrap_or(true)
+            {
+                anyhow::bail!("tls.certPath and tls.keyPath are required when tls.enabled is true");
+            }
+            if self.tls.client_auth != ClientAuthMode::None
+                && self
+                    .tls
+                    .client_ca_path
+                    .as_deref()
+                    .map(str::is_empty)
+                    .unwrap_or(true)
+            {
+                anyhow::bail!("tls.clientCaPath is required when tls.clientAuth is not none");
+            }
+        }
+        Ok(())
     }
 
     /// 首个绑定地址 + 端口（用于日志/状态展示）。
@@ -482,27 +820,125 @@ mod tests {
     #[test]
     fn parses_tasks_and_elicitation_enabled() {
         let json = r#"{
-            "tasks": { "enabled": true },
+            "tasks": { "enabled": true, "pollIntervalMs": 250, "ttlMs": 60000 },
             "elicitation": { "enabled": true }
         }"#;
         let cfg = EgmConfig::from_json_str(json).unwrap();
-        assert!(cfg.tasks_enabled);
+        assert!(cfg.tasks.enabled);
+        assert_eq!(cfg.tasks.poll_interval_ms, 250);
+        assert_eq!(cfg.tasks.ttl_ms, 60_000);
         assert!(cfg.elicitation_enabled);
     }
 
     #[test]
     fn unknown_config_keys_are_ignored() {
         let json = r#"{
-            "audit": { "enabled": true, "ringSize": 16, "persistPath": "/tmp/egm-old.jsonl" },
-            "middleware": { "paginationDefaultLimit": 10, "optimisticLock": true, "previewDefault": true, "schemaValidation": true },
+            "observer": { "enabled": true, "ringSize": 16 },
+            "middleware": { "optimisticLock": true, "previewDefault": true, "schemaValidation": true },
             "quota": { "maxIssues": 8, "maxIssuesCodepoints": 256 },
-            "metaTools": { "statusEnabled": false, "auditTailEnabled": false }
+            "metaTools": { "statusEnabled": false }
         }"#;
         let cfg = EgmConfig::from_json_str(json).unwrap();
-        // 旧字段作为未知键忽略：不报错、不改变默认会话/任务/ elicitation 值。
+        // 旧字段作为未知键忽略：不报错、不改变默认会话/任务/elicitation 值。
         assert_eq!(cfg.session.max_concurrent, 16);
-        assert!(!cfg.tasks_enabled);
+        assert!(!cfg.tasks.enabled);
         assert!(cfg.elicitation_enabled);
+        assert!(!cfg.audit.enabled);
+    }
+
+    #[test]
+    fn parses_protocol_security_and_ops_config() {
+        let json = r#"{
+            "pagination": { "pageSize": 10 },
+            "logging": { "enabled": false },
+            "rateLimit": { "enabled": true, "requestsPerSecond": 2.5, "burst": 6, "perToken": false },
+            "audit": { "enabled": true, "capacity": 32, "persistPath": "/tmp/egm-audit.jsonl" },
+            "auth": {
+                "principals": [
+                    { "name": "reader", "token": "egm_reader", "scopes": ["tools:list", "tools:*"] },
+                    { "name": "admin", "token": "egm_admin" }
+                ],
+                "jwt": {
+                    "enabled": true,
+                    "algorithm": "HS256",
+                    "secret": "s3cret",
+                    "issuer": "https://issuer.example",
+                    "audience": "egm",
+                    "leewaySecs": 5,
+                    "scopeClaim": "scp"
+                }
+            },
+            "oauth": {
+                "protectedResource": {
+                    "resource": "https://mcp.example.com/mcp",
+                    "authorizationServers": ["https://auth.example.com"],
+                    "scopesSupported": ["tools:call", "tools:list"]
+                }
+            },
+            "tls": {
+                "enabled": true,
+                "certPath": "/etc/egm/cert.pem",
+                "keyPath": "/etc/egm/key.pem",
+                "clientCaPath": "/etc/egm/ca.pem",
+                "clientAuth": "require"
+            }
+        }"#;
+        let cfg = EgmConfig::from_json_str(json).unwrap();
+        assert_eq!(cfg.pagination.page_size, 10);
+        assert!(!cfg.logging.enabled);
+        assert!(cfg.rate_limit.enabled);
+        assert_eq!(cfg.rate_limit.requests_per_second, 2.5);
+        assert_eq!(cfg.rate_limit.burst, 6);
+        assert!(!cfg.rate_limit_per_token);
+        assert!(cfg.audit.enabled);
+        assert_eq!(cfg.audit.capacity, 32);
+        assert_eq!(
+            cfg.audit.persist_path.as_deref(),
+            Some("/tmp/egm-audit.jsonl")
+        );
+        assert_eq!(cfg.principals.len(), 2);
+        assert_eq!(cfg.principals[0].name, "reader");
+        assert_eq!(cfg.principals[1].scopes, vec!["*".to_string()]);
+        assert!(cfg.jwt.enabled);
+        assert_eq!(cfg.jwt.algorithm, JwtAlgorithm::Hs256);
+        assert_eq!(cfg.jwt.secret.as_deref(), Some("s3cret"));
+        assert_eq!(cfg.jwt.leeway_secs, 5);
+        assert_eq!(cfg.jwt.scope_claim, "scp");
+        let pr = cfg
+            .oauth
+            .protected_resource
+            .as_ref()
+            .expect("protected resource");
+        assert_eq!(pr.resource, "https://mcp.example.com/mcp");
+        assert_eq!(pr.authorization_servers, vec!["https://auth.example.com"]);
+        assert!(cfg.tls.enabled);
+        assert_eq!(cfg.tls.client_auth, ClientAuthMode::Require);
+    }
+
+    #[test]
+    fn new_config_validation_rejects_invalid_values() {
+        let bad = [
+            r#"{"rateLimit":{"enabled":true,"requestsPerSecond":0}}"#,
+            r#"{"rateLimit":{"enabled":true,"requestsPerSecond":-1}}"#,
+            r#"{"audit":{"enabled":true,"capacity":0}}"#,
+            r#"{"auth":{"jwt":{"enabled":true,"algorithm":"HS256"}}}"#,
+            r#"{"auth":{"jwt":{"enabled":true,"algorithm":"RS256","publicKeyPem":""}}}"#,
+            r#"{"auth":{"jwt":{"enabled":true,"algorithm":"NOPE","secret":"x"}}}"#,
+            r#"{"tls":{"enabled":true}}"#,
+            r#"{"tls":{"enabled":true,"certPath":"a","keyPath":"b","clientAuth":"require"}}"#,
+            r#"{"tls":{"enabled":true,"certPath":"a","keyPath":"b","clientAuth":"unknown"}}"#,
+            r#"{"oauth":{"protectedResource":{"authorizationServers":["https://a"]}}}"#,
+            r#"{"oauth":{"protectedResource":{"resource":"https://r","authorizationServers":[]}}}"#,
+            r#"{"auth":{"principals":[{"name":"a","token":"t"},{"name":"a","token":"u"}]}}"#,
+            r#"{"auth":{"principals":[{"name":"a"}]}}"#,
+            r#"{"tasks":{"enabled":true,"pollIntervalMs":0}}"#,
+        ];
+        for json in bad {
+            assert!(
+                EgmConfig::from_json_str(json).is_err(),
+                "should reject invalid config: {json}"
+            );
+        }
     }
 
     #[test]

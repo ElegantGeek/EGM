@@ -7,3 +7,6 @@
 //! [`egm-host`]: egm_host
 
 pub use egm_host::*;
+
+// 运行指标定义在 `crate::metrics`，在此一并转发以便上层统一通过 `host::*` 引用。
+pub use crate::metrics::{ServerMetrics, ToolOutcome};

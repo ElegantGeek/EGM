@@ -3,6 +3,56 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## skill V4.0.0 (2026-12-30)
+
+- **同步 EGM 0.10.0 事实**：skill 补协议完整度（分页 / 上下文工具 / 通知 / 任务扩展）、对等安全（RBAC 主体 / JWT / OAuth 元数据 / TLS / 限流 / 审计）、可观测性（指标 / 状态快照扩展）与 Kotlin 新注解 / 新字段 / `auditTail()` 事实；`egmctl` 增 0.10.0 配置键校验、CI 与新测试文件预检；双副本同步。
+
+## 0.10.0 (2026-12-30)
+
+> **协议完整度 + 对等与企业级安全 + 可观测性**：补齐列表分页、带上下文工具执行、通知与任务扩展；
+> 新增 RBAC 静态主体与 scope 判定、JWT Bearer 校验、OAuth 受保护资源元数据、TLS / mTLS、令牌桶限流、
+> 访问审计与运行指标快照；Kotlin 侧补齐与 Rust 对等的 `outputSchema` / `meta` / 资源 / 提示注解与状态字段。
+
+### Added
+
+- **协议完整度（P0）**：
+  - **列表分页**：`pagination.pageSize`（默认 `50`，`0` 表示不分页）；`tools/list`、`resources/list`、`resources/templates/list`、`prompts/list` 返回 `nextCursor`；游标为 `base64url("p:<offset>")`，非法游标返回 JSON-RPC `-32602`（`invalid_cursor`）。
+  - **上下文工具**：`ToolContext` + `ContextToolHandler` + `ToolRegistration::with_context(...)`；可访问工具名 / 请求 ID / 客户端信息 / 协议版本 / 请求 `_meta` / 进度令牌 / 任务 ID / 取消令牌 / MRTR 回填（`inputResponses` / `requestState`）；支持进度通知、结构化日志、取消检测；旧协议（< `2026-07-28`）保留服务端主动 elicitation / sampling / roots，现代协议走 MRTR `input_required` + `input_responses` / `request_state`。
+  - **通知与订阅**：`notifications/tools|resources|prompts/list_changed`、`notifications/resources/updated`；旧协议 `resources/subscribe` + `subscriptions/listen`。
+  - **日志 / elicitation 开关**：`logging.enabled`、`elicitation.enabled`。
+  - **任务扩展**：`tasks{enabled,pollIntervalMs,ttlMs}` 接入 rmcp TaskManager（`tasks/get|update|cancel`）；客户端声明 tasks 能力时 `tools/call` 物化为任务。
+  - **状态能力快照**：`status_json()["capabilities"]` 扩展 tools / resources / prompts / completion / logging / tasks / elicitation / pagination / notifications / subscriptions / context / rateLimit / audit / rbac / jwt / tls / mtls。
+- **对等与企业级安全（P1）**：
+  - **RBAC 静态主体**：`auth.principals=[{name,token,scopes}]`；`*` 全权、`tools:*` 前缀通配、其余精确匹配；无权限返回 HTTP 403 `egmCode:PERMISSION_DENIED`，`reason:scope_required:<scope>`。RPC 方法 → scope 映射见 `egm-host/src/rbac.rs`。
+  - **JWT Bearer**：`auth.jwt`（HS256 / RS256 / ES256，ring 实现，无外部 JWT crate）；校验 `exp` / `nbf` / `iss` / `aud` / scope claim；错误前缀 `jwt_malformed` / `jwt_unsupported_alg` / `jwt_bad_signature` / `jwt_expired` / `jwt_not_yet_valid` / `jwt_bad_issuer` / `jwt_bad_audience` / `jwt_missing_key` / `jwt_invalid_key`。
+  - **OAuth 受保护资源元数据**：`oauth.protectedResource{resource,authorizationServers,scopesSupported}`；暴露 `GET /.well-known/oauth-protected-resource`；401 响应带 `WWW-Authenticate: Bearer resource_metadata="<path>"`。
+  - **TLS / mTLS**：`tls{enabled,certPath,keyPath,clientCaPath,clientAuth}`；`clientAuth` ∈ `none|optional|require`；rustls 0.23 ring provider。
+  - **限流**：`rateLimit{enabled,requestsPerSecond,burst,perToken}`；令牌桶，按主体分桶或全局共享桶；超限 429 + `Retry-After` + `10004 RATE_LIMITED`。
+  - **审计**：`audit{enabled,capacity,persistPath}`；HTTP 级与工具级记录；主体仅存指纹 `sha256:12hex`；`RunningServer::audit_tail` / `EgmServer::audit_tail` / Kotlin `auditTail()`；`status_json()["audit"]`。
+  - **错误码表**：`10001` 未认证（401）/ `10002` 拒绝（403）/ `10003` 并发满（503）/ `10004` 限流（429）/ `10005` body 过大（413）；字符串语义码在 `data.egmCode`。
+- **对等 Kotlin API**：
+  - `EgmToolInfo` 增 `outputSchema` / `meta`；`@EgmTool` 增 `outputSchema` / `meta`（`meta` 必须为 JSON 对象，扫描期解析失败抛 `EgmException`）。
+  - 新注解 `@EgmResource(uri,name,title,description,mimeType)`（装配期静态求值一次，无运行期回调）与 `@EgmPrompt(name,title,description)`（参数全为 `String`，无参静态求值为一条 `user` 消息）。
+  - `EgmPrincipal` / `EgmOAuthProtectedResource`；Builder 新增限流 / 审计 / 任务轮询与 TTL / TLS / JWT / 主体 / OAuth 元数据 / 分页 / 日志 / elicitation / 空闲超时 / Origin 与路径白名单字段。
+  - `EgmServer.auditTail(limit)`；`EgmStatus` 增 `scheme` / `tls` / `capabilities` / `metrics` / `audit` / `security`；`EgmClientPrompt.build(..., scheme)` 支持 `https` 方案。
+  - Rust `ToolInfo` 增 `meta` / `has_context`；`tools/list` 透出 `outputSchema` / `annotations` / `_meta`。
+- **可观测性与运维（P2）**：`ServerMetrics` / `metrics_json()`；`status_json()["metrics"]` / `["security"]` / `scheme` / `tls` 字段；CI（`.github/workflows/ci.yml`：Rust fmt / clippy / test / doc + Android JDK 17）；协议兼容矩阵（`egm-core/tests/protocol_compat.rs`，5 个协议版本 `2024-11-05` / `2025-03-26` / `2025-06-18` / `2025-11-25` / `2026-07-28`）；健壮性模糊（`robustness_fuzz.rs`）；端到端（`features_e2e.rs`）；多 ABI（`ABIS` 环境变量，`android/build-rust.sh`）。
+
+### Changed
+
+- 版本全链升 `0.10.0`：Rust workspace 三 crate / `Cargo.lock`、Android AAR / POM、本地 maven、`EgmServer.Builder.version` 默认值、发布脚本与验收脚本。
+- 无 breaking：既有 API 与行为保持不变；`listTools()` / `list_tools()` 与既有配置路径为扩展而非替换。
+
+### 发布资产（0.10.0）
+
+- `EGM-0.10.0.aar`
+- `EGM-0.10.0-maven.zip`
+- `EGM-0.10.0-src.tar.gz`
+- `EGM-CHANGELOG-v0.10.0.md`
+- `EGM-SHA256SUMS-v0.10.0.txt`
+
+验收命令：`bash scripts/verify.sh`（纯 SDK 全量验收，FAIL=0 为通过）。
+
 ## skill V3.1.0 (2026-12-30)
 
 - **清理 skill 冗余与过期能力描述**：删除网络模式/旧字段/回环专用标记等过期历史说明与重复段落，保留当前 SDK 事实、宿主契约、流程、坑表与红线。

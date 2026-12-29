@@ -1,7 +1,7 @@
 # EGM Android SDK（`com.elegantgeek.egm:egm`）
 
-EGM 是面向 Android 的通用 MCP SDK。本模块是 Kotlin 宿主门面 AAR：反射扫描宿主工具方法，经 JNI
-单桥（`egm-jni` → `egm-core`）拉起本地 Streamable HTTP MCP 服务。完整公共 API 见
+EGM 是面向 Android 的通用 MCP SDK。本模块是 Kotlin 宿主门面 AAR：反射扫描宿主工具 / 资源 / 提示方法，
+经 JNI 单桥（`egm-jni` → `egm-core`）拉起本地 Streamable HTTP MCP 服务。完整公共 API 见
 [`../../docs/ANDROID.md`](../../docs/ANDROID.md)。SDK 为纯 SDK，不包含任何 UI / Compose 组件。
 
 ## 引用方式
@@ -9,12 +9,12 @@ EGM 是面向 Android 的通用 MCP SDK。本模块是 Kotlin 宿主门面 AAR�
 ```kotlin
 // 发布坐标
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.9.0")
+    implementation("com.elegantgeek.egm:egm:0.10.0")
 }
 
 // 或直接引用 AAR
 dependencies {
-    implementation(files("libs/egm-0.9.0.aar"))
+    implementation(files("libs/egm-0.10.0.aar"))
 }
 ```
 
@@ -28,10 +28,22 @@ dependencies {
 
 ```kotlin
 class MyTools {
-    @EgmTool(name = "note_add", description = "写一条备忘", readOnly = false)
+    @EgmTool(
+        name = "note_add",
+        description = "写一条备忘",
+        readOnly = false,
+        outputSchema = """{"type":"object"}""",
+        meta = """{"egm/taskSupport":"optional"}""",
+    )
     fun addNote(
         @EgmToolParam(description = "备忘文本") text: String,
     ): Map<String, Any?> = mapOf("saved" to text)
+
+    @EgmResource(uri = "note://latest", description = "最近一条备忘")
+    fun latestNote(): String = "..."
+
+    @EgmPrompt(name = "note_draft", description = "起草备忘")
+    fun draft(topic: String): String = "..."
 }
 
 val server = EgmServer.Builder().apply {
@@ -52,16 +64,20 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 
 | 类型 | 说明 |
 | --- | --- |
-| `EgmServer` | 门面：`start()` / `stop()` / `status()` / `listTools()` / `destroy()`；只读属性 `isRunning` / `bearerToken` / `port` / `addr` / `addrs` / `path` / `bindAddresses`。 |
-| `EgmServer.Builder` | `name` / `version`（默认 `0.9.0`）/ `instructions` / `token` / `bindAddresses`（默认 `mutableListOf("127.0.0.1")`，仅是初始 / 未配置默认）/ `port` / `path` / `taskEnabled` / `maxConcurrent` / `shutdownTimeoutMs`；`addTool(vararg)` / `addTools(List)` / `listTools()` / `build()`。 |
+| `EgmServer` | 门面：`start()` / `stop()` / `status()` / `listTools()` / `auditTail(limit)` / `destroy()`；只读属性 `isRunning` / `bearerToken` / `port` / `addr` / `addrs` / `path` / `bindAddresses`。 |
+| `EgmServer.Builder` | `name` / `version`（默认 `0.10.0`）/ `instructions` / `token` / `bindAddresses`（默认 `mutableListOf("127.0.0.1")`，仅是初始 / 未配置默认）/ `port` / `path` / `taskEnabled` / `maxConcurrent` / `shutdownTimeoutMs`；0.10.0 新增 `pageSize` / `elicitationEnabled` / `loggingEnabled` / `idleTimeoutMs` / `allowedOrigins` / `whitelistPaths` / 限流 / 审计 / 任务轮询与 TTL / TLS / JWT / `principals` / `oauthProtectedResource` 字段；`addTool(vararg)` / `addTools(List)` / `listTools()` / `build()`。 |
+| `EgmPrincipal` | RBAC 静态主体：`name` / `token` / `scopes`（空列表视为全权 `*`）。 |
+| `EgmOAuthProtectedResource` | OAuth 受保护资源元数据：`resource` / `authorizationServers` / `scopesSupported`。 |
 | `EgmNetworkAddress` / `EgmNetworkInterface` | 可选 IPv4 地址与网卡描述；`endpoint(port, path)` 拼接端点。`127.0.0.1` 是普通可选项。 |
 | `EgmNetworks` | 统一入口 `list()`（按网卡分组，全部可选 IPv4，含 `127.0.0.1` 且全局去重；枚举异常回退仅含 `127.0.0.1`）/ `validateIpLiteral(raw)` / `validateBindAddresses(raw: List<String>): List<String>`（保存前校验，去重保序，空列表与非法项抛 `EgmException`）；宿主自行展平 `list()` 为单一多选列表并实现全选 / 清空。 |
-| `EgmToolInfo` | 工具列表条目：`name` / `title` / `description` / `inputSchema` / `readOnly` / `destructive` / `idempotent` / `openWorld`；由 `EgmServer.listTools()` / `Builder.listTools()` 返回。 |
-| `EgmClientPrompt` | 极简 AI 接入提示词：`build(server)` 与纯函数 `build(addrs: List<String>, port: Int, path: String, token: String)`；仅输出固定头 + 端点 + 单独一行 `端口：<port>` + Authorization，`0.0.0.0` 条目防御性过滤。 |
+| `EgmToolInfo` | 工具列表条目：`name` / `title` / `description` / `inputSchema` / `readOnly` / `destructive` / `idempotent` / `openWorld` / `outputSchema` / `meta`；由 `EgmServer.listTools()` / `Builder.listTools()` 返回。 |
+| `EgmClientPrompt` | 极简 AI 接入提示词：`build(server)` 与纯函数 `build(addrs: List<String>, port: Int, path: String, token: String, scheme: String = "http")`；仅输出固定头 + 端点 + 单独一行 `端口：<port>` + Authorization，`0.0.0.0` 条目防御性过滤。 |
 | `EgmToken` | `generate()` 生成 `egm_` + base64url(32B)；`mask(token)` 展示脱敏。 |
-| `EgmStatus` | `addr` / `port` / `addrs` / `path` / `running` / `tools` / `raw`；`addrs` 为实际绑定的具体 IPv4 `ip:port`，`addr` 为首地址；`EgmStatus.fromJson(String)`。 |
+| `EgmStatus` | `addr` / `port` / `addrs` / `path` / `running` / `tools` / `scheme` / `tls` / `capabilities` / `metrics` / `audit` / `security` / `raw`；`addrs` 为实际绑定的具体 IPv4 `ip:port`，`addr` 为首地址；`EgmStatus.fromJson(String)`。 |
 | `EgmException` | `message` / `cause`；native 创建 / 启动失败、句柄无效、配置非法、工具重名等运行时错误。 |
 | `@EgmTool` / `@EgmToolParam` | 工具与参数注解。 |
+| `@EgmResource` | 静态资源注解（`uri` 必填，`name` / `title` / `description` / `mimeType`）；装配期静态求值一次，无运行期回调。 |
+| `@EgmPrompt` | 静态提示注解（`name` / `title` / `description`）；参数全为 `String`，无参静态求值为一条 `user` 消息。 |
 
 > 内部类型（`EgmNative` / `EgmToolCallback` / `RegistryCallback` / `ToolRegistry` /
 > `Base64Url`）不对外暴露。
@@ -69,8 +85,12 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 ## 注解与 Schema 推导
 
 - `@EgmTool`：`name`（留空取方法名）、`title`、`description`、`readOnly` / `destructive` /
-  `idempotent` / `openWorld`。
+  `idempotent` / `openWorld`、`outputSchema`（输出 JSON Schema 的 JSON 字符串，留空不声明）、
+  `meta`（`Tool._meta` 扩展元数据 JSON 对象字符串，留空不声明；必须为 JSON 对象，解析失败抛 `EgmException`）。
 - `@EgmToolParam`：`description`、`required` 覆盖。
+- `@EgmResource`：`uri`（必填）、`name`、`title`、`description`、`mimeType`（默认 `text/plain`）；
+  无参或单可选参，返回值必须是 `String`。
+- `@EgmPrompt`：`name`、`title`、`description`；参数全为 `String`，返回值必须是 `String`。
 - 入参 Schema 由类型推导：`String` → string；`Int` / `Long` → integer；`Double` / `Float` /
   `Number` → number；`Boolean` → boolean；`List<*>` → array；`Map<*,*>` → object；其他透传。
 - 返回值映射：`Map` → structured 结果；`String` / 其他标量 / 列表 → 文本成功结果；
@@ -86,7 +106,7 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
   `builder.bindAddresses 不能为空：至少需要一个具体 IPv4 地址，实际 [...]`），非法项透传明确错误。
 - `EgmClientPrompt.build(server)` 直接按实际 `status().addrs`（空时由 `addr`/`port` 兜底）
   生成极简四段提示词：固定头 + 端点 + 单独一行 `端口：<port>` + `Authorization: Bearer <token>`；
-  单端点写 `端点：http://<addr>:<port><path>`，多端点写 `端点：` 后逐行列出。`端口：<port>`
+  单端点写 `端点：<scheme>://<addr>:<port><path>`，多端点写 `端点：` 后逐行列出。`端口：<port>`
   全部场景恰好输出一次（端点 URL 仍保留端口）。端点只含实际绑定的具体 IPv4，`0.0.0.0` 被
   防御性过滤，不生成占位、不输出任何其它说明。
 

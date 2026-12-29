@@ -2,10 +2,10 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | 0.9.0（2026-12-30） |
+| 版本 | 0.10.0（2026-12-30） |
 | 定位 | 纯粹、通用的 Android / JVM / Rust **MCP Server SDK**（Streamable HTTP + stdio），无任何 UI |
 | 协议基线 | MCP 规范 2026-07-28，兼容 2025-11-25；JSON-RPC 2.0 |
-| 内核底座 | 官方 Rust SDK `rmcp` 3.x（server 侧），不自研协议 / Schema / 传输栈 |
+| 内核底座 | 官方 Rust SDK `rmcp` 3.16（server 侧），不自研协议 / Schema / 传输栈 |
 | 许可证 | Apache-2.0 |
 
 > 边界声明：SDK **只做 MCP 协议与服务自身能力**，不内置任何业务工具，也不提供任何 UI /
@@ -16,14 +16,25 @@
 - **登记**：工具（tools）、静态资源（resources）、资源模板（resource templates）、
   提示（prompts）、补全（completions）；工具重名拒绝。
 - **协议**：初始化与协议能力协商、`server/discover`、`tools/list` 等工具 / 资源 / 提示 / 补全的
-  列表与调用、任务协议通用方法（get / update / cancel）、MRTR（多轮回填）参数合并、日志等级。
+  列表与调用、任务协议通用方法（`tasks/get|update|cancel`）、MRTR（多轮回填）参数合并、日志等级。
+- **列表分页**：`pagination.pageSize`（默认 `50`，`0` 不分页）；`tools/list`、`resources/list`、
+  `resources/templates/list`、`prompts/list` 支持 `cursor` 入参并返回 `nextCursor`；
+  游标为 `base64url("p:<offset>")`，非法 / 越界游标返回 JSON-RPC `-32602`（`invalid_cursor`）。
+- **上下文工具**：`ToolContext` + `ContextToolHandler`；可读取工具名、请求 ID、客户端信息、
+  协议版本、请求 `_meta`、进度令牌、任务 ID、取消令牌与 MRTR 回填（`inputResponses` / `requestState`）；
+  提供进度通知、结构化日志、取消检测；旧协议保留服务端主动 elicitation / sampling / roots，
+  现代协议（≥ `2026-07-28`）走 MRTR `input_required` + `input_responses` / `request_state`。
+- **通知与订阅**：`notifications/tools|resources|prompts/list_changed`、`notifications/resources/updated`；
+  旧协议 `resources/subscribe` + `subscriptions/listen`。
 - **工具列表 API**：除 MCP 协议 `tools/list` 外，宿主可在进程内直接读取完整工具描述列表：
   Kotlin `EgmServer.listTools()` / `EgmServer.Builder.listTools()` → `List<EgmToolInfo>`；
   Rust `EgmServer::list_tools()` / `EgmServerBuilder::list_tools()` / `SharedRegistry::list_tools()`
-  → `Vec<ToolInfo>`（字段：name / title / description / input_schema / output_schema / annotations，不含回调）。
+  → `Vec<ToolInfo>`（字段：name / title / description / input_schema / output_schema / annotations /
+  meta / has_context，不含回调）。
 - **传输**：Streamable HTTP 单端点（主路径）、stdio（桌面 / 测试）。
-- **宿主基础件**：强制 Bearer 鉴权、具体 IPv4 地址列表绑定（纯 IPv4，多选、去重保序）与访问策略
-  （Host / 路径 / Origin）、并发在途上限、优雅关闭、空闲端口探测与回读。
+- **宿主基础件**：强制 Bearer 鉴权、RBAC 静态主体与 scope 判定、JWT Bearer 校验、OAuth 受保护资源
+  元数据、TLS / mTLS、令牌桶限流、访问审计、运行指标快照、具体 IPv4 地址列表绑定（纯 IPv4，多选、去重保序）
+  与访问策略（Host / 路径 / Origin）、并发在途上限、优雅关闭、空闲端口探测与回读。
 - **宿主控制与提示**：`start()` / `stop()` / `isRunning` / `status()` 启停与状态 API；
   Kotlin `EgmClientPrompt` 极简 AI 接入提示词（纯文本，无 UI）：固定头 + 端点 + 单独一行
   `端口：<port>` + Authorization，端口行全局恰好一次（端点 URL 内端口保留），端点严格按实际
@@ -48,6 +59,9 @@
 Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 ```
 
+带上下文的回调为 `ContextToolHandler = Arc<dyn Fn(Value, ToolContext) -> ContextToolFuture + Send + Sync>`，
+`ContextToolFuture` 为 `Pin<Box<dyn Future<Output = Result<CallToolResponse, String>> + Send>>`。
+
 - `Ok(result)`：原样返回给客户端，SDK 不做额外包装或附加字段。
 - `Err(msg)`：自动转为 `CallToolResult::error(vec![ContentBlock::text(msg)])`，`isError = true`。
 - 未知工具：返回 `CallToolResult::error`，文本为 `tool_not_found: <name>`。
@@ -66,19 +80,44 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 - 强制 Bearer 鉴权：匿名配置被拒绝；token 留空自动生成 `egm_` + base64url(32B)；状态 JSON 与日志
   不回显明文 token。Host / 路径 / Origin 白名单；Host 白名单由实际绑定 IP 推导，仅绑定含
   `127.0.0.1` 时额外允许 `localhost`。请求体上限 4 MiB（413）；多地址绑定任一失败则整组回滚。
+- 对等安全：RBAC 静态主体按 scope 判定；JWT Bearer 可选校验；OAuth 受保护资源元数据可选暴露；
+  TLS / mTLS、限流、审计、指标为可选开关。错误码与 scope 映射细节见
+  [`NETWORK-ACCESS.md`](NETWORK-ACCESS.md) 与 [`CORE-API.md`](CORE-API.md)。
 
 细节见 [`NETWORK-ACCESS.md`](NETWORK-ACCESS.md)。
 
 ## 5. 配置模型
 
 配置以 JSON 传入（Rust `EgmConfig::from_json_str` / Kotlin Builder 映射）。缺省字段取默认值，
-未知键忽略。配置承载服务名 / 版本 / 说明、端口路径、绑定地址列表、鉴权 token、访问白名单、
-并发与关闭超时、任务与回填开关。
+未知键忽略；已知键类型 / 取值非法时返回错误。配置承载服务名 / 版本 / 说明、端口路径、绑定地址列表、
+鉴权 token、主体与 JWT、访问白名单、并发与关闭超时、任务、分页、日志、elicitation、限流、审计、TLS。
+
+顶层键（camelCase）：
+
+| 键 | 类型 / 默认 | 说明 |
+| --- | --- | --- |
+| `transport` | `streamable-http`（默认）/ `stdio` / `worker` | 传输类型。 |
+| `server{name,version,instructions}` | 对象 | 服务信息与使用说明。 |
+| `bind{address,port,path}` | 对象 | `address` 仅作缺省网络推导；`port` / `path` 为端口与端点路径（默认 `/mcp`）。 |
+| `network{addresses}` | 字符串数组，默认 `["127.0.0.1"]` | 具体 IPv4 列表；空数组 / 非法项报错。 |
+| `auth{enabled,token,tokenTtlMs,gracePeriodMs,allowAnonymous,principals,jwt}` | 对象 | Bearer 鉴权；强制 Bearer，匿名启动直接拒绝。 |
+| `auth.principals[]` | `{name,token,scopes[]}` | RBAC 静态主体；`name` / `token` 必填、重名报错；`scopes` 缺省 `["*"]`。 |
+| `auth.jwt{enabled,algorithm,secret,publicKeyPem,issuer,audience,leewaySecs,scopeClaim}` | 对象 | JWT 校验；`algorithm` ∈ HS256 / RS256 / ES256；`leewaySecs` 默认 30，`scopeClaim` 默认 `scope`。 |
+| `oauth{protectedResource{resource,authorizationServers,scopesSupported}}` | 对象 | OAuth 受保护资源元数据；`resource` 必填、`authorizationServers` 非空。 |
+| `access{whitelistPaths,allowedOrigins}` | 字符串数组 | 路径 / Origin 白名单；默认 `whitelistPaths=["/mcp"]`、`allowedOrigins=[]`。 |
+| `session{maxConcurrent,idleTimeoutMs,shutdownTimeoutMs}` | 数值 | 默认 16 / 300000 / 10000。 |
+| `tasks{enabled,pollIntervalMs,ttlMs}` | 对象 | 默认 `false` / 1000 / 300000；后两者必须 ≥ 1。 |
+| `elicitation{enabled}` | 布尔，默认 `true` | 服务端 elicitation 开关。 |
+| `pagination{pageSize}` | 数值，默认 `50` | `0` 表示不分页。 |
+| `logging{enabled}` | 布尔，默认 `true` | 结构化日志通知开关。 |
+| `rateLimit{enabled,requestsPerSecond,burst,perToken}` | 对象 | 默认 `false` / 0.0 / 0 / `true`；启用时 rps 有限且 >0；`perToken=false` 为全局共享桶。 |
+| `audit{enabled,capacity,persistPath}` | 对象 | 默认 `false` / 256 / 无；启用时 `capacity ≥ 1`；`persistPath` 为 JSONL 追加落盘路径。 |
+| `tls{enabled,certPath,keyPath,clientCaPath,clientAuth}` | 对象 | TLS；启用需 `certPath` + `keyPath`；`clientAuth` ∈ none / optional / require，非 none 需 `clientCaPath`。 |
 
 - 网络配置唯一键：`network.addresses`（具体 IPv4 字符串数组，非空；`{"network":{}}` 用默认 `["127.0.0.1"]`）。
 - 缺省 `network` 时支持 `bind.address` 推导：`""` / `127.0.0.1` / `localhost` → `["127.0.0.1"]`，
   其他具体 IPv4 → `[该地址]`，非法项报错。
-- 具体键值见 [`CORE-API.md`](CORE-API.md)。
+- 具体键值与 Rust / Kotlin 类型见 [`CORE-API.md`](CORE-API.md) 与 [`ANDROID.md`](ANDROID.md)。
 
 ## 6. 线程与并发
 
@@ -92,16 +131,16 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 ## 7. 已知边界
 
 - Tasks 无 `tasks/list` 入口；任务状态存进程内存，退出清空。
-- `logging/setLevel` 会记录等级，但当前不产生客户端可见的日志输出。
+- `logging/setLevel` 会记录等级；日志通知受 `logging.enabled` 与当前级别过滤。
 - HTTP 请求不接受批量 JSON-RPC 数组；stdio 响应可能并发乱序，客户端 MUST 按 JSON-RPC `id` 关联。
-- 工具方法描述变更需重启服务生效（无 `tools/list_changed` 推送）。
-- ABI 仅出 `arm64-v8a`；其他架构需在构建脚本追加交叉编译。
+- 工具方法描述变更需重启服务生效；列表变更 / 资源更新通知由服务端在登记 / 更新事件时主动广播。
+- ABI 仅出 `arm64-v8a`；其他架构需在构建脚本追加交叉编译（`ABIS` 环境变量）。
 - SDK 不提供 UI；地址选择、启停开关等界面由宿主自行实现。
 
 ## 8. 验收与状态
 
 - 验收以 `bash scripts/verify.sh` 实测为准（FAIL=0 为通过）；测试计数、产物大小与校验和以脚本输出为准。
-- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.9.0.aar`、
-  `EGM-0.9.0-maven.zip`、`EGM-0.9.0-src.tar.gz`、`EGM-CHANGELOG-v0.9.0.md`、
-  `EGM-SHA256SUMS-v0.9.0.txt`。
+- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.10.0.aar`、
+  `EGM-0.10.0-maven.zip`、`EGM-0.10.0-src.tar.gz`、`EGM-CHANGELOG-v0.10.0.md`、
+  `EGM-SHA256SUMS-v0.10.0.txt`。
 - 真机连通与强制 token 真机链路以实测为准。

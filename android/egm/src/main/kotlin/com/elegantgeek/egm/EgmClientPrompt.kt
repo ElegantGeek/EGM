@@ -33,17 +33,21 @@ object EgmClientPrompt {
                 st.addr?.let { addr -> if (port > 0) "$addr:$port" else addr },
             )
         }
-        return build(addrs, port, path, server.bearerToken)
+        // scheme 优先取状态上报；TLS 启用时回退 https，否则 http。
+        val scheme = st.scheme?.lowercase()?.takeIf { it == "https" || it == "http" }
+            ?: if (st.tls) "https" else "http"
+        return build(addrs, port, path, server.bearerToken, scheme)
     }
 
     /**
      * 纯函数版本：严格按 [addrs] 集合输出端点（去重、保持顺序）；`0.0.0.0` 通配地址被
-     * 防御性过滤，绝不进入输出。
+     * 防御性过滤，绝不进入输出。默认方案为 `http`。
      *
      * @param addrs 实际绑定的 socket 地址串（具体 IPv4 `host:port`）。
      * @param port 地址串未带端口时用于拼接的端口；同时决定单独的 `端口：<port>` 行。
      * @param path MCP 端点路径。
      * @param token Bearer token。
+     * @param scheme 端点协议方案（`http` / `https`）；非法值回退 `http`。
      */
     @JvmStatic
     fun build(
@@ -51,12 +55,14 @@ object EgmClientPrompt {
         port: Int,
         path: String,
         token: String,
+        scheme: String = "http",
     ): String {
         val normalizedPath = if (path.startsWith("/")) path else "/$path"
+        val normalizedScheme = if (scheme.equals("https", ignoreCase = true)) "https" else "http"
         val endpoints = LinkedHashSet<String>()
         addrs.map { it.trim() }
             .filter { it.isNotEmpty() && hostOf(it) != "0.0.0.0" }
-            .forEach { endpoints.add(endpointFor(it, port, normalizedPath)) }
+            .forEach { endpoints.add(endpointFor(it, port, normalizedPath, normalizedScheme)) }
 
         val lines = mutableListOf<String>()
         lines.add(HEADER)
@@ -77,8 +83,8 @@ object EgmClientPrompt {
     private fun hostOf(raw: String): String =
         if (raw.count { it == ':' } == 1) raw.substringBefore(':') else raw
 
-    private fun endpointFor(raw: String, port: Int, normalizedPath: String): String {
+    private fun endpointFor(raw: String, port: Int, normalizedPath: String, scheme: String): String {
         val authority = if (raw.count { it == ':' } == 1) raw else "$raw:$port"
-        return "http://$authority$normalizedPath"
+        return "$scheme://$authority$normalizedPath"
     }
 }

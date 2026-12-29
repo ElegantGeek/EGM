@@ -102,6 +102,19 @@ class EgmClientPromptTest {
     }
 
     @Test
+    fun httpsSchemeEmitsHttpsEndpoints() {
+        val prompt = EgmClientPrompt.build(
+            addrs = listOf("192.168.1.5:39293"),
+            port = 39293,
+            path = "/mcp",
+            token = "egm_token",
+            scheme = "https",
+        )
+        assertTrue(prompt.contains("端点：https://192.168.1.5:39293/mcp"))
+        assertFalse(prompt.contains("http://"))
+    }
+
+    @Test
     fun buildServerRequiresRunningServer() {
         val server = EgmServer.Builder().apply { token = "egm_test" }.build()
         val ex = assertThrows(EgmException::class.java) { EgmClientPrompt.build(server) }

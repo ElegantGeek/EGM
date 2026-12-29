@@ -2,7 +2,8 @@
 //!
 //! 契约：
 //! - 跨边界仅 UTF-8 JSON 字符串 + 不透明 jlong 句柄；无 Kotlin/Java 对象跨边界泄漏。
-//! - 6 个导出符号：`Java_com_elegantgeek_egm_EgmNative_{create,registerTool,start,stop,status,destroy}`。
+//! - 导出符号：`Java_com_elegantgeek_egm_EgmNative_{create,registerTool,registerResource,
+//!   registerPrompt,notifyResourceUpdated,auditTail,start,stop,status,destroy}`。
 //! - 回调在 tokio 工作线程触发；native 线程附着 JVM，Kotlin 异常被捕获为 `Err(String)`，
 //!   由 egm-core 映射为原生 MCP `isError = true` 文本结果，不允许 panic/异常跨 FFI 逃逸。
 //! - 所有 FFI 入口 `catch_unwind`；句柄表防 double-destroy。
@@ -13,10 +14,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use egm_core::{
-    CallToolResult, ContentBlock, EgmServerBuilder, RunningServer, ToolHandler, ToolRegistration,
+    AuditEntry, CallToolResult, ContentBlock, EgmServerBuilder, PromptRegistration,
+    ResourceRegistration, RunningServer, SharedRegistry, ToolHandler, ToolRegistration,
 };
 use jni::objects::{JClass, JObject, JString, JValue};
-use jni::sys::{jlong, jstring};
+use jni::sys::{jint, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 use serde_json::{Value, json};
 
@@ -34,6 +36,9 @@ struct InstanceInner {
     builder: Option<EgmServerBuilder>,
     runtime: Option<Arc<tokio::runtime::Runtime>>,
     running: Option<RunningServer>,
+    /// 启动时从装配后的 [`EgmServer`](egm_core::EgmServer) 克隆的注册表句柄；
+    /// 用于运行期资源更新通知（`RunningServer` 本身不暴露注册表访问器）。
+    registry: Option<Arc<SharedRegistry>>,
     join: Option<tokio::task::JoinHandle<()>>,
     registered: Vec<String>,
     destroyed: bool,
@@ -205,6 +210,7 @@ fn create_impl(
             builder: Some(builder),
             runtime: None,
             running: None,
+            registry: None,
             join: None,
             registered: Vec::new(),
             destroyed: false,
@@ -220,6 +226,7 @@ struct ToolDescriptor {
     input_schema: Value,
     output_schema: Option<Value>,
     annotations: Option<Value>,
+    meta: Option<Value>,
 }
 
 fn parse_tool_descriptor(desc: &Value) -> Result<ToolDescriptor, String> {
@@ -244,6 +251,7 @@ fn parse_tool_descriptor(desc: &Value) -> Result<ToolDescriptor, String> {
         .unwrap_or_else(|| json!({ "type": "object" }));
     let output_schema = desc.get("outputSchema").filter(|v| !v.is_null()).cloned();
     let annotations = desc.get("annotations").filter(|v| !v.is_null()).cloned();
+    let meta = desc.get("meta").filter(|v| !v.is_null()).cloned();
     Ok(ToolDescriptor {
         name,
         title,
@@ -251,6 +259,82 @@ fn parse_tool_descriptor(desc: &Value) -> Result<ToolDescriptor, String> {
         input_schema,
         output_schema,
         annotations,
+        meta,
+    })
+}
+
+fn opt_str(desc: &Value, key: &str) -> Option<String> {
+    desc.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// 解析资源登记描述符：`{uri,name,title?,description?,mimeType?,content}`。
+fn parse_resource_descriptor(desc: &Value) -> Result<ResourceRegistration, String> {
+    let uri = desc
+        .get("uri")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("resource descriptor missing uri")?
+        .to_string();
+    let name = opt_str(desc, "name").unwrap_or_else(|| uri.clone());
+    let title = opt_str(desc, "title");
+    let description = opt_str(desc, "description");
+    let mime_type = opt_str(desc, "mimeType");
+    let content = desc
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    Ok(ResourceRegistration {
+        uri,
+        name,
+        title,
+        description,
+        mime_type,
+        content,
+    })
+}
+
+/// 解析提示登记描述符：`{name,title?,description?,arguments:[{...}],messages:[{role,text}]}`。
+fn parse_prompt_descriptor(desc: &Value) -> Result<PromptRegistration, String> {
+    let name = desc
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("prompt descriptor missing name")?
+        .to_string();
+    let title = opt_str(desc, "title");
+    let description = opt_str(desc, "description");
+    let arguments = desc
+        .get("arguments")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let messages = desc
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let role = m
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or("user")
+                        .to_string();
+                    let text = m.get("text").and_then(Value::as_str)?.to_string();
+                    Some((role, text))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(PromptRegistration {
+        name,
+        title,
+        description,
+        arguments,
+        messages,
     })
 }
 
@@ -266,6 +350,7 @@ fn register_tool_impl(env: &mut JNIEnv, handle: jlong, descriptor: JString) -> R
         input_schema,
         output_schema,
         annotations,
+        meta,
     } = parse_tool_descriptor(&desc)?;
 
     let weak = Arc::downgrade(&inst);
@@ -288,6 +373,8 @@ fn register_tool_impl(env: &mut JNIEnv, handle: jlong, descriptor: JString) -> R
         input_schema,
         output_schema,
         annotations,
+        meta,
+        context_handler: None,
         handler,
     };
 
@@ -300,8 +387,68 @@ fn register_tool_impl(env: &mut JNIEnv, handle: jlong, descriptor: JString) -> R
     Ok(())
 }
 
+/// 登记一个静态资源（须在 `start` 前调用，作用于装配器）。
+fn register_resource_impl(
+    env: &mut JNIEnv,
+    handle: jlong,
+    descriptor: JString,
+) -> Result<(), String> {
+    let inst = inst_from_handle(handle)?;
+    let desc_str: String = String::from(env.get_string(&descriptor).map_err(|e| e.to_string())?);
+    let desc: Value =
+        serde_json::from_str(&desc_str).map_err(|e| format!("descriptor json: {e}"))?;
+    let reg = parse_resource_descriptor(&desc)?;
+    let mut g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+    let builder = g.builder.as_mut().ok_or("instance already started")?;
+    builder.register_resource(reg);
+    Ok(())
+}
+
+/// 登记一个静态提示（须在 `start` 前调用，作用于装配器）。
+fn register_prompt_impl(
+    env: &mut JNIEnv,
+    handle: jlong,
+    descriptor: JString,
+) -> Result<(), String> {
+    let inst = inst_from_handle(handle)?;
+    let desc_str: String = String::from(env.get_string(&descriptor).map_err(|e| e.to_string())?);
+    let desc: Value =
+        serde_json::from_str(&desc_str).map_err(|e| format!("descriptor json: {e}"))?;
+    let reg = parse_prompt_descriptor(&desc)?;
+    let mut g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+    let builder = g.builder.as_mut().ok_or("instance already started")?;
+    builder.register_prompt(reg);
+    Ok(())
+}
+
+/// 运行期广播某资源已更新（`notifications/resources/updated`）；未启动时返回错误。
+fn notify_resource_updated_impl(inst: &Arc<Instance>, uri: String) -> Result<(), String> {
+    if uri.is_empty() {
+        return Err("resource uri must not be empty".to_string());
+    }
+    let registry = inst
+        .inner
+        .lock()
+        .map_err(|_| "lock poisoned".to_string())?
+        .registry
+        .clone()
+        .ok_or("instance not started; resource update notification requires a running server")?;
+    registry.notify_resource_updated(uri);
+    Ok(())
+}
+
+/// 读取最近 `limit` 条审计记录，序列化为 JSON 数组；未启动返回 `[]`。
+fn audit_tail_impl(inst: &Arc<Instance>, limit: jint) -> Result<String, String> {
+    let g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+    let entries: Vec<AuditEntry> = match &g.running {
+        Some(running) => running.audit_tail(limit.max(0) as usize),
+        None => Vec::new(),
+    };
+    serde_json::to_string(&entries).map_err(|e| e.to_string())
+}
+
 fn start_impl(inst: &Arc<Instance>) -> Result<(), String> {
-    let (server, builder_backup) = {
+    let (server, builder_backup, registry) = {
         let mut g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
         if g.destroyed {
             return Err("instance destroyed".to_string());
@@ -312,7 +459,9 @@ fn start_impl(inst: &Arc<Instance>) -> Result<(), String> {
         let builder = g.builder.take().ok_or("builder already consumed")?;
         let backup = builder.clone();
         let server = builder.build();
-        (server, backup)
+        // 注册表 Arc 共享：装配后克隆一份留在句柄内，供运行期资源更新通知使用。
+        let registry = server.registry().clone();
+        (server, backup, registry)
     };
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -392,6 +541,7 @@ fn start_impl(inst: &Arc<Instance>) -> Result<(), String> {
                 .take();
             if let Some(running) = running {
                 g.running = Some(running);
+                g.registry = Some(registry.clone());
                 return Ok(());
             }
             failure = Some("server did not become ready in time".to_string());
@@ -528,6 +678,97 @@ pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_registerTool(
             throw_new(&mut env, &e);
         }
     }));
+}
+
+/// 向指定实例登记一个静态资源描述符（JSON 字符串）；须在 `start` 之前调用。
+///
+/// # Safety
+/// `env` 必须有效；`handle` 必须是 `create` 返回且尚未 `destroy` 的存活句柄；
+/// `descriptor` 为当前帧内有效局部引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_registerResource(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    descriptor: JString,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Err(e) = register_resource_impl(&mut env, handle, descriptor) {
+            throw_new(&mut env, &e);
+        }
+    }));
+}
+
+/// 向指定实例登记一个静态提示描述符（JSON 字符串）；须在 `start` 之前调用。
+///
+/// # Safety
+/// `env` 必须有效；`handle` 必须是 `create` 返回且尚未 `destroy` 的存活句柄；
+/// `descriptor` 为当前帧内有效局部引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_registerPrompt(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    descriptor: JString,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Err(e) = register_prompt_impl(&mut env, handle, descriptor) {
+            throw_new(&mut env, &e);
+        }
+    }));
+}
+
+/// 运行期广播某资源已更新；未启动时抛 Java 异常。
+///
+/// # Safety
+/// `env` 必须有效；`handle` 必须是存活的有效句柄；`uri` 为当前帧内有效局部引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_notifyResourceUpdated(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    uri: JString,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let uri_str: String = match env.get_string(&uri) {
+            Ok(s) => String::from(s),
+            Err(e) => {
+                throw_new(&mut env, &format!("jni uri: {e}"));
+                return;
+            }
+        };
+        if let Err(e) = inst_from_handle(handle)
+            .map_err(|e| e.to_string())
+            .and_then(|i| notify_resource_updated_impl(&i, uri_str))
+        {
+            throw_new(&mut env, &e);
+        }
+    }));
+}
+
+/// 返回最近 `limit` 条审计记录的 JSON 数组字符串；未启动返回 `[]`。
+///
+/// # Safety
+/// `env` 必须有效；`handle` 必须是存活的有效句柄。返回字符串为新分配的局部引用，
+/// 由 JVM 在当前帧结束时回收。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_auditTail(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    limit: jint,
+) -> jstring {
+    let out = catch_unwind(AssertUnwindSafe(|| -> String {
+        match inst_from_handle(handle).and_then(|i| audit_tail_impl(&i, limit)) {
+            Ok(s) => s,
+            // 保持 JSON 数组契约：句柄无效/解析失败一律返回空数组，由 Kotlin 侧解析为空列表。
+            Err(_) => "[]".to_string(),
+        }
+    }))
+    .unwrap_or_else(|_| "[]".to_string());
+    env.new_string(out)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 /// 启动指定实例的 HTTP 服务；失败抛 Java 异常。
@@ -686,5 +927,86 @@ mod tests {
         let minimal = parse_tool_descriptor(&json!({"name": "minimal"})).unwrap();
         assert_eq!(minimal.input_schema, json!({"type": "object"}));
         assert_eq!(minimal.description, "");
+    }
+
+    #[test]
+    fn parse_tool_descriptor_carries_meta_when_present_and_null_when_absent() {
+        let with_meta = parse_tool_descriptor(&json!({
+            "name": "meta_tool",
+            "meta": {"egm/taskSupport": "optional"}
+        }))
+        .unwrap();
+        assert_eq!(with_meta.meta, Some(json!({"egm/taskSupport": "optional"})));
+
+        let null_meta = parse_tool_descriptor(&json!({
+            "name": "null_meta_tool",
+            "meta": null
+        }))
+        .unwrap();
+        assert_eq!(null_meta.meta, None);
+
+        let absent = parse_tool_descriptor(&json!({"name": "absent_meta_tool"})).unwrap();
+        assert_eq!(absent.meta, None);
+    }
+
+    #[test]
+    fn parse_resource_descriptor_maps_fields_and_requires_uri() {
+        assert!(parse_resource_descriptor(&json!({})).is_err());
+        assert!(parse_resource_descriptor(&json!({"uri": ""})).is_err());
+
+        let full = parse_resource_descriptor(&json!({
+            "uri": "resource://note/readme",
+            "name": "readme",
+            "title": "说明",
+            "description": "静态说明文本",
+            "mimeType": "text/markdown",
+            "content": "# Hello"
+        }))
+        .unwrap();
+        assert_eq!(full.uri, "resource://note/readme");
+        assert_eq!(full.name, "readme");
+        assert_eq!(full.title.as_deref(), Some("说明"));
+        assert_eq!(full.description.as_deref(), Some("静态说明文本"));
+        assert_eq!(full.mime_type.as_deref(), Some("text/markdown"));
+        assert_eq!(full.content, "# Hello");
+
+        let minimal = parse_resource_descriptor(&json!({"uri": "resource://x"})).unwrap();
+        assert_eq!(minimal.name, "resource://x");
+        assert_eq!(minimal.title, None);
+        assert_eq!(minimal.description, None);
+        assert_eq!(minimal.mime_type, None);
+        assert_eq!(minimal.content, "");
+    }
+
+    #[test]
+    fn parse_prompt_descriptor_maps_arguments_and_messages() {
+        assert!(parse_prompt_descriptor(&json!({})).is_err());
+
+        let full = parse_prompt_descriptor(&json!({
+            "name": "greet",
+            "title": "问候",
+            "description": "生成问候语",
+            "arguments": [
+                {"name": "name", "description": "用户名", "required": true}
+            ],
+            "messages": [
+                {"role": "user", "text": "你好，{name}"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(full.name, "greet");
+        assert_eq!(full.title.as_deref(), Some("问候"));
+        assert_eq!(full.description.as_deref(), Some("生成问候语"));
+        assert_eq!(full.arguments.len(), 1);
+        assert_eq!(full.arguments[0]["name"], "name");
+        assert_eq!(
+            full.messages,
+            vec![("user".to_string(), "你好，{name}".to_string())]
+        );
+
+        let minimal = parse_prompt_descriptor(&json!({"name": "plain"})).unwrap();
+        assert_eq!(minimal.title, None);
+        assert!(minimal.arguments.is_empty());
+        assert!(minimal.messages.is_empty());
     }
 }

@@ -49,4 +49,30 @@ class EgmToolListTest {
         assertTrue(EgmServer.Builder().listTools().isEmpty())
         assertTrue(EgmServer.Builder().build().listTools().isEmpty())
     }
+
+    @Test
+    fun toolInfoCarriesOutputSchemaAndMetaWhenPresentAndNullOtherwise() {
+        val holder = SchemaHolder()
+        val tools = EgmServer.Builder().addTool(holder).listTools()
+
+        val withSchema = tools.first { it.name == "schema_tool" }
+        assertEquals(mapOf("type" to "string"), withSchema.outputSchema)
+        assertEquals(mapOf("egm/taskSupport" to "optional"), withSchema.meta)
+
+        val plain = tools.first { it.name == "plain_tool" }
+        assertNull(plain.outputSchema)
+        assertNull(plain.meta)
+    }
+
+    class SchemaHolder {
+        @EgmTool(
+            name = "schema_tool",
+            outputSchema = """{"type":"string"}""",
+            meta = """{"egm/taskSupport":"optional"}""",
+        )
+        fun schemaTool(): String = "ok"
+
+        @EgmTool(name = "plain_tool")
+        fun plainTool(): String = "ok"
+    }
 }

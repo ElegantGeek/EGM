@@ -71,4 +71,119 @@ class EgmServerConfigJsonTest {
         }
         assertTrue("空列表应被拒绝", empty != null && empty.message.orEmpty().contains("不能为空"))
     }
+
+    @Test
+    fun new0100ConfigBlocksMapToExpectedJsonKeys() {
+        val builder = EgmServer.Builder().apply {
+            pageSize = 20
+            elicitationEnabled = false
+            loggingEnabled = false
+            idleTimeoutMs = 120_000
+            allowedOrigins = mutableListOf("https://example.com")
+            whitelistPaths = mutableListOf("/mcp")
+            rateLimitEnabled = true
+            rateLimitRps = 2.5
+            rateLimitBurst = 6
+            rateLimitPerToken = false
+            auditEnabled = true
+            auditCapacity = 32
+            taskPollIntervalMs = 250
+            taskTtlMs = 60_000
+            tlsEnabled = true
+            tlsCertPath = "/certs/cert.pem"
+            tlsKeyPath = "/certs/key.pem"
+            tlsClientCaPath = "/certs/ca.pem"
+            tlsClientAuth = "require"
+            jwtEnabled = true
+            jwtAlgorithm = "RS256"
+            jwtPublicKeyPem = "PEM"
+            jwtIssuer = "iss"
+            jwtAudience = "aud"
+            jwtScopeClaim = "roles"
+            jwtLeewaySecs = 60
+            principals = mutableListOf(EgmPrincipal("alice", "tok-alice", listOf("tools:*")))
+            oauthProtectedResource = EgmOAuthProtectedResource(
+                resource = "https://r",
+                authorizationServers = listOf("https://auth"),
+                scopesSupported = listOf("openid"),
+            )
+        }
+        val root = JSONObject(builder.build().buildConfigJson("tok"))
+
+        assertEquals(20, root.getJSONObject("pagination").getInt("pageSize"))
+        assertFalse(root.getJSONObject("elicitation").getBoolean("enabled"))
+        assertFalse(root.getJSONObject("logging").getBoolean("enabled"))
+        assertEquals(120_000, root.getJSONObject("session").getInt("idleTimeoutMs"))
+
+        val access = root.getJSONObject("access")
+        assertEquals(
+            listOf("https://example.com"),
+            access.getJSONArray("allowedOrigins").toPlainList(),
+        )
+        assertEquals(listOf("/mcp"), access.getJSONArray("whitelistPaths").toPlainList())
+
+        val rl = root.getJSONObject("rateLimit")
+        assertTrue(rl.getBoolean("enabled"))
+        assertEquals(2.5, rl.getDouble("requestsPerSecond"), 1e-9)
+        assertEquals(6, rl.getInt("burst"))
+        assertFalse(rl.getBoolean("perToken"))
+
+        val audit = root.getJSONObject("audit")
+        assertTrue(audit.getBoolean("enabled"))
+        assertEquals(32, audit.getInt("capacity"))
+
+        val tasks = root.getJSONObject("tasks")
+        assertEquals(250, tasks.getInt("pollIntervalMs"))
+        assertEquals(60_000, tasks.getInt("ttlMs"))
+
+        val tls = root.getJSONObject("tls")
+        assertTrue(tls.getBoolean("enabled"))
+        assertEquals("/certs/cert.pem", tls.getString("certPath"))
+        assertEquals("/certs/key.pem", tls.getString("keyPath"))
+        assertEquals("/certs/ca.pem", tls.getString("clientCaPath"))
+        assertEquals("require", tls.getString("clientAuth"))
+
+        val jwt = root.getJSONObject("auth").getJSONObject("jwt")
+        assertTrue(jwt.getBoolean("enabled"))
+        assertEquals("RS256", jwt.getString("algorithm"))
+        assertEquals("PEM", jwt.getString("publicKeyPem"))
+        assertEquals("iss", jwt.getString("issuer"))
+        assertEquals("aud", jwt.getString("audience"))
+        assertEquals("roles", jwt.getString("scopeClaim"))
+        assertEquals(60, jwt.getLong("leewaySecs"))
+
+        val principals = root.getJSONObject("auth").getJSONArray("principals")
+        assertEquals(1, principals.length())
+        val p0 = principals.getJSONObject(0)
+        assertEquals("alice", p0.getString("name"))
+        assertEquals("tok-alice", p0.getString("token"))
+        assertEquals(listOf("tools:*"), p0.getJSONArray("scopes").toPlainList())
+
+        val pr = root.getJSONObject("oauth").getJSONObject("protectedResource")
+        assertEquals("https://r", pr.getString("resource"))
+        assertEquals(listOf("https://auth"), pr.getJSONArray("authorizationServers").toPlainList())
+        assertEquals(listOf("openid"), pr.getJSONArray("scopesSupported").toPlainList())
+    }
+
+    @Test
+    fun defaultConfigOmitsNewOptionalBlocks() {
+        val root = JSONObject(EgmServer.Builder().build().buildConfigJson("tok"))
+        assertFalse(root.has("pagination"))
+        assertFalse(root.has("elicitation"))
+        assertFalse(root.has("logging"))
+        assertFalse(root.has("access"))
+        assertFalse(root.has("rateLimit"))
+        assertFalse(root.has("audit"))
+        assertFalse(root.has("tls"))
+        assertFalse(root.has("oauth"))
+        assertFalse(root.getJSONObject("auth").has("jwt"))
+        assertFalse(root.getJSONObject("auth").has("principals"))
+        // 既有键不回归
+        assertTrue(root.has("server"))
+        assertTrue(root.has("bind"))
+        assertTrue(root.has("network"))
+        assertTrue(root.has("auth"))
+        assertTrue(root.has("session"))
+        assertTrue(root.has("tasks"))
+    }
 }

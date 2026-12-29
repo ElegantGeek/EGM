@@ -31,6 +31,44 @@ class EgmStatusTest {
         assertTrue(st.addrs.isEmpty())
         assertEquals(null, st.path)
         assertTrue(st.tools.isEmpty())
+        // 0.10.0 新字段在旧 JSON 上向后兼容：null / false / null
+        assertEquals(null, st.scheme)
+        assertFalse(st.tls)
+        assertEquals(null, st.capabilities)
+        assertEquals(null, st.metrics)
+        assertEquals(null, st.audit)
+        assertEquals(null, st.security)
+    }
+
+    @Test
+    fun parses0100SchemeTlsAndNestedMaps() {
+        val raw = """{"status":"running","running":true,"scheme":"https","tls":true,
+            "capabilities":{"tools":true,"logging":true},
+            "metrics":{"requests":3,"errors":0},
+            "audit":{"enabled":true,"size":2},
+            "security":{"jwt":{"algorithm":"RS256"}},
+            "addr":"10.0.0.2","port":4000,"addrs":["10.0.0.2:4000"],"path":"/mcp","tools":["t"]}"""
+        val st = EgmStatus.fromJson(raw)
+        assertEquals("https", st.scheme)
+        assertTrue(st.tls)
+        assertEquals(mapOf("tools" to true, "logging" to true), st.capabilities)
+        assertEquals(mapOf("requests" to 3, "errors" to 0), st.metrics)
+        assertEquals(mapOf("enabled" to true, "size" to 2), st.audit)
+        assertEquals(mapOf("jwt" to mapOf("algorithm" to "RS256")), st.security)
+    }
+
+    @Test
+    fun httpsSchemeImpliesTlsEvenWithoutTlsFlag() {
+        val st = EgmStatus.fromJson("""{"status":"running","scheme":"https","addr":"10.0.0.2","port":4000}""")
+        assertEquals("https", st.scheme)
+        assertTrue(st.tls)
+    }
+
+    @Test
+    fun plainHttpSchemeKeepsTlsFalse() {
+        val st = EgmStatus.fromJson("""{"status":"running","scheme":"http","addr":"10.0.0.2","port":4000}""")
+        assertEquals("http", st.scheme)
+        assertFalse(st.tls)
     }
 
     @Test

@@ -11,18 +11,26 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::middleware;
+use axum::routing::get;
 use rmcp::ServiceExt;
 use rmcp::transport::StreamableHttpService;
 use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use serde_json::Value;
 
-use crate::config::{EgmConfig, EgmServerConfig, NetworkConfig};
+use crate::config::{
+    AuditConfig, EgmConfig, EgmServerConfig, JwtConfig, NetworkConfig, RateLimitConfig,
+    TasksConfig, TlsConfig,
+};
 use crate::handler::EgmHandler;
 use crate::host::{
-    AccessPolicy, AccessPolicyConfig, ConcurrencyGate, TokenVault, bind_http_listeners,
+    AccessPolicy, AccessPolicyConfig, AuditLog, ConcurrencyGate, PrincipalStore, RateLimiter,
+    ServerMetrics, TokenVault, bind_http_listeners, build_tls_acceptor,
 };
-use crate::layers::{AuthState, auth_layer, concurrency_layer, policy_layer};
+use crate::layers::{
+    AuthState, OAuthMetadataState, ObservabilityState, RateLimitState, audit_layer, auth_layer,
+    concurrency_layer, oauth_protected_resource, policy_layer, rate_limit_layer, rbac_layer,
+};
 use crate::registry::{
     CompletionRegistration, PromptRegistration, ResourceRegistration, ResourceTemplateRegistration,
     SharedRegistry, ToolRegistration,
@@ -173,6 +181,42 @@ impl EgmServerBuilder {
         self.registry.register_completion(reg);
     }
 
+    /// 列表分页大小（`0` = 不分页；默认 50；0.10.0）。
+    pub fn page_size(mut self, page_size: usize) -> Self {
+        self.config.pagination.page_size = page_size;
+        self
+    }
+
+    /// 任务扩展配置（0.10.0）。
+    pub fn tasks(mut self, tasks: TasksConfig) -> Self {
+        self.config.tasks = tasks;
+        self
+    }
+
+    /// 限流配置（0.10.0）。
+    pub fn rate_limit(mut self, rate_limit: RateLimitConfig) -> Self {
+        self.config.rate_limit = rate_limit;
+        self
+    }
+
+    /// 审计配置（0.10.0）。
+    pub fn audit(mut self, audit: AuditConfig) -> Self {
+        self.config.audit = audit;
+        self
+    }
+
+    /// JWT Bearer 校验配置（0.10.0）。
+    pub fn jwt(mut self, jwt: JwtConfig) -> Self {
+        self.config.jwt = jwt;
+        self
+    }
+
+    /// TLS / mTLS 配置（0.10.0）。
+    pub fn tls(mut self, tls: TlsConfig) -> Self {
+        self.config.tls = tls;
+        self
+    }
+
     /// 装配 [`EgmServer`]。
     pub fn build(self) -> EgmServer {
         EgmServer::from_config_inner(self.config, self.registry)
@@ -185,6 +229,8 @@ pub struct EgmServer {
     registry: Arc<SharedRegistry>,
     vault: Arc<TokenVault>,
     gate: Arc<ConcurrencyGate>,
+    metrics: Arc<ServerMetrics>,
+    audit: Arc<AuditLog>,
     handler: Arc<EgmHandler>,
     /// 实际生效的 Bearer token：显式配置，或留空时启动前自动生成 `egm_…`。
     token: String,
@@ -206,17 +252,23 @@ impl EgmServer {
             .unwrap_or_else(TokenVault::generate);
         let vault = TokenVault::from_static(token.clone());
         let gate = Arc::new(ConcurrencyGate::new(config.session.max_concurrent));
+        let metrics = Arc::new(ServerMetrics::new());
+        let audit = Arc::new(AuditLog::new(config.audit.clone()));
         let registry = Arc::new(registry);
         let handler = Arc::new(EgmHandler::new(
             Arc::new(config.clone()),
             registry.clone(),
             gate.clone(),
+            metrics.clone(),
+            audit.clone(),
         ));
         Self {
             config: Arc::new(config),
             registry,
             vault: Arc::new(vault),
             gate,
+            metrics,
+            audit,
             handler,
             token,
         }
@@ -258,10 +310,25 @@ impl EgmServer {
         self.handler.status_json()
     }
 
+    /// 运行指标 JSON（与 `status_json()["metrics"]` 同源）。
+    pub fn metrics_json(&self) -> Value {
+        self.handler.metrics_json()
+    }
+
+    /// 最近 `limit` 条审计记录（按时间正序，旧→新；未启用审计时为空）。
+    pub fn audit_tail(&self, limit: usize) -> Vec<crate::host::AuditEntry> {
+        self.audit.tail(limit)
+    }
+
     /// 以 stdio 传输运行，直到关闭。
     pub async fn serve_stdio(self) -> anyhow::Result<()> {
-        let peer = self.handler.serve(rmcp::transport::stdio()).await?;
+        // 后台通知任务：注册表变更/资源更新 → 已登记旧协议会话的 notifications。
+        let notify_handler = self.handler.clone();
+        let _notify_task = tokio::spawn(async move { notify_handler.run_notifier().await });
+        let serve_handler = self.handler.clone();
+        let peer = serve_handler.serve(rmcp::transport::stdio()).await?;
         peer.waiting().await?;
+        self.handler.shutdown();
         Ok(())
     }
 
@@ -286,6 +353,12 @@ impl EgmServer {
                 "anonymous access is not allowed since EGM 0.2.0: auth.enabled must be true and auth.allowAnonymous must be false (omit auth.token to auto-generate one)"
             );
         }
+        self.config.validate()?;
+        let tls_acceptor = if self.config.tls.enabled {
+            Some(build_tls_acceptor(&self.config.tls)?)
+        } else {
+            None
+        };
         let ips = self.config.resolve_listen_ips()?;
         let bound = bind_http_listeners(&ips, self.config.bind_port, 5).await?;
 
@@ -323,11 +396,31 @@ impl EgmServer {
         let service =
             StreamableHttpService::new(move || Ok(handler.clone()), session_manager, rmcp_config);
 
+        let observability = ObservabilityState {
+            metrics: self.metrics.clone(),
+            audit: self.audit.clone(),
+        };
+
+        // RBAC 静态主体（只存摘要；`auth.token` 由 TokenVault 校验并视为主体 default 全权）。
+        let mut principals = PrincipalStore::new();
+        for p in &self.config.principals {
+            principals.add_token(&p.name, &p.token, p.scopes.clone());
+        }
+        let resource_metadata_path = self
+            .config
+            .oauth
+            .protected_resource
+            .as_ref()
+            .map(|_| "/.well-known/oauth-protected-resource".to_string());
         let auth_state = AuthState {
             vault: self.vault.clone(),
             enabled: true,
             // 服务器装配路径永不开启匿名；字段保留仅为内部鉴权层单测。
             allow_anonymous: false,
+            principals: Arc::new(principals),
+            jwt: self.config.jwt.clone(),
+            resource_metadata_path,
+            observability: observability.clone(),
         };
         let policy_state = AccessPolicy::new(AccessPolicyConfig {
             whitelist_paths: self.config.access.whitelist_paths.clone(),
@@ -335,32 +428,75 @@ impl EgmServer {
             allowed_hosts,
         });
         let gate_state = self.gate.as_ref().clone();
+        let rate_limit_state = RateLimitState {
+            limiter: RateLimiter::new(self.config.rate_limit.clone()),
+            per_token: self.config.rate_limit_per_token,
+            config: self.config.rate_limit.clone(),
+            observability: observability.clone(),
+        };
 
-        // 层序（外 → 内）：访问策略（Host/路径/Origin）→ 鉴权 → 并发闸口 → rmcp 服务。
+        // 层序（外 → 内）：访问策略（Host/路径/Origin）→ 审计 → 鉴权 → RBAC → 限流 → 并发闸口 → rmcp 服务。
         // Host/Origin/路径校验先于鉴权，未通过者不消耗鉴权与并发配额。
-        let app = Router::new()
+        let mut app = Router::new()
             .fallback_service(service)
             .layer(middleware::from_fn_with_state(
                 gate_state,
                 concurrency_layer,
             ))
+            .layer(middleware::from_fn_with_state(
+                rate_limit_state,
+                rate_limit_layer,
+            ))
+            .layer(middleware::from_fn_with_state(
+                observability.clone(),
+                rbac_layer,
+            ))
             .layer(middleware::from_fn_with_state(auth_state, auth_layer))
+            .layer(middleware::from_fn_with_state(observability, audit_layer))
             .layer(middleware::from_fn_with_state(policy_state, policy_layer));
+        // OAuth 受保护资源元数据（RFC 9728）：不经过鉴权/RBAC/限流层。
+        if let Some(pr) = &self.config.oauth.protected_resource {
+            app = app.route(
+                "/.well-known/oauth-protected-resource",
+                get(oauth_protected_resource).with_state(OAuthMetadataState {
+                    resource: pr.resource.clone(),
+                    authorization_servers: pr.authorization_servers.clone(),
+                    scopes_supported: pr.scopes_supported.clone(),
+                }),
+            );
+        }
+
+        // 后台通知任务：注册表变更/资源更新 → 旧协议会话的 notifications。
+        let notify_handler = self.handler.clone();
+        let notify_task = tokio::spawn(async move { notify_handler.run_notifier().await });
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let mut tasks = Vec::with_capacity(bound.listeners.len());
         for (_, listener) in bound.listeners {
             let app = app.clone();
             let mut rx = shutdown_rx.clone();
+            let tls = tls_acceptor.clone();
             let task = tokio::spawn(async move {
-                let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
+                let shutdown = async move {
                     while !*rx.borrow() {
                         if rx.changed().await.is_err() {
                             break;
                         }
                     }
-                });
-                let _ = serve.await;
+                };
+                match tls {
+                    Some(acceptor) => {
+                        let tls_listener = TlsListener::new(listener, acceptor);
+                        let _ = axum::serve(tls_listener, app)
+                            .with_graceful_shutdown(shutdown)
+                            .await;
+                    }
+                    None => {
+                        let _ = axum::serve(listener, app)
+                            .with_graceful_shutdown(shutdown)
+                            .await;
+                    }
+                }
             });
             tasks.push(task);
         }
@@ -370,7 +506,42 @@ impl EgmServer {
             token: self.token.clone(),
             shutdown_tx: Some(shutdown_tx),
             tasks,
+            notify_task: Some(notify_task),
         })
+    }
+}
+
+/// 基于 tokio-rustls 的 axum `Listener`：accept 后完成 TLS 握手；握手失败（含客户端证书校验失败）
+/// 仅丢弃该连接，不中断监听循环。
+struct TlsListener {
+    inner: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+}
+
+impl TlsListener {
+    fn new(inner: tokio::net::TcpListener, acceptor: tokio_rustls::TlsAcceptor) -> Self {
+        Self { inner, acceptor }
+    }
+}
+
+impl axum::serve::Listener for TlsListener {
+    type Io = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            match self.inner.accept().await {
+                Ok((stream, addr)) => match self.acceptor.accept(stream).await {
+                    Ok(tls) => return (tls, addr),
+                    Err(_) => continue,
+                },
+                Err(_) => continue,
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.inner.local_addr()
     }
 }
 
@@ -380,6 +551,7 @@ pub struct RunningServer {
     token: String,
     shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    notify_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl RunningServer {
@@ -418,11 +590,25 @@ impl RunningServer {
         self.handler.status_json()
     }
 
-    /// 优雅关闭：通知全部 listener 停止接收并等待端口释放。
+    /// 运行指标 JSON（与 `status_json()["metrics"]` 同源）。
+    pub fn metrics_json(&self) -> Value {
+        self.handler.metrics_json()
+    }
+
+    /// 最近 `limit` 条审计记录（按时间正序，旧→新；未启用审计时为空）。
+    pub fn audit_tail(&self, limit: usize) -> Vec<crate::host::AuditEntry> {
+        self.handler.audit_tail(limit)
+    }
+
+    /// 优雅关闭：通知全部 listener 停止接收、关闭任务管理器并等待端口释放。
     pub async fn shutdown(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(true);
         }
+        if let Some(task) = self.notify_task.take() {
+            task.abort();
+        }
+        self.handler.shutdown();
         for task in self.tasks.drain(..) {
             let _ = task.await;
         }
@@ -433,10 +619,16 @@ impl RunningServer {
         let RunningServer {
             mut tasks,
             shutdown_tx,
+            handler,
+            notify_task,
             ..
         } = self;
         // 丢弃 watch 发送端 → 所有 listener 的 graceful shutdown 触发。
         drop(shutdown_tx);
+        if let Some(task) = notify_task {
+            task.abort();
+        }
+        handler.shutdown();
         for task in tasks.drain(..) {
             let _ = task.await;
         }
@@ -1067,6 +1259,8 @@ mod tests {
                 input_schema: serde_json::json!({"type": "object"}),
                 output_schema: None,
                 annotations: None,
+                meta: None,
+                context_handler: None,
                 handler,
             })
             .unwrap();

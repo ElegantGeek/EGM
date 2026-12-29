@@ -1,7 +1,8 @@
 # egm-host
 
 EGM 宿主基础件 crate：IPv4 多地址统一端口绑定、访问策略（Host / 路径 / Origin）、
-Bearer 令牌保险库、并发在途闸门。契约见 [`../docs/CORE-API.md`](../docs/CORE-API.md)。
+Bearer 令牌保险库、并发在途闸门、令牌桶限流、访问审计、RBAC 主体判定、JWT 校验、TLS 装配。
+契约见 [`../docs/CORE-API.md`](../docs/CORE-API.md)。
 
 ## 模块一览
 
@@ -11,6 +12,11 @@ Bearer 令牌保险库、并发在途闸门。契约见 [`../docs/CORE-API.md`](
 | `policy` | Host / 路径 / Origin 白名单评估；Host 校验在鉴权层之前，拒绝映射 403。 |
 | `token` | 高熵令牌生成、摘要存储、常量时间比对。 |
 | `concurrency` | tokio `Semaphore` 并发上限包装。 |
+| `ratelimit` | 每键令牌桶限流：连续按真实时间补充、超容量封顶、拒绝计数。 |
+| `audit` | 环形审计队列、JSONL 落盘、令牌指纹（只存 SHA-256 摘要）。 |
+| `rbac` | 主体作用域判定（全权 / 前缀通配 / 精确匹配）、令牌摘要存储、RPC 方法 → scope 映射。 |
+| `jwt` | HS256 / RS256 / ES256 JWT 校验（ring 实现）：签名、exp / nbf / iss / aud / scope 声明校验。 |
+| `tls` | rustls 服务端装配：证书链 / 私钥加载、客户端证书认证（None / Optional / Require）。 |
 
 ## 公共 API 摘要
 
@@ -23,12 +29,17 @@ Bearer 令牌保险库、并发在途闸门。契约见 [`../docs/CORE-API.md`](
 - 令牌：`TokenVault::from_static(token)` / `generate()` / `try_generate()` / `verify(&token)` / `digest_of(&token)` /
   `records()`；`TokenRecord`。`generate()` 优先 OS `getrandom`，其次 `/dev/urandom`，随机源全失败时 fail-closed panic（不以时间戳兜底）；`try_generate()` 返回 `Result<String, String>`。轮换 / 宽限相关路径为预留，当前静态 token 不轮换。
 - 并发：`ConcurrencyGate::new(max)`；`try_acquire()` / `max()` / `in_flight()`。`egm-core` 的 HTTP 并发层把 `OwnedSemaphorePermit` 绑定到响应体生命周期（覆盖工具真实执行期与 SSE 流）。
+- 限流：`RateLimiter::new(RateLimitConfig { enabled, requests_per_second, burst })`；`check(key)` 放行 / `Err(retry_after_ms)`；`enabled()` / `config()` / `rejected_total()`。`burst=0` 容量回退 `max(1, ceil(rps))`；是否按主体分桶由上层 `perToken` 开关决定。
+- 审计：`AuditLog::new(AuditConfig { enabled, capacity, persist_path })`；`record(entry)` 返回递增 `seq`；`tail(limit)` / `len()` / `capacity()` / `is_empty()` / `persist_to(path)`；`token_fingerprint(token)`（`sha256:` + SHA-256 前 12 位 hex）。`AuditEntry` 字段：`seq` / `tsMs` / `kind` / `outcome` / `status?` / `method?` / `path?` / `tool?` / `principal?` / `detail?` / `durationMs`。
+- RBAC：`Principal { name, scopes }` + `allows(scope)` / `has_full_access()`；`PrincipalStore::add_token / authenticate / len / is_empty / names`；`required_scope_for_rpc_method(method)`。
+- JWT：`JwtConfig { enabled, algorithm, secret, public_key_pem, issuer, audience, leeway_secs, scope_claim }`；`verify_jwt(token, &cfg, now_secs) -> Result<JwtClaims, String>`；`JwtAlgorithm::{Hs256, Rs256, Es256}`；`JwtClaims { subject, scopes }`。
+- TLS：`build_tls_acceptor(&TlsConfig { enabled, cert_path, key_path, client_ca_path, client_auth }) -> TlsAcceptor`；`ClientAuthMode::{None, Optional, Require}`。
 
 ## 快速上手
 
 ```toml
 [dependencies]
-egm-host = { path = "../egm-host", version = "0.9.0" }
+egm-host = { path = "../egm-host", version = "0.10.0" }
 tokio = { version = "1", features = ["net", "sync"] }
 ```
 
@@ -51,9 +62,9 @@ assert!(vault.verify("egm_local_token"));
 ## 边界
 
 - 纯 IPv4：不监听、不接受、不解析 IPv6 / 双栈 / 方括号地址 / 主机名。
-- 本 crate 仅提供上述端口、策略、令牌与并发基础件。
+- 本 crate 仅提供上述端口、策略、令牌、并发、限流、审计、RBAC、JWT 与 TLS 基础件。
 
 ## 版本与许可证
 
-版本 `0.9.0`；许可证 Apache-2.0。测试以 `cargo test -p egm-host` 与 `bash scripts/verify.sh`
+版本 `0.10.0`；许可证 Apache-2.0。测试以 `cargo test -p egm-host` 与 `bash scripts/verify.sh`
 实测为准。

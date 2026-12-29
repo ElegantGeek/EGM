@@ -12,6 +12,12 @@ import org.json.JSONObject
  * @property path MCP 端点路径；未上报为 null。
  * @property running 是否在运行。
  * @property tools 已注册工具名列表（以 native 返回为准）。
+ * @property scheme 协议方案（`http` / `https`）；旧版 JSON 缺失为 null。0.10.0 新增。
+ * @property tls 是否启用 TLS；旧版 JSON 缺失为 false。0.10.0 新增。
+ * @property capabilities 服务能力声明（tools/resources/prompts/logging/tasks/...）；缺失为 null。0.10.0 新增。
+ * @property metrics 运行指标快照；缺失为 null。0.10.0 新增。
+ * @property audit 审计队列状态（enabled/size/capacity）；缺失为 null。0.10.0 新增。
+ * @property security 安全配置快照（principals/rbac/jwt/tls/rateLimit/...）；缺失为 null。0.10.0 新增。
  * @property raw 原始状态 JSON 字符串，便于取未建模字段。
  */
 data class EgmStatus(
@@ -21,6 +27,12 @@ data class EgmStatus(
     val path: String?,
     val running: Boolean,
     val tools: List<String>,
+    val scheme: String? = null,
+    val tls: Boolean = false,
+    val capabilities: Map<String, Any?>? = null,
+    val metrics: Map<String, Any?>? = null,
+    val audit: Map<String, Any?>? = null,
+    val security: Map<String, Any?>? = null,
     val raw: String,
 ) {
     companion object {
@@ -40,6 +52,9 @@ data class EgmStatus(
                 List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
             } ?: addr?.let { a -> listOfNotNull(port?.let { "$a:$it" }) } ?: emptyList()
             val path = obj.optString("path").ifBlank { null }
+            val scheme = obj.optString("scheme").ifBlank { null }
+            // 顶层 tls 键可能缺失：scheme 为 https 时同样视为启用 TLS。
+            val tls = obj.optBoolean("tls", false) || scheme == "https"
             return EgmStatus(
                 addr = addr,
                 port = port,
@@ -47,6 +62,12 @@ data class EgmStatus(
                 path = path,
                 running = running,
                 tools = tools,
+                scheme = scheme,
+                tls = tls,
+                capabilities = obj.optJSONObject("capabilities")?.toPlainMap(),
+                metrics = obj.optJSONObject("metrics")?.toPlainMap(),
+                audit = obj.optJSONObject("audit")?.toPlainMap(),
+                security = obj.optJSONObject("security")?.toPlainMap(),
                 raw = json,
             )
         }

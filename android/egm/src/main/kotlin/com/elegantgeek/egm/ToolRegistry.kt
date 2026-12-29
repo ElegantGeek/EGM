@@ -14,6 +14,22 @@ internal class RegisteredTool(
     val params: List<ParamSpec>,
 )
 
+/** 单个已注册静态资源的反射信息。 */
+internal class RegisteredResource(
+    val holder: Any,
+    val method: Method,
+    val uri: String,
+    val descriptorJson: String,
+)
+
+/** 单个已注册静态提示的反射信息。 */
+internal class RegisteredPrompt(
+    val holder: Any,
+    val method: Method,
+    val promptName: String,
+    val descriptorJson: String,
+)
+
 /** 工具参数规格。 */
 internal class ParamSpec(
     val name: String,
@@ -23,32 +39,32 @@ internal class ParamSpec(
 )
 
 /**
- * 反射扫描持有类上的 [EgmTool] 方法，生成 descriptor JSON，并承担 JNI 回调到 Kotlin 方法的分发。
+ * 反射扫描持有类上的 [EgmTool] / [EgmResource] / [EgmPrompt] 方法，生成 descriptor JSON，
+ * 并承担 JNI 回调到 Kotlin 工具方法的分发。
  *
  * 生命周期与并发约定：
  * - 扫描（[scan]）只允许在装配期单线程完成；**注册期不可并发回调** [invoke]。
  * - 扫描完成后 [invoke] 可被 tokio 工作线程并发只读调用，工具方法实现需自行保证线程安全；需切主线程由实现自行派发。
  * - 仅支持普通阻塞方法；suspend 函数、vararg 参数在扫描期即报错。
+ * - 资源/提示内容在扫描阶段静态求值一次，不存在运行期回调；方法不得依赖工具调用参数或异步状态。
  */
 internal class ToolRegistry {
     private val tools = LinkedHashMap<String, RegisteredTool>()
+    private val resources = LinkedHashMap<String, RegisteredResource>()
+    private val prompts = LinkedHashMap<String, RegisteredPrompt>()
 
-    /** 扫描所有 holder；重名抛 [EgmException]。返回自身以链式调用。 */
+    /** 扫描所有 holder；工具/资源/提示重名抛 [EgmException]。返回自身以链式调用。 */
     fun scan(holders: List<Any>): ToolRegistry {
         for (holder in holders) {
             var cls: Class<*>? = holder.javaClass
             while (cls != null && cls != Any::class.java) {
                 for (m in cls.declaredMethods) {
-                    val ann = m.getAnnotation(EgmTool::class.java) ?: continue
-                    m.isAccessible = true
-                    val toolName = ann.name.ifBlank { m.name }
-                    if (tools.containsKey(toolName)) throw EgmException("duplicate tool: $toolName")
-                    if (m.kotlinFunction?.isSuspend == true) {
-                        throw EgmException("工具方法 '$toolName' 是 suspend 函数，SDK 不支持；请改为普通阻塞方法")
+                    when {
+                        m.getAnnotation(EgmTool::class.java) != null -> scanTool(holder, m)
+                        m.getAnnotation(EgmResource::class.java) != null -> scanResource(holder, m)
+                        m.getAnnotation(EgmPrompt::class.java) != null -> scanPrompt(holder, m)
+                        else -> continue
                     }
-                    val params = buildParamSpecs(m)
-                    val descriptor = buildDescriptor(toolName, ann, params)
-                    tools[toolName] = RegisteredTool(holder, m, toolName, descriptor, params)
                 }
                 cls = cls.superclass
             }
@@ -59,6 +75,14 @@ internal class ToolRegistry {
     /** 已注册工具的 descriptor JSON 列表（注册顺序即声明顺序）。 */
     val descriptors: List<String>
         get() = tools.values.map { it.descriptorJson }
+
+    /** 已注册静态资源的 descriptor JSON 列表（注册顺序即声明顺序）。 */
+    val resourceDescriptors: List<String>
+        get() = resources.values.map { it.descriptorJson }
+
+    /** 已注册静态提示的 descriptor JSON 列表（注册顺序即声明顺序）。 */
+    val promptDescriptors: List<String>
+        get() = prompts.values.map { it.descriptorJson }
 
     /** 已注册工具列表（声明顺序），供宿主展示/校验。 */
     fun toolInfos(): List<EgmToolInfo> = tools.values.map { infoFromDescriptor(it.descriptorJson) }
@@ -87,6 +111,112 @@ internal class ToolRegistry {
             throw EgmException("tool '${tool.toolName}' failed: ${cause.javaClass.name}: ${cause.message}", cause)
         }
         return serializeResult(result)
+    }
+
+    // ------------------------------------------------------------------ 扫描
+
+    private fun scanTool(holder: Any, m: Method) {
+        val ann = m.getAnnotation(EgmTool::class.java)
+        m.isAccessible = true
+        val toolName = ann.name.ifBlank { m.name }
+        if (tools.containsKey(toolName)) throw EgmException("duplicate tool: $toolName")
+        rejectSuspend(m, toolName)
+        val params = buildParamSpecs(m)
+        val descriptor = buildToolDescriptor(toolName, ann, params)
+        tools[toolName] = RegisteredTool(holder, m, toolName, descriptor, params)
+    }
+
+    private fun scanResource(holder: Any, m: Method) {
+        val ann = m.getAnnotation(EgmResource::class.java)
+        m.isAccessible = true
+        val uri = ann.uri.ifBlank { throw EgmException("resource method '${m.name}' 注解 uri 不能为空") }
+        if (resources.containsKey(uri)) throw EgmException("duplicate resource: $uri")
+        rejectSuspend(m, uri)
+        val paramTypes = m.parameterTypes
+        if (paramTypes.size > 1) {
+            throw EgmException("resource '$uri' 只支持无参或单个可选参数，实际 ${paramTypes.size} 个参数")
+        }
+        if (paramTypes.size == 1 && paramTypes[0].isPrimitive) {
+            throw EgmException("resource '$uri' 唯一参数必须是可空引用类型，不能是原始类型")
+        }
+        if (m.returnType != String::class.java) {
+            throw EgmException("resource '$uri' 返回值必须是 String，实际 ${m.returnType.simpleName}")
+        }
+        val content = invokeStaticString(holder, m, uri, paramTypes.size == 1)
+        val name = ann.name.ifBlank { uri }
+        val descriptor = JSONObject()
+            .put("uri", uri)
+            .put("name", name)
+            .put("title", ann.title)
+            .put("description", ann.description)
+            .put("mimeType", ann.mimeType)
+            .put("content", content)
+            .toString()
+        resources[uri] = RegisteredResource(holder, m, uri, descriptor)
+    }
+
+    private fun scanPrompt(holder: Any, m: Method) {
+        val ann = m.getAnnotation(EgmPrompt::class.java)
+        m.isAccessible = true
+        val promptName = ann.name.ifBlank { m.name }
+        if (prompts.containsKey(promptName)) throw EgmException("duplicate prompt: $promptName")
+        rejectSuspend(m, promptName)
+        val params = buildParamSpecs(m)
+        params.forEach { spec ->
+            if (spec.kClass != String::class.java && spec.kClass != java.lang.String::class.java) {
+                throw EgmException("prompt '$promptName' 参数 '${spec.name}' 必须是 String，实际 ${spec.kClass.simpleName}")
+            }
+        }
+        if (m.returnType != String::class.java) {
+            throw EgmException("prompt '$promptName' 返回值必须是 String，实际 ${m.returnType.simpleName}")
+        }
+        // 无参提示：扫描期静态求值，返回文本作为一条 user 消息；带参提示消息列表留空。
+        val messages = if (params.isEmpty()) {
+            val text = invokeStaticString(holder, m, promptName, false)
+            JSONArray().put(JSONObject().put("role", "user").put("text", text))
+        } else {
+            JSONArray()
+        }
+        val arguments = JSONArray()
+        params.forEach { spec ->
+            val arg = JSONObject().put("name", spec.name).put("required", spec.required)
+            if (spec.description.isNotBlank()) arg.put("description", spec.description)
+            arguments.put(arg)
+        }
+        val descriptor = JSONObject()
+            .put("name", promptName)
+            .put("title", ann.title)
+            .put("description", ann.description)
+            .put("arguments", arguments)
+            .put("messages", messages)
+            .toString()
+        prompts[promptName] = RegisteredPrompt(holder, m, promptName, descriptor)
+    }
+
+    private fun rejectSuspend(m: Method, label: String) {
+        if (m.kotlinFunction?.isSuspend == true) {
+            throw EgmException("'$label' 是 suspend 函数，SDK 不支持；请改为普通阻塞方法")
+        }
+    }
+
+    /** 静态求值无参/单可选参方法，返回 String；调用包装为 [EgmException]。 */
+    private fun invokeStaticString(
+        holder: Any,
+        m: Method,
+        label: String,
+        passNull: Boolean,
+    ): String {
+        val result = try {
+            if (passNull) m.invoke(holder, null) else m.invoke(holder)
+        } catch (e: java.lang.reflect.InvocationTargetException) {
+            val cause = e.cause ?: e
+            cause.printStackTrace()
+            throw EgmException("'$label' 静态求值失败: ${cause.javaClass.name}: ${cause.message}", cause)
+        } catch (e: ReflectiveOperationException) {
+            throw EgmException("'$label' 静态求值失败: ${e.javaClass.name}: ${e.message}", e)
+        }
+        return result as? String
+            ?: throw EgmException("'$label' 返回值必须是 String，实际 ${result?.javaClass?.simpleName ?: "null"}")
     }
 
     private fun buildParamSpecs(m: Method): List<ParamSpec> {
@@ -122,10 +252,12 @@ internal class ToolRegistry {
             destructive = annotations?.optBoolean("destructiveHint", false) ?: false,
             idempotent = annotations?.optBoolean("idempotentHint", false) ?: false,
             openWorld = annotations?.optBoolean("openWorldHint", false) ?: false,
+            outputSchema = obj.optJSONObject("outputSchema")?.toPlainMap(),
+            meta = obj.optJSONObject("meta")?.toPlainMap(),
         )
     }
 
-    private fun buildDescriptor(name: String, ann: EgmTool, params: List<ParamSpec>): String {
+    private fun buildToolDescriptor(name: String, ann: EgmTool, params: List<ParamSpec>): String {
         val props = JSONObject()
         val required = JSONArray()
         for (p in params) {
@@ -139,14 +271,51 @@ internal class ToolRegistry {
             .put("destructiveHint", ann.destructive)
             .put("idempotentHint", ann.idempotent)
             .put("openWorldHint", ann.openWorld)
+        val outputSchema = parseJsonAnnotation(ann.outputSchema, "outputSchema")
+        val meta = parseMetaAnnotation(ann.meta)
         return JSONObject()
             .put("name", name)
             .put("title", ann.title)
             .put("description", ann.description)
             .put("inputSchema", inputSchema)
-            .put("outputSchema", JSONObject.NULL)
+            .put("outputSchema", outputSchema)
             .put("annotations", annotations)
+            .put("meta", meta)
             .toString()
+    }
+
+    /** 解析注解上的 JSON 字符串；留空返回 [JSONObject.NULL]。outputSchema 允许任意 JSON。 */
+    private fun parseJsonAnnotation(raw: String, field: String): Any? {
+        val t = raw.trim()
+        if (t.isEmpty()) return JSONObject.NULL
+        return try {
+            JSONObject(t)
+        } catch (_: Throwable) {
+            try {
+                JSONArray(t)
+            } catch (_: Throwable) {
+                when (t) {
+                    "true" -> true
+                    "false" -> false
+                    "null" -> JSONObject.NULL
+                    else -> t.toDoubleOrNull() ?: t.toLongOrNull() ?: throw EgmException(
+                        "工具注解 $field 不是合法 JSON: $raw",
+                    )
+                }
+            }
+        }
+    }
+
+    /** 解析 meta 注解 JSON：必须是对象；留空返回 [JSONObject.NULL]。 */
+    private fun parseMetaAnnotation(raw: String): Any? {
+        val t = raw.trim()
+        if (t.isEmpty()) return JSONObject.NULL
+        val parsed = try {
+            JSONObject(t)
+        } catch (e: Throwable) {
+            throw EgmException("工具注解 meta 必须是 JSON 对象: $raw", e)
+        }
+        return parsed
     }
 
     private fun schemaFor(type: Class<*>): JSONObject = when (type) {
@@ -173,8 +342,8 @@ internal class ToolRegistry {
             Boolean::class.java, java.lang.Boolean::class.java ->
                 if (raw is Boolean) raw
                 else throw ClassCastException("expected Boolean, got ${raw.javaClass.simpleName}")
-            List::class.java -> (raw as JSONArray).toList()
-            Map::class.java -> (raw as JSONObject).toMap()
+            List::class.java -> (raw as JSONArray).toPlainList()
+            Map::class.java -> (raw as JSONObject).toPlainMap()
             else -> raw
         }
     }
@@ -191,9 +360,4 @@ internal class ToolRegistry {
         is JSONArray -> value.toString()
         else -> JSONObject.quote(value.toString())
     }
-
-    private fun JSONArray.toList(): List<Any?> = List(length()) { opt(it) }
-
-    private fun JSONObject.toMap(): Map<String, Any?> =
-        keys().asSequence().associateWith { opt(it) }
 }

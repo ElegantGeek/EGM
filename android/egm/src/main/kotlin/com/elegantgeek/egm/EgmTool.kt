@@ -12,6 +12,10 @@ package com.elegantgeek.egm
  * @property destructive 破坏性提示（annotations.destructiveHint）。
  * @property idempotent 幂等提示（annotations.idempotentHint）。
  * @property openWorld 开放世界提示（annotations.openWorldHint）。
+ * @property outputSchema 输出 JSON Schema 的 JSON 字符串（如 `{"type":"string"}`）；留空表示不声明。
+ *   0.10.0 新增。
+ * @property meta 工具扩展元数据的 JSON 对象字符串（如 `{"egm/taskSupport":"optional"}`）；留空表示不声明。
+ *   必须是 JSON 对象；扫描期解析失败抛 [EgmException]。0.10.0 新增。
  */
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.RUNTIME)
@@ -23,6 +27,55 @@ annotation class EgmTool(
     val destructive: Boolean = false,
     val idempotent: Boolean = false,
     val openWorld: Boolean = false,
+    val outputSchema: String = "",
+    val meta: String = "",
+)
+
+/**
+ * 标记一个 Kotlin/Java 方法为 EGM 静态资源。
+ *
+ * 方法在装配/启动扫描阶段被**静态求值**一次：返回值作为资源 content 写入描述符注册；
+ * 不存在运行期资源回调，方法内不得依赖工具调用参数或异步状态。
+ *
+ * 方法约束：
+ * - 无参，或仅有一个可选（可空）参数；
+ * - 返回值类型必须是 [String]；
+ * - 方法抛异常或返回非 String 时，扫描期抛 [EgmException]。
+ *
+ * @property uri 资源 URI（必填，同一服务器内唯一）。
+ * @property name 资源名；留空取 [uri]。
+ * @property title 人类可读标题（可空）。
+ * @property description 资源说明（可空）。
+ * @property mimeType 资源 MIME 类型，默认 `text/plain`。
+ */
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class EgmResource(
+    val uri: String,
+    val name: String = "",
+    val title: String = "",
+    val description: String = "",
+    val mimeType: String = "text/plain",
+)
+
+/**
+ * 标记一个 Kotlin/Java 方法为 EGM 静态提示模板。
+ *
+ * 方法约束：
+ * - 无参，或全部参数均为 [String]；参数名/必填性由反射推导为提示 arguments；
+ * - 返回值类型必须是 [String]；无参方法在扫描阶段静态求值，返回文本作为一条 `user` 消息；
+ *   带参方法的消息列表留空（模板由客户端按 arguments 填充）。
+ *
+ * @property name 提示名；留空取方法名。同一服务器内唯一。
+ * @property title 人类可读标题（可空）。
+ * @property description 提示说明（可空）。
+ */
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class EgmPrompt(
+    val name: String = "",
+    val title: String = "",
+    val description: String = "",
 )
 
 /**

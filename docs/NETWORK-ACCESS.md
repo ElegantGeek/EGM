@@ -1,6 +1,6 @@
 # 网络接入与访问控制（NETWORK-ACCESS）
 
-> 适用版本 0.9.0。纯 IPv4；只绑定 `network.addresses` 列出的具体 IPv4 地址（默认 `["127.0.0.1"]`，
+> 适用版本 0.10.0。纯 IPv4；只绑定 `network.addresses` 列出的具体 IPv4 地址（默认 `["127.0.0.1"]`，
 > 多选、去重保序）；强制 Bearer 鉴权。
 
 ## 1. 地址列表绑定
@@ -46,7 +46,7 @@
 - `{"network":{}}`：省略 `addresses` 时沿用默认 `["127.0.0.1"]`。
 - `{"network":{"addresses":[]}}` 或含非法项：报错。
 - 未配置 `network` 时可由 `bind.address` 推导：`""` / `127.0.0.1` / `localhost` → `["127.0.0.1"]`，
-  其他具体 IPv4 → `[该地址]`，非法项报错；非法/过期网络键返回明确错误并提示 `network.addresses`。
+  其他具体 IPv4 → `[该地址]`，非法项报错；非法 / 过期网络键返回明确错误并提示 `network.addresses`。
 
 ## 2. 强制 Bearer 鉴权
 
@@ -59,13 +59,66 @@
 - `session.maxConcurrent` 许可绑定响应体生命周期（含工具执行期与 SSE 流）；超限返回 503 `UNAVAILABLE`
   （`max_concurrent_reached`）；`status` 的 `concurrentRequests` 为真实在途计数。
 
+### RBAC 静态主体
+
+- 配置：`auth.principals=[{name,token,scopes}]`；`name` / `token` 必填、重名报错；`scopes` 缺省 `["*"]`。
+- 判定：`*` 全权；`tools:*` 为前缀通配（匹配 `tools:call` 等同前缀 scope）；其余精确匹配。
+- RPC 方法 → 必需 scope（公开方法如 `initialize` / `ping` / 通知类不要求 scope）：
+
+| 方法 | scope |
+| --- | --- |
+| `tools/call`、`tasks/get`、`tasks/update`、`tasks/cancel` | `tools:call` |
+| `tools/list` | `tools:list` |
+| `resources/read` | `resources:read` |
+| `resources/list`、`resources/templates/list`、`resources/subscribe`、`resources/unsubscribe` | `resources:list` |
+| `prompts/get` | `prompts:get` |
+| `prompts/list` | `prompts:list` |
+| `completion/complete` | `completion:complete` |
+
+- 无权限返回 HTTP 403，`egmCode: PERMISSION_DENIED`，`reason: scope_required:<scope>`。
+
+### JWT Bearer 校验
+
+- 配置：`auth.jwt{enabled,algorithm,secret,publicKeyPem,issuer,audience,leewaySecs,scopeClaim}`。
+- 算法：HS256（对称，需 `secret`）/ RS256 / ES256（需 `publicKeyPem`，SPKI PEM）；`leewaySecs` 默认 30，`scopeClaim` 默认 `scope`。
+- 校验签名、`exp` / `nbf` / `iss` / `aud` 与 scope；错误前缀：`jwt_malformed` / `jwt_unsupported_alg` /
+  `jwt_bad_signature` / `jwt_expired` / `jwt_not_yet_valid` / `jwt_bad_issuer` / `jwt_bad_audience` /
+  `jwt_missing_key` / `jwt_invalid_key`。
+
+### OAuth 受保护资源元数据
+
+- 配置：`oauth.protectedResource{resource,authorizationServers,scopesSupported}`；`resource` 必填、`authorizationServers` 非空。
+- 暴露 `GET /.well-known/oauth-protected-resource`（RFC 9728）；未认证 401 响应带
+  `WWW-Authenticate: Bearer resource_metadata="<path>"`。
+
+### TLS / mTLS
+
+- 配置：`tls{enabled,certPath,keyPath,clientCaPath,clientAuth}`；启用需 `certPath` + `keyPath`；
+  `clientAuth` ∈ `none` / `optional` / `require`，非 `none` 需 `clientCaPath`。
+- 状态 `scheme` 为 `https`；`capabilities.tls` / `mtls` 反映 TLS 与客户端证书校验是否启用。
+
+### 限流与审计
+
+- **限流**：`rateLimit{enabled,requestsPerSecond,burst,perToken}`；令牌桶，按主体指纹分桶（`perToken=true`，默认）或全局共享桶（`false`）；超限 429 + `Retry-After`，`egmCode: RATE_LIMITED`，`reason: retry_after_ms:<ms>`。
+- **审计**：`audit{enabled,capacity,persistPath}`；HTTP 级与工具级记录；主体仅存指纹 `sha256:<12hex>`；环形队列超容量丢最旧；`persistPath` 为 JSONL 追加落盘路径（写失败忽略，不 panic）；`audit_tail(limit)` 读取最近记录。
+
+### 应用错误码
+
+| 码 | `egmCode` | HTTP | 说明 |
+| --- | --- | --- | --- |
+| 10001 | `PERMISSION_DENIED` | 401 | 缺 / 无效 Bearer。 |
+| 10002 | `PERMISSION_DENIED` | 403 | RBAC 缺 scope 或策略拒绝。 |
+| 10003 | `UNAVAILABLE` | 503 | 并发已满（`max_concurrent_reached`）。 |
+| 10004 | `RATE_LIMITED` | 429 | 限流（附 `Retry-After`）。 |
+| 10005 | `PAYLOAD_TOO_LARGE` | 413 | body 过大（`body_too_large`）。 |
+
 ## 3. Host / 路径 / Origin 策略
 
 - **Host 白名单**：只由实际绑定的具体 IP 推导；仅当绑定地址包含 `127.0.0.1` 时额外允许 `localhost`。
   Host 校验在鉴权层之前（防 DNS rebinding）。
 - **Origin 白名单**：空表示不校验；配置后只允许列表内 Origin。
-- **路径白名单**：仅放行配置的 MCP 端点路径。
-- 层序（外 → 内）：访问策略（Host / 路径 / Origin）→ 鉴权 → 并发闸口 → 服务。
+- **路径白名单**：仅放行配置的 MCP 端点路径（默认 `/mcp`）。
+- 层序（外 → 内）：访问策略（Host / 路径 / Origin）→ 鉴权（Bearer / JWT / RBAC）→ 限流 → 并发闸口 → 服务。
 
 ## 4. 绑定与端口
 

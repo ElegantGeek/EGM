@@ -14,16 +14,13 @@
 //! let handler = Arc::new(|args: Value| -> ToolFuture {
 //!     Box::pin(async move { Ok(CallToolResult::structured(json!({ "echo": args }))) })
 //! });
-//! let reg = ToolRegistration {
-//!     name: "echo".into(),
-//!     title: None,
-//!     description: "echo the caller arguments".into(),
-//!     input_schema: json!({ "type": "object" }),
-//!     output_schema: None,
-//!     annotations: None,
+//! let reg = ToolRegistration::new(
+//!     "echo",
+//!     "echo the caller arguments",
+//!     json!({ "type": "object" }),
 //!     handler,
-//! };
-//! let mut builder = EgmServerBuilder::new("egm-embed", "0.9.0", "embedded MCP server")
+//! );
+//! let mut builder = EgmServerBuilder::new("egm-embed", "0.10.0", "embedded MCP server")
 //!     .bearer_token("egm_local_token");
 //! builder.register_tool(reg).unwrap();
 //! let _server = builder.build();
@@ -32,9 +29,11 @@
 //! ## 模块一览
 //!
 //! - [`config`]：全量运行配置与 JSON 解析；
-//! - [`registry`]：动态注册表（工具/资源/模板/提示/补全）；
-//! - [`host`]：TokenVault、AccessPolicy、ConcurrencyGate、空闲端口绑定；
-//! - [`handler`]：rmcp `ServerHandler` 协议适配；
+//! - [`registry`]：动态注册表（工具/资源/模板/提示/补全）与变更广播；
+//! - [`context`]：工具执行上下文（进度 / 取消 / 日志 / elicitation / sampling / roots / MRTR）；
+//! - [`metrics`]：运行指标（请求数、工具调用统计、限流/鉴权计数）；
+//! - [`host`]：TokenVault、AccessPolicy、ConcurrencyGate、RBAC / JWT / 限流 / 审计 / TLS；
+//! - [`handler`]：rmcp `ServerHandler` 协议适配（分页 / 任务 / 订阅 / 通知）；
 //! - [`server`]：构造器、启动与 [`RunningServer`] 句柄。
 //!
 //! 线程规则
@@ -45,22 +44,34 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+pub mod context;
 pub mod handler;
 pub mod host;
 pub mod layers;
+pub mod metrics;
 pub mod registry;
 pub mod server;
 
-pub use rmcp::model::{CallToolResult, ContentBlock};
+pub use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock};
 
 pub use config::{
-    AccessConfig, AuthConfig, EgmConfig, EgmServerConfig, NetworkConfig, Transport,
+    AccessConfig, AuditConfig, AuthConfig, ClientAuthMode, EgmConfig, EgmServerConfig,
+    JwtAlgorithm, JwtConfig, LoggingConfig, NetworkConfig, OAuthConfig, PaginationConfig,
+    PrincipalConfig, ProtectedResourceConfig, RateLimitConfig, TasksConfig, TlsConfig, Transport,
     normalize_bind_addresses, validate_bind_address,
 };
+pub use context::{
+    ContextToolFuture, ContextToolHandler, ToolContext, elicitation_request, input_required,
+    roots_request, sampling_request,
+};
 pub use handler::EgmHandler;
-pub use host::{AccessPolicy, AccessPolicyConfig, ConcurrencyGate, PolicyDeny, TokenVault};
+pub use host::{
+    AccessPolicy, AccessPolicyConfig, AuditEntry, ConcurrencyGate, PolicyDeny, Principal,
+    ServerMetrics, TokenVault, ToolOutcome,
+};
 pub use registry::{
-    CompletionRegistration, PromptRegistration, ResourceRegistration, ResourceTemplateRegistration,
-    SharedRegistry, ToolEntry, ToolFuture, ToolHandler, ToolInfo, ToolRegistration,
+    CompletionRegistration, PromptRegistration, RegistryChange, ResourceRegistration,
+    ResourceTemplateRegistration, SharedRegistry, ToolEntry, ToolFuture, ToolHandler, ToolInfo,
+    ToolRegistration,
 };
 pub use server::{EgmServer, EgmServerBuilder, RunningServer};

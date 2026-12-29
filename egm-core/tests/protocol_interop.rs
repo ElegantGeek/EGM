@@ -39,6 +39,8 @@ async fn setup() -> (RunningServer, u16) {
             input_schema: json!({ "type": "object" }),
             output_schema: None,
             annotations: None,
+            meta: None,
+            context_handler: None,
             handler: echo,
         })
         .unwrap();
@@ -50,6 +52,8 @@ async fn setup() -> (RunningServer, u16) {
             input_schema: json!({ "type": "object" }),
             output_schema: None,
             annotations: None,
+            meta: None,
+            context_handler: None,
             handler: failing,
         })
         .unwrap();

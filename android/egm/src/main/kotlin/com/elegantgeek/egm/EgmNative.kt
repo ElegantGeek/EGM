@@ -2,7 +2,8 @@ package com.elegantgeek.egm
 
 /**
  * JNI 桥面对象。符号契约：
- * `Java_com_elegantgeek_egm_EgmNative_{create,registerTool,start,stop,status,destroy}`。
+ * `Java_com_elegantgeek_egm_EgmNative_{create,registerTool,registerResource,registerPrompt,
+ * notifyResourceUpdated,auditTail,start,stop,status,destroy}`。
  *
  * 跨边界只传 UTF-8 JSON 字符串 + 不透明 jlong 句柄；无 Kotlin/Java 对象引用跨边界泄漏。
  */
@@ -17,6 +18,18 @@ internal object EgmNative {
 
     /** 注册工具描述（descriptorJson）。须在 start 之前调用。 */
     external fun registerTool(handle: Long, descriptorJson: String)
+
+    /** 注册静态资源描述（descriptorJson）。须在 start 之前调用。 */
+    external fun registerResource(handle: Long, descriptorJson: String)
+
+    /** 注册静态提示描述（descriptorJson）。须在 start 之前调用。 */
+    external fun registerPrompt(handle: Long, descriptorJson: String)
+
+    /** 运行期广播某资源已更新（notifications/resources/updated）；未启动时抛异常。 */
+    external fun notifyResourceUpdated(handle: Long, uri: String)
+
+    /** 最近 limit 条审计记录的 JSON 数组字符串；未启动返回 `[]`。 */
+    external fun auditTail(handle: Long, limit: Int): String
 
     /** 阻塞至监听就绪后返回；失败由 status 或 Java 异常报告。 */
     external fun start(handle: Long)

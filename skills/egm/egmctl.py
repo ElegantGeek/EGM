@@ -11,7 +11,7 @@
   build-android                 转调 android/gradlew 的测试/AAR/本地 maven 任务
   package                       转调 scripts/package-release.sh
   validate-addresses A... [--json]  校验/规范化 bindAddresses 列表
-  validate-config FILE|- [--json]   校验 EGM JSON 的 network.addresses / bind.address
+  validate-config FILE|- [--json]   校验 EGM JSON 的 network.addresses / bind.address 及 0.10.0 扩展键
 
 退出码：0 通过/成功 · 1 校验失败/脚本失败 · 2 用法错误或找不到 EGM 仓库
 """
@@ -42,7 +42,32 @@ REQUIRED_FILES = (
     "skills/egm/SKILL.md",
     "scripts/verify.sh",
     "scripts/package-release.sh",
+    ".github/workflows/ci.yml",
 ) + DOC_FILES
+
+# 0.10.0 协议兼容 / 健壮性模糊 / 多 ABI 互操作 / 端到端测试文件
+TEST_FILES = (
+    "egm-core/tests/protocol_compat.rs",
+    "egm-core/tests/robustness_fuzz.rs",
+    "egm-core/tests/protocol_interop.rs",
+    "egm-core/tests/features_e2e.rs",
+)
+
+# 0.10.0 能力摘要（供 info 输出；事实以源码为准）
+CAPABILITIES = (
+    "pagination",
+    "context-tools",
+    "notifications",
+    "legacy-subscriptions",
+    "tasks",
+    "rbac-principals",
+    "jwt",
+    "oauth-protected-resource",
+    "tls-mtls",
+    "rate-limit",
+    "audit",
+    "metrics",
+)
 
 
 def find_repo(explicit=None):
@@ -112,6 +137,7 @@ def cmd_info(args):
         "android_coord": f"com.elegantgeek.egm:egm:{sdk}",
         "artifacts": artifacts,
         "docs": list(DOC_FILES),
+        "capabilities": list(CAPABILITIES),
         "cli": str(Path(__file__).resolve()),
     }
     if args.json:
@@ -120,6 +146,7 @@ def cmd_info(args):
         print(f"EGM repo: {repo}")
         print(f"SDK: {sdk}  ({data['android_coord']})")
         print(f"skill: V{skill}")
+        print("capabilities: " + ", ".join(CAPABILITIES))
         print("artifacts: " + (", ".join(artifacts) if artifacts else "(dist/ 未生成)"))
         print("docs: " + ", ".join(DOC_FILES))
     return 0
@@ -134,6 +161,9 @@ def cmd_preflight(args):
     for f in REQUIRED_FILES:
         if not (repo / f).is_file():
             issues.append(f"缺少文件: {f}")
+    for f in TEST_FILES:
+        if not (repo / f).is_file():
+            issues.append(f"缺少测试文件: {f}")
     v = parse_versions(repo)
     cargo = v["cargo"]
     kotlin = v["kotlin_default"]
@@ -309,9 +339,168 @@ def cmd_validate_addresses(args):
     return 0
 
 
+def _is_number(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _check_bool(obj, key, path):
+    v = obj.get(key)
+    if v is not None and not isinstance(v, bool):
+        raise ValueError(f"{path}.{key} 必须是布尔值")
+    return v
+
+
+def _check_int(obj, key, path, minimum=None, maximum=None):
+    v = obj.get(key)
+    if v is None:
+        return None
+    if not isinstance(v, int) or isinstance(v, bool):
+        raise ValueError(f"{path}.{key} 必须是整数")
+    if minimum is not None and v < minimum:
+        raise ValueError(f"{path}.{key} 必须 >= {minimum}，实际 {v}")
+    if maximum is not None and v > maximum:
+        raise ValueError(f"{path}.{key} 必须 <= {maximum}，实际 {v}")
+    return v
+
+
+def _check_str(obj, key, path):
+    v = obj.get(key)
+    if v is not None and not isinstance(v, str):
+        raise ValueError(f"{path}.{key} 必须是字符串")
+    return v
+
+
+def _check_str_list(obj, key, path, nonempty=False):
+    v = obj.get(key)
+    if v is None:
+        return None
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise ValueError(f"{path}.{key} 必须是字符串数组")
+    if nonempty and not v:
+        raise ValueError(f"{path}.{key} 不能为空数组")
+    return v
+
+
+def _validate_pagination(p, path):
+    if not isinstance(p, dict):
+        raise ValueError(f"{path} 必须是对象")
+    _check_int(p, "pageSize", path, minimum=0)
+
+
+def _validate_tasks(p, path):
+    if not isinstance(p, dict):
+        raise ValueError(f"{path} 必须是对象")
+    _check_bool(p, "enabled", path)
+    _check_int(p, "pollIntervalMs", path, minimum=1)
+    _check_int(p, "ttlMs", path, minimum=1)
+
+
+def _validate_rate_limit(p, path):
+    if not isinstance(p, dict):
+        raise ValueError(f"{path} 必须是对象")
+    _check_bool(p, "enabled", path)
+    rps = p.get("requestsPerSecond")
+    if rps is not None and (not _is_number(rps) or rps < 0):
+        raise ValueError(f"{path}.requestsPerSecond 必须是有限非负数")
+    _check_int(p, "burst", path, minimum=0)
+    _check_bool(p, "perToken", path)
+
+
+def _validate_audit(p, path):
+    if not isinstance(p, dict):
+        raise ValueError(f"{path} 必须是对象")
+    _check_bool(p, "enabled", path)
+    capacity = _check_int(p, "capacity", path, minimum=1)
+    if capacity is not None and capacity < 1:
+        raise ValueError(f"{path}.capacity 必须 >= 1")
+    _check_str(p, "persistPath", path)
+
+
+def _validate_principals(principals, path):
+    if not isinstance(principals, list):
+        raise ValueError(f"{path} 必须是数组")
+    for i, item in enumerate(principals):
+        if not isinstance(item, dict):
+            raise ValueError(f"{path}[{i}] 必须是对象")
+        if not isinstance(item.get("name"), str) or not isinstance(item.get("token"), str):
+            raise ValueError(f"{path}[{i}] 必须包含字符串 name 与 token")
+        scopes = item.get("scopes")
+        if scopes is not None and (not isinstance(scopes, list) or not all(isinstance(x, str) for x in scopes)):
+            raise ValueError(f"{path}[{i}].scopes 必须是字符串数组")
+
+
+def _validate_jwt(p, path):
+    if not isinstance(p, dict):
+        raise ValueError(f"{path} 必须是对象")
+    _check_bool(p, "enabled", path)
+    alg = p.get("algorithm")
+    if alg is not None and alg not in ("HS256", "RS256", "ES256"):
+        raise ValueError(f"{path}.algorithm 必须是 HS256/RS256/ES256，实际 '{alg}'")
+    for k in ("secret", "publicKeyPem", "issuer", "audience", "scopeClaim"):
+        _check_str(p, k, path)
+    _check_int(p, "leewaySecs", path, minimum=0)
+
+
+def _validate_oauth(p, path):
+    if not isinstance(p, dict):
+        raise ValueError(f"{path} 必须是对象")
+    res = p.get("protectedResource")
+    if res is None:
+        return
+    if not isinstance(res, dict):
+        raise ValueError(f"{path}.protectedResource 必须是对象")
+    if not isinstance(res.get("resource"), str):
+        raise ValueError(f"{path}.protectedResource.resource 必须是字符串")
+    _check_str_list(res, "authorizationServers", f"{path}.protectedResource", nonempty=True)
+    _check_str_list(res, "scopesSupported", f"{path}.protectedResource")
+
+
+def _validate_tls(p, path):
+    if not isinstance(p, dict):
+        raise ValueError(f"{path} 必须是对象")
+    enabled = _check_bool(p, "enabled", path)
+    cert = _check_str(p, "certPath", path)
+    key = _check_str(p, "keyPath", path)
+    ca = _check_str(p, "clientCaPath", path)
+    client_auth = p.get("clientAuth")
+    if client_auth is not None and client_auth not in ("none", "optional", "require"):
+        raise ValueError(f"{path}.clientAuth 必须是 none/optional/require，实际 '{client_auth}'")
+    if enabled:
+        if not cert or not key:
+            raise ValueError(f"{path}.enabled 为 true 时必须提供 certPath 与 keyPath")
+        if client_auth is not None and client_auth != "none" and not ca:
+            raise ValueError(f"{path}.clientAuth={client_auth} 时必须提供 clientCaPath")
+
+
 def validate_config_obj(obj):
     if not isinstance(obj, dict):
         raise ValueError("配置 JSON 顶层必须是对象")
+
+    # 0.10.0 扩展键校验（未知顶层键按 config.rs 约定忽略）
+    if "pagination" in obj:
+        _validate_pagination(obj["pagination"], "pagination")
+    if "logging" in obj:
+        _check_bool(obj["logging"], "enabled", "logging")
+    if "elicitation" in obj:
+        _check_bool(obj["elicitation"], "enabled", "elicitation")
+    if "tasks" in obj:
+        _validate_tasks(obj["tasks"], "tasks")
+    if "rateLimit" in obj:
+        _validate_rate_limit(obj["rateLimit"], "rateLimit")
+    if "audit" in obj:
+        _validate_audit(obj["audit"], "audit")
+    auth = obj.get("auth")
+    if isinstance(auth, dict):
+        if "principals" in auth:
+            _validate_principals(auth["principals"], "auth.principals")
+        if "jwt" in auth:
+            _validate_jwt(auth["jwt"], "auth.jwt")
+    if "oauth" in obj:
+        _validate_oauth(obj["oauth"], "oauth")
+    if "tls" in obj:
+        _validate_tls(obj["tls"], "tls")
+
+    # 网络 / 绑定地址（既有校验）
     if "network" in obj:
         net = obj["network"]
         if not isinstance(net, dict):

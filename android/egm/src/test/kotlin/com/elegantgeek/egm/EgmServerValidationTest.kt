@@ -1,5 +1,6 @@
 package com.elegantgeek.egm
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -50,5 +51,56 @@ class EgmServerValidationTest {
         assertStartRejected({ bindAddresses = mutableListOf("localhost") }, "IPv4")
         assertStartRejected({ maxConcurrent = 0 }, "maxConcurrent")
         assertStartRejected({ shutdownTimeoutMs = 0 }, "shutdownTimeoutMs")
+    }
+
+    // ---- 0.10.0 新增校验 ----
+
+    @Test
+    fun startRejectsNegativePageSize() {
+        assertStartRejected({ pageSize = -1 }, "pageSize")
+    }
+
+    @Test
+    fun startRejectsNegativeRateLimitBurst() {
+        assertStartRejected({ rateLimitBurst = -1 }, "rateLimitBurst")
+    }
+
+    @Test
+    fun startRejectsNegativeAndNanRateLimitRps() {
+        assertStartRejected({ rateLimitRps = -1.0 }, "rateLimitRps")
+        assertStartRejected({ rateLimitRps = Double.NaN }, "rateLimitRps")
+    }
+
+    @Test
+    fun startRejectsZeroAuditCapacity() {
+        assertStartRejected({ auditCapacity = 0 }, "auditCapacity")
+    }
+
+    @Test
+    fun startRejectsZeroTaskPollIntervalAndTtl() {
+        assertStartRejected({ taskPollIntervalMs = 0 }, "taskPollIntervalMs")
+        assertStartRejected({ taskTtlMs = 0 }, "taskTtlMs")
+    }
+
+    @Test
+    fun startRejectsInvalidTlsClientAuth() {
+        assertStartRejected({ tlsClientAuth = "unknown" }, "tlsClientAuth")
+    }
+
+    @Test
+    fun startRejectsTlsEnabledWithoutCertAndKeyPaths() {
+        assertStartRejected({ tlsEnabled = true }, "tlsCertPath")
+        assertStartRejected({ tlsEnabled = true; tlsCertPath = "/certs/cert.pem" }, "tlsKeyPath")
+    }
+
+    @Test
+    fun startRejectsInvalidJwtAlgorithm() {
+        assertStartRejected({ jwtAlgorithm = "NOPE" }, "jwtAlgorithm")
+    }
+
+    @Test
+    fun auditTailReturnsEmptyBeforeStart() {
+        val server = EgmServer.Builder().build()
+        assertEquals(emptyList<Map<String, Any?>>(), server.auditTail(50))
     }
 }

@@ -22,19 +22,19 @@ for arg in "$@"; do
   esac
 done
 
-# ---------- 0.9.0 基线快照（2026-12-30：新增工具列表 API listTools/list_tools + 文档/ skill 清理） ----------
-VERSION="0.9.0"
+# ---------- 0.10.0 基线快照（2026-12-30：协议完整度 / 安全 / 可观测性 / Kotlin-Rust 对等） ----------
+VERSION="0.10.0"
 SKILL_VERSION="$(sed -n 's/^  version: "\(.*\)"/\1/p' skills/egm/SKILL.md | head -1)"
 [ -n "$SKILL_VERSION" ] || { echo "ERROR: 无法从 skills/egm/SKILL.md 读取 version" >&2; exit 2; }
-BASE_AAR_SIZE=2600516
-BASE_AAR_SHA="baa3d9021dc7872e18438bea48d55817359c896c83e979ab667639acfd7355e0"
-BASE_POM_SIZE=1087
-BASE_POM_SHA="80d84f221906f2b843fd57bdf7f356352ee63848972c8ef92425a1ea2777b06d"
-BASE_SO_SIZE=8820696
-BASE_SO_SHA="0361bf4918dc92b855e2a196de135d346a875d73dd51b47e251b04f02b9e696f"
-BASE_TESTS_UNIT_MIN=48
-BASE_DOCTEST_MIN=2
-BASE_JVM_TESTS_MIN=45
+BASE_AAR_SIZE=3770761
+BASE_AAR_SHA="34d4b271108c89b45d747e8dab4d940529bb9653b7bfa782780c88c9ab406caa"
+BASE_POM_SIZE=1088
+BASE_POM_SHA="72bec035b195e888a287a3efb925e0a5bcafb2507eaef254bbb34f11ca9c6882"
+BASE_SO_SIZE=12046800
+BASE_SO_SHA="05107c2cf68d2650f36d82ade68a6a38be4912365b47fcfeac4f9b45fc5930ab"
+BASE_TESTS_UNIT_MIN=116
+BASE_DOCTEST_MIN=3
+BASE_JVM_TESTS_MIN=68
 
 PASS=0
 FAIL=0
@@ -209,8 +209,8 @@ else
     [ "$elf_machine" = "AArch64" ] || { bad "$label .so Machine=$elf_machine（期望 AArch64）"; return 1; }
     [ "$elf_type" = "DYN" ]      || { bad "$label .so Type=$elf_type（期望 DYN）"; return 1; }
     symbols="$(nm -D --defined-only "$so" | grep -c 'Java_com_elegantgeek_egm_EgmNative_' || true)"
-    [ "$symbols" -eq 6 ] || { bad "$label .so JNI 符号数 $symbols ≠ 6"; return 1; }
-    ok "$label .so：$size B，ELF64 / AArch64 / DYN，6 个 JNI 符号导出"
+    [ "$symbols" -eq 10 ] || { bad "$label .so JNI 符号数 $symbols ≠ 10"; return 1; }
+    ok "$label .so：$size B，ELF64 / AArch64 / DYN，10 个 JNI 符号导出"
   }
 
   extract_so() {
@@ -220,7 +220,7 @@ else
   check_aar_classes() { # $1=classes.jar $2=label
     local jar="$1" label="$2" c missing=0
     unzip -Z1 "$jar" > "$TMP_DIR/classes.txt"
-    for c in EgmServer EgmServer\$Builder EgmNetworks EgmNetworkAddress EgmNetworkInterface EgmClientPrompt EgmStatus EgmToken EgmToolInfo ToolRegistry EgmTool EgmToolParam; do
+    for c in EgmServer EgmServer\$Builder EgmNetworks EgmNetworkAddress EgmNetworkInterface EgmClientPrompt EgmStatus EgmToken EgmToolInfo ToolRegistry EgmTool EgmToolParam EgmResource EgmPrompt EgmPrincipal EgmOAuthProtectedResource; do
       if grep -qx "com/elegantgeek/egm/$c.class" "$TMP_DIR/classes.txt"; then
         :
       else
@@ -247,6 +247,16 @@ else
       ok "$label EgmServer 含工具列表方法 listTools"
     else
       bad "$label EgmServer 缺工具列表方法 listTools"
+    fi
+    if unzip -p "$jar" com/elegantgeek/egm/EgmServer.class 2>/dev/null | grep -aq "auditTail"; then
+      ok "$label EgmServer 含 0.10.0 审计查询方法 auditTail"
+    else
+      bad "$label EgmServer 缺 0.10.0 审计查询方法 auditTail"
+    fi
+    if unzip -p "$jar" com/elegantgeek/egm/EgmToolInfo.class 2>/dev/null | grep -aq "getOutputSchema"; then
+      ok "$label EgmToolInfo 含 0.10.0 输出 schema 元数据 getOutputSchema"
+    else
+      bad "$label EgmToolInfo 缺 0.10.0 输出 schema 元数据 getOutputSchema"
     fi
   }
 
@@ -497,7 +507,7 @@ for f in "${REQUIRED_DOCS[@]}"; do
 done
 [ "$missing_docs" -eq 0 ] && ok "必需文档清单齐全（${#REQUIRED_DOCS[@]} 个）"
 
-LEGACY_RE='信封|nextActions|审计|middleware|中间件|三模式|分页|乐观锁|preview|EgmTargetProcess|MT-MCP|MT MCP|MT 管理器|docs/evidence|docs/review|interop/|M3-ANDROID|MIDDLEWARE-HOST|INTERFACES\.md|ENV-REPORT|SKILL-DEV|ACCEPTANCE\.md|REVIEW\.md|RELEASE\.md|\.egr-cloud\.json'
+LEGACY_RE='信封|nextActions|middleware|中间件|三模式|乐观锁|preview|EgmTargetProcess|MT-MCP|MT MCP|MT 管理器|docs/evidence|docs/review|interop/|M3-ANDROID|MIDDLEWARE-HOST|INTERFACES\.md|ENV-REPORT|SKILL-DEV|ACCEPTANCE\.md|REVIEW\.md|RELEASE\.md|\.egr-cloud\.json'
 LEGACY_HITS="$(grep -rnE "$LEGACY_RE" \
   README.md docs/*.md egm-core/README.md egm-host/README.md egm-jni/README.md \
   android/egm/README.md skills/egm/SKILL.md 2>/dev/null || true)"

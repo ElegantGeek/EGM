@@ -14,6 +14,10 @@ import org.json.JSONObject
  * @property destructive 破坏性提示（annotations.destructiveHint）。
  * @property idempotent 幂等提示（annotations.idempotentHint）。
  * @property openWorld 开放世界提示（annotations.openWorldHint）。
+ * @property outputSchema 输出 JSON Schema（任意 JSON 对象/数组；未设置时为 null）。
+ *   0.10.0 新增，带默认值以保持二进制/源码兼容。
+ * @property meta MCP `Tool._meta` 扩展元数据（对象；未设置时为 null）。
+ *   0.10.0 新增，带默认值以保持二进制/源码兼容。
  */
 data class EgmToolInfo(
     val name: String,
@@ -24,6 +28,8 @@ data class EgmToolInfo(
     val destructive: Boolean,
     val idempotent: Boolean,
     val openWorld: Boolean,
+    val outputSchema: Map<String, Any?>? = null,
+    val meta: Map<String, Any?>? = null,
 )
 
 internal fun JSONObject.toPlainMap(): Map<String, Any?> =
