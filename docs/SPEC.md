@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | 0.6.0（2026-12-28） |
+| 版本 | 0.7.0（2026-12-29） |
 | 定位 | 纯粹、通用的 Android / JVM / Rust **MCP Server SDK**（Streamable HTTP + stdio），无任何 UI |
 | 协议基线 | MCP 规范 2026-07-28，兼容 2025-11-25；JSON-RPC 2.0 |
 | 内核底座 | 官方 Rust SDK `rmcp` 3.x（server 侧），不自研协议 / Schema / 传输栈 |
@@ -29,7 +29,8 @@
 ## 2. 不提供的能力
 
 - 任何业务工具实现（文件管理、设备操作、领域数据等）。
-- 任何 UI / Compose 组件、页面、开关控件；启停开关与地址选择界面由宿主自行实现。
+- 任何 UI / Compose 组件、页面、开关控件；启停开关与地址选择界面由宿主自行实现。SDK 不提供单独的
+  `127.0.0.1` 回环开关或专用 API；宿主自行把 `EgmNetworks.list()` 展平成单一多选列表并实现全选 / 清空。
 - LLM 对话管理、agent 循环、模型调用后端。
 - 业务级封装或领域协议（错误码体系、列表批量协议、并发写入控制、两阶段提交等均由宿主自行设计）。
 - 进程判定、单例持有、保活与部署场景相关能力；这些由宿主应用自行实现。
@@ -55,7 +56,10 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 
 - 纯 IPv4；只绑定一组勾选的具体 IPv4 地址，默认 `["127.0.0.1"]`。
   - 地址列表多选、去重、保持顺序，**不自动叠加 `127.0.0.1`**；`127.0.0.1` 是可选列表中的
-    普通选项；空列表、`0.0.0.0`、IPv6、主机名、链路本地 / 组播 / 广播等非法项均报错。
+    普通选项（与其它地址同构，无回环专用字段 / 开关 / 入口）；空列表、`0.0.0.0`、IPv6、主机名、
+    链路本地 / 组播 / 广播等非法项均报错。
+  - 可选地址由 `EgmNetworks.list()` 枚举：按网卡 `EgmNetworkInterface` 分组，含 `lo` 的
+    `127.0.0.1`，全局按地址去重；枚举异常时回退为仅含 `127.0.0.1` 的安全列表。
   - 未列出的地址端口不开；0.6.0 已彻底移除 `0.0.0.0` 通配监听。
 - 强制 Bearer 鉴权：匿名、`auth.enabled=false`、`allowAnonymous=true` 均被拒绝；
   token 留空自动生成 `egm_` + base64url(32B)；状态 JSON 与日志不回显明文 token。
@@ -101,7 +105,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 
 - 验收以 `bash scripts/verify.sh` 实测为准（FAIL=0 为通过）；测试计数、产物大小与校验和
   以脚本输出为准，不写死在文档中。协议互操作验证并入 Rust 集成测试与 Android JVM 测试。
-- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.6.0.aar`、
-  `EGM-0.6.0-maven.zip`、`EGM-0.6.0-src.tar.gz`、`EGM-CHANGELOG-v0.6.0.md`、
-  `EGM-SHA256SUMS-v0.6.0.txt`。
+- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.7.0.aar`、
+  `EGM-0.7.0-maven.zip`、`EGM-0.7.0-src.tar.gz`、`EGM-CHANGELOG-v0.7.0.md`、
+  `EGM-SHA256SUMS-v0.7.0.txt`。
 - 真机连通与强制 token 真机链路以实测为准。

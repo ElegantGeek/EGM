@@ -175,7 +175,7 @@ pub struct EgmConfig {
     pub instructions: Option<String>,
     pub bind_port: u16,
     pub bind_path: String,
-    /// 网络接入配置：要绑定的具体 IPv4 地址列表（v0.6.0）。
+    /// 网络接入配置：要绑定的具体 IPv4 地址列表（v0.7.0）。
     pub network: NetworkConfig,
     pub auth: AuthConfig,
     pub access: AccessConfig,

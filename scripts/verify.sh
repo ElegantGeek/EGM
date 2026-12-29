@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# EGM（Elegant Geek MCP Server SDK）0.6.0 纯 SDK 验收脚本。
+# EGM（Elegant Geek MCP Server SDK）0.7.0 纯 SDK 验收脚本。
 # 步骤：Rust build / test（计数基线）/ doc / fmt+clippy / package；
 # Android AAR 与本地 maven（POM、校验和、metadata、AAR 公共类收敛、.so ELF/JNI 符号）；
 # Android JVM 测试结果；纯 SDK 发布集与 SHA-256 校验单；文档 / 版本 / skill 双副本一致性。
@@ -22,16 +22,16 @@ for arg in "$@"; do
   esac
 done
 
-# ---------- 0.6.0 基线快照（2026-12-28：移除 All/0.0.0.0，仅多选具体 IPv4 绑定） ----------
-VERSION="0.6.0"
+# ---------- 0.7.0 基线快照（2026-12-29：移除 EgmNetworkAddress.isLoopback，127.0.0.1 只是普通可选地址） ----------
+VERSION="0.7.0"
 SKILL_VERSION="$(sed -n 's/^  version: "\(.*\)"/\1/p' skills/egm/SKILL.md | head -1)"
 [ -n "$SKILL_VERSION" ] || { echo "ERROR: 无法从 skills/egm/SKILL.md 读取 version" >&2; exit 2; }
-BASE_AAR_SIZE=2596603
-BASE_AAR_SHA="ce12259fe6d85611f513f0d6b970ef62b4ab9dbc95c85683e91be4d76b719083"
+BASE_AAR_SIZE=2596195
+BASE_AAR_SHA="3f59cec9c6b7c6fa8324a4046300844d2b3a1b8b5404e8edda46995dad033b07"
 BASE_POM_SIZE=1087
-BASE_POM_SHA="7e613b863add76d4f46f2b11c9ea33a32832b77b79eb29eb1e85618688ee91d4"
-BASE_SO_SIZE=8820488
-BASE_SO_SHA="80693ad2b151ad259336bfe482e76c9f14c5b6556b4652e0ceaa60592b194bf7"
+BASE_POM_SHA="fd7081fd20afc601f71f89a73ebff6b639ce3499c4bcb757070a4a5a69b95aab"
+BASE_SO_SIZE=8820520
+BASE_SO_SHA="e3996dc0d29d16868e08de805c4e74736662df4c608599a8aff309d8dd32ec51"
 BASE_TESTS_UNIT_MIN=47
 BASE_DOCTEST_MIN=2
 BASE_JVM_TESTS_MIN=39
@@ -232,6 +232,11 @@ else
       bad "$label classes.jar 仍含已移除类型 EgmTargetProcess / EgmNetworkMode（0.6.0 已删除网络模式概念）"
     else
       ok "$label classes.jar 已收敛（无 EgmNetworkMode 网络模式概念与已移除辅助类型）"
+    fi
+    if unzip -p "$jar" com/elegantgeek/egm/EgmNetworkAddress.class 2>/dev/null | grep -aq "isLoopback"; then
+      bad "$label EgmNetworkAddress 仍含已移除的 isLoopback 字段（0.7.0 已删除回环专用展示标记）"
+    else
+      ok "$label EgmNetworkAddress 已无 isLoopback 回环专用字段"
     fi
   }
 
@@ -493,8 +498,8 @@ else
   echo "$LEGACY_HITS" | head -20
 fi
 
-# 0.6.0 已移除概念守卫：仅允许出现在迁移/移除/拒绝/报错语境（如 “0.6.0 已移除 …”“旧 network.mode 报迁移错误”）。
-REMOVED_API_RE='EgmNetworkMode|network\.mode|networkMode|selectedIps|listen_all|listen_selected|NetworkMode'
+# 已移除概念守卫（0.6.0 网络模式 / 0.7.0 isLoopback）：仅允许出现在迁移/移除/拒绝/报错语境（如 “0.6.0 已移除 …”“旧 network.mode 报迁移错误”）。
+REMOVED_API_RE='EgmNetworkMode|network\.mode|networkMode|selectedIps|listen_all|listen_selected|NetworkMode|isLoopback'
 REMOVED_ALLOW_RE='已移除|已删除|移除|迁移|不再|废弃|拒绝|报错|拒绝|旧|历史|无模式|removed|renamed'
 REMOVED_HITS="$(grep -rnE "$REMOVED_API_RE" \
   README.md docs/*.md egm-core/README.md egm-host/README.md egm-jni/README.md \

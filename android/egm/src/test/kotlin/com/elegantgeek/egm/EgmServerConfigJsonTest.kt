@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * [EgmServer.buildConfigJson] 网络配置序列化回归测试（0.6.0：`network.addresses` 具体 IPv4 列表）。
+ * [EgmServer.buildConfigJson] 网络配置序列化回归测试（`network.addresses` 具体 IPv4 列表）。
  *
  * Android 系统 `org.json` 的 `JSONObject.put(String, Object)` 对 Kotlin/Java List 会调用
  * `List.toString()`，把数组变成字符串而非 JSON 数组；本地 JVM 的 `org.json` 不暴露该差异，

@@ -5,12 +5,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** [EgmStatus.fromJson] 字段契约独立单测（含 running/status 双口径、addrs 回退；0.6.0 无 mode）。 */
+/** [EgmStatus.fromJson] 字段契约独立单测（含 running/status 双口径、addrs 回退；无 mode）。 */
 class EgmStatusTest {
 
     @Test
     fun runningStatusParsesCoreFields() {
-        val raw = """{"status":"running","running":true,"name":"t","version":"0.6.0","transport":"streamable-http","addr":"127.0.0.1","port":39293,"addrs":["127.0.0.1:39293","192.168.1.5:39293"],"path":"/mcp","tools":["echo"],"concurrentRequests":0}"""
+        val raw = """{"status":"running","running":true,"name":"t","version":"0.7.0","transport":"streamable-http","addr":"127.0.0.1","port":39293,"addrs":["127.0.0.1:39293","192.168.1.5:39293"],"path":"/mcp","tools":["echo"],"concurrentRequests":0}"""
         val st = EgmStatus.fromJson(raw)
         assertTrue(st.running)
         assertEquals("127.0.0.1", st.addr)

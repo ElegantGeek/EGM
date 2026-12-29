@@ -12,6 +12,65 @@
 - **`egm` skill 收窄为只负责 EGM 服务端 SDK**（V1.7.1 → V1.8.0）：移除 MCP 接入/连接、MCP 客户端/探针配置、端口校验与端口档案 `~/.egm/mcp-ports.md` 职责与坑表；这些通用能力拆分到新 skill `mcp-link`（V1.0.0，端口档案迁至 `~/.mcp/mcp-ports.md`）。
 - `egm` 遇 MCP 接入/客户端/探针/端口治理需求时指引到 `mcp-link`；双副本同步，`egs-lint` PASS。
 
+## 0.7.0 (2026-12-29)
+
+> **纯 SDK 只暴露「多选具体 IPv4 地址列表」，不把 `127.0.0.1` 特殊化**：删除
+> `EgmNetworkAddress.isLoopback` 公共字段（breaking）；`127.0.0.1` 只是可选地址列表里的普通一项，
+> 不存在任何回环专用字段 / 开关 / 入口 / 标记。SDK 只提供「可选 IPv4 列表 + 选中地址校验 / 绑定」；
+> 宿主自行把 `EgmNetworks.list()` 展平成单一多选列表，并实现全选 / 清空等列表操作；SDK 不提供 UI。
+
+### Breaking
+
+- **Kotlin `EgmNetworkAddress` 移除公共 `isLoopback` 字段**：构造签名改为
+  `EgmNetworkAddress(address: String, interfaceName: String, displayName: String)`；保留
+  `address` / `interfaceName` / `displayName` 与 `endpoint(port, path)`。数据类失去
+  `isLoopback` 属性，外部解构 / `copy(... isLoopback = ...)` / 读 `isLoopback` 需迁移（见下）。
+
+### Changed
+
+- **网络口径（单一多选地址范围，纯 SDK 无 UI）**：
+  - SDK 只提供「可选 IPv4 列表（`EgmNetworks.list()`）+ 选中地址的校验 / 绑定
+    （`EgmServer.Builder.bindAddresses`，默认 `["127.0.0.1"]`，多选、去重保序、空列表报错、拒绝
+    `0.0.0.0`）」。`127.0.0.1` 与其它地址同构，无回环专用字段 / 开关 / 入口 / 标记。
+  - 宿主自行把 `EgmNetworks.list()` 展平成单一多选列表，并由宿主实现「全选 / 清空」等列表操作；
+    SDK 不提供 UI，也不提供单独的 `127.0.0.1` 回环开关或专用 API。
+  - `EgmNetworks.list()` 行为不变：包含 `lo` 的 `127.0.0.1`、只枚举 up 接口的具体 IPv4（含局域网 /
+    VPN / `tailscale0` / `tun0` / easytier 虚拟网卡）、按地址去重、过滤 `0.0.0.0` / 链路本地 / 组播 /
+    广播、异常回退含 `127.0.0.1` 的列表；`EgmNetworkInterface` 分组保留。`validateIpLiteral` 规则不变。
+  - `EgmServer.Builder.bindAddresses` 模型、JSON `network.addresses`、`status`（无 `mode`、`addrs`
+    只输出实际绑定具体 IP）、Host / Origin 白名单推导、`EgmClientPrompt` 行为均不变（`0.6.0` 既有权重）。
+- **测试**：`EgmNetworksTest` 不再依赖 `isLoopback`，改为断言 `127.0.0.1` 出现在普通地址列表中、
+  三项构造与列表项等价、反射确认 `EgmNetworkAddress` 无含 `loopback` 的字段；`EgmNetworks` 枚举与校验
+  单测保持；Android JVM 测试与 JVM 冒烟中的版本夹具同步 `0.7.0`。
+- **版本与同步**：SDK 升 `0.7.0`（Rust workspace 三 crate、AAR / POM 坐标、本地 maven 仅保留 `0.7.0`、
+  README / docs / 各 crate README / 脚本与基线同步）；`egm` skill 对齐 `0.7.0` 事实并升 `V2.0.1`
+  （双副本同步，`egs-lint` PASS）。
+- 版本口径：Rust workspace 全部 crate（`egm-core` / `egm-host` / `egm-jni`）`0.7.0`；Android AAR 坐标
+  `com.elegantgeek.egm:egm:0.7.0`；`EgmServer.Builder.version` 默认 `0.7.0`；`egm` skill `V2.0.1`。
+- 本地 maven 只保留 `0.7.0`（删除 `0.6.0` 目录并重写 metadata / 校验和），零历史版本残留。
+
+### 迁移（0.6.0 → 0.7.0）
+
+- Kotlin `EgmNetworkAddress("127.0.0.1", "lo", "lo", isLoopback = true)` →
+  `EgmNetworkAddress("127.0.0.1", "lo", "lo")`；需要展示/区分时由宿主按地址自行判断（如
+  `address == "127.0.0.1"` 或 `address.startsWith("127.")`），SDK 不再提供该标记。
+- 宿主如曾把 `127.0.0.1` 单独做成「监听回环」开关 → 改为把 `EgmNetworks.list()` 展平成单一多选列表，
+  由宿主实现全选 / 清空；`127.0.0.1` 只是列表里的普通一项。
+- Rust / JSON / `EgmServer` / `EgmStatus` / `EgmClientPrompt` / `EgmNetworks.list()` API 与 0.6.0 一致，
+  无需改动。
+
+### 发布资产（0.7.0）
+
+完成 Rust 与 Android 构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
+
+- `EGM-0.7.0.aar`
+- `EGM-0.7.0-maven.zip`
+- `EGM-0.7.0-src.tar.gz`
+- `EGM-CHANGELOG-v0.7.0.md`
+- `EGM-SHA256SUMS-v0.7.0.txt`
+
+验收命令：`bash scripts/verify.sh`（纯 SDK 全量验收，FAIL=0 为通过）。
+
 ## 0.6.0 (2026-12-28)
 
 > **彻底移除 All / `0.0.0.0` 网络模式**：只保留「多选具体 IPv4 地址列表」绑定（默认 `["127.0.0.1"]`）。

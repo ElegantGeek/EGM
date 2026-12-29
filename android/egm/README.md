@@ -9,12 +9,12 @@ EGM 是面向 Android 的通用 MCP SDK。本模块是 Kotlin 宿主门面 AAR�
 ```kotlin
 // 发布坐标
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.6.0")
+    implementation("com.elegantgeek.egm:egm:0.7.0")
 }
 
 // 或直接引用 AAR
 dependencies {
-    implementation(files("libs/egm-0.6.0.aar"))
+    implementation(files("libs/egm-0.7.0.aar"))
 }
 ```
 
@@ -53,9 +53,9 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 | 类型 | 说明 |
 | --- | --- |
 | `EgmServer` | 门面：`start()` / `stop()` / `status()` / `destroy()`；只读属性 `isRunning` / `bearerToken` / `port` / `addr` / `addrs` / `path` / `bindAddresses`。 |
-| `EgmServer.Builder` | `name` / `version`（默认 `0.6.0`）/ `instructions` / `token` / `bindAddresses`（默认 `mutableListOf("127.0.0.1")`）/ `port` / `path` / `taskEnabled` / `maxConcurrent` / `shutdownTimeoutMs`；`addTool(vararg)` / `addTools(List)` / `build()`。 |
-| `EgmNetworkAddress` / `EgmNetworkInterface` | 可选 IPv4 地址与网卡描述；`endpoint(port, path)` 拼接端点。 |
-| `EgmNetworks` | 统一入口 `list()`（全部可选 IPv4，含 `127.0.0.1` 且不重复）/ `validateIpLiteral(raw)`；不再提供独立回环 / 全量平铺入口。 |
+| `EgmServer.Builder` | `name` / `version`（默认 `0.7.0`）/ `instructions` / `token` / `bindAddresses`（默认 `mutableListOf("127.0.0.1")`）/ `port` / `path` / `taskEnabled` / `maxConcurrent` / `shutdownTimeoutMs`；`addTool(vararg)` / `addTools(List)` / `build()`。 |
+| `EgmNetworkAddress` / `EgmNetworkInterface` | 可选 IPv4 地址与网卡描述；`endpoint(port, path)` 拼接端点。`127.0.0.1` 只是列表里的普通一项，无回环专用字段 / 开关 / 入口。 |
+| `EgmNetworks` | 统一入口 `list()`（按网卡分组，全部可选 IPv4，含 `127.0.0.1` 且全局去重；枚举异常回退仅含 `127.0.0.1`）/ `validateIpLiteral(raw)`；宿主自行展平 `list()` 为单一多选列表并实现全选 / 清空；不再提供独立回环 / 全量平铺入口。 |
 | `EgmClientPrompt` | 极简 AI 接入提示词：`build(server)` 与纯函数 `build(addrs: List<String>, port: Int, path: String, token: String)`；仅输出固定头 + 端点 + 单独一行 `端口：<port>` + Authorization，`0.0.0.0` 条目防御性过滤。 |
 | `EgmToken` | `generate()` 生成 `egm_` + base64url(32B)；`mask(token)` 展示脱敏。 |
 | `EgmStatus` | `addr` / `port` / `addrs` / `path` / `running` / `tools` / `raw`；`addrs` 为实际绑定的具体 IPv4 `ip:port`，`addr` 为首地址；`EgmStatus.fromJson(String)`。 |

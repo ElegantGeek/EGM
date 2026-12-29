@@ -1,6 +1,6 @@
 # Android 层（Kotlin AAR）说明
 
-> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.6.0`。本文描述对外公共 API、
+> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.7.0`。本文描述对外公共 API、
 > 引用方式与 JNI 契约。内部类型（`EgmNative` / 回调 / 注册表实现 / Base64 工具）不对外暴露。
 > SDK 为纯 SDK：**无任何 UI / Compose 组件**，启停与地址选择界面由宿主自行实现。
 
@@ -17,12 +17,12 @@
 ```kotlin
 // 发布坐标
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.6.0")
+    implementation("com.elegantgeek.egm:egm:0.7.0")
 }
 
 // 或直接引用本地 AAR
 dependencies {
-    implementation(files("libs/egm-0.6.0.aar"))
+    implementation(files("libs/egm-0.7.0.aar"))
 }
 ```
 
@@ -70,7 +70,7 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 | 属性 | 说明 |
 | --- | --- |
 | `name` | MCP 实现名称（`serverInfo.name`），默认 `egm-android`。 |
-| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.6.0`。 |
+| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.7.0`。 |
 | `instructions` | 发给客户端的使用说明，可空。 |
 | `token` | 静态 Bearer token；留空则启动时自动生成 `egm_` + Base64Url(32B)。强制 Bearer，不允许匿名。 |
 | `bindAddresses` | 要绑定的具体 IPv4 地址列表（`MutableList<String>`），默认 `mutableListOf("127.0.0.1")`；多选、去重、保持顺序（去重与校验在 `build()`/`start()`/配置序列化阶段生效），不自动叠加回环。 |
@@ -93,13 +93,16 @@ IPv6、主机名、链路本地 / 组播 / 广播等非法项均抛 `EgmExceptio
   校验拒绝 `0.0.0.0`、IPv6（`::1`、`fe80::1`、`2001:db8::1`）、方括号（`[::1]`）、主机名
   （`localhost`、`example.com`）、非法 IPv4、链路本地 `169.254.0.0/16`、组播 `224.0.0.0/4`、
   广播 `255.255.255.255`。
-- `EgmNetworkAddress(address, interfaceName, displayName, isLoopback)`：`endpoint(port, path)`
-  拼接可访问端点 URL；`isLoopback` 仅作展示标记。
-- `EgmNetworkInterface(name, displayName, addresses)`：一张网卡及其可选 IPv4 地址。
-- `EgmNetworks`：统一入口 `list()` 返回全部可选 IPv4 地址（含本机 `127.0.0.1`，按地址去重、
-  不重复；枚举异常时至少返回 `127.0.0.1`），`validateIpLiteral(raw)` 做严格 IPv4 校验；
-  不再提供 `loopback()` / `allAddresses()` 独立入口。只枚举 IPv4，跳过 down / 未指定 / 链路本地 /
-  组播 / 广播，保留 `127.0.0.1` 与 Wi-Fi / 蜂窝 / VPN / tun 等虚拟接口地址。
+- `EgmNetworkAddress(address, interfaceName, displayName)`：单个可选 IPv4 地址；`endpoint(port, path)`
+  拼接可访问端点 URL。`127.0.0.1` 只是列表里的普通一项，与其它地址同构，无回环专用字段 / 开关 / 入口。
+- `EgmNetworkInterface(name, displayName, addresses)`：一张网卡及其可选 IPv4 地址（`EgmNetworks.list()`
+  按网卡分组返回）。
+- `EgmNetworks`：统一入口 `list()` 返回全部可选 IPv4 地址（按网卡分组；含本机 `127.0.0.1`，
+  全局按地址去重、不重复；枚举异常时至少返回含 `127.0.0.1` 的安全列表），`validateIpLiteral(raw)`
+  做严格 IPv4 校验；不再提供 `loopback()` / `allAddresses()` 独立入口。宿主自行把 `list()` 展平成
+  单一多选列表并实现全选 / 清空等列表操作；SDK 不提供 UI，也不提供单独的 `127.0.0.1` 回环开关或
+  专用 API。只枚举 IPv4，跳过 down / 未指定 / 链路本地 / 组播 / 广播，保留 `127.0.0.1` 与
+  Wi-Fi / 蜂窝 / VPN / tun 等虚拟接口地址。
 
 ### 极简 AI 接入提示词：`EgmClientPrompt`
 
@@ -129,7 +132,7 @@ Authorization: Bearer egm_local_token
 ### 令牌与状态
 
 - `EgmToken`：`generate()` 生成 `egm_` + Base64Url(32B 无 padding)；`mask(token)` 展示脱敏。
-- `EgmStatus(addr, port, addrs, path, running, tools, raw)`；`EgmStatus.fromJson(String)` 兼容运行态 `status:"running"`（0.6.0 同时输出 `running:true`）与 JNI 未运行 `running:false`；
+- `EgmStatus(addr, port, addrs, path, running, tools, raw)`；`EgmStatus.fromJson(String)` 兼容运行态 `status:"running"`（运行态同时输出 `running:true`）与 JNI 未运行 `running:false`；
   `addrs` 只含实际绑定的具体 IPv4 `ip:port`（绝不出现 `0.0.0.0`），`addr` 为首个绑定地址的
   IPv4 便利字段。`raw` 保留原始状态 JSON 串，便于取未建模字段。
 - `EgmException(message, cause?)`：native 创建 / 启动失败、句柄无效、配置非法、工具重名等运行时错误。

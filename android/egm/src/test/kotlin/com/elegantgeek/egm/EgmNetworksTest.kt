@@ -12,7 +12,7 @@ import java.net.InetAddress
 class EgmNetworksTest {
 
     @Test
-    fun validateIpLiteralAcceptsV4IncludingLoopback() {
+    fun validateIpLiteralAcceptsV4IncludingLoopbackValue() {
         assertEquals("192.168.1.5", EgmNetworks.validateIpLiteral("192.168.1.5"))
         assertEquals("10.0.0.1", EgmNetworks.validateIpLiteral(" 10.0.0.1 "))
         assertEquals("127.0.0.1", EgmNetworks.validateIpLiteral("127.0.0.1"))
@@ -53,7 +53,7 @@ class EgmNetworksTest {
     }
 
     @Test
-    fun selectableAddressFilterRulesAllowLoopbackOption() {
+    fun selectableAddressFilterRulesKeepLoopbackAsPlainOption() {
         assertTrue(EgmNetworks.isSelectableAddress(InetAddress.getByName("127.0.0.1")))
         assertTrue(EgmNetworks.isSelectableAddress(InetAddress.getByName("127.0.0.2")))
         assertFalse(EgmNetworks.isSelectableAddress(InetAddress.getByName("169.254.1.1")))
@@ -66,7 +66,7 @@ class EgmNetworksTest {
     }
 
     @Test
-    fun listIsUnifiedSelectableV4WithLoopbackOnce() {
+    fun listIsUnifiedSelectableV4ContainsLoopbackAsPlainOption() {
         val interfaces = EgmNetworks.list()
         val addresses = interfaces.flatMap { it.addresses }
         assertTrue("统一列表必须包含 127.0.0.1", addresses.any { it.address == "127.0.0.1" })
@@ -80,7 +80,20 @@ class EgmNetworksTest {
             1,
             addresses.count { it.address == "127.0.0.1" },
         )
-        assertTrue(addresses.first { it.address == "127.0.0.1" }.isLoopback)
+        // 127.0.0.1 只是普通地址项：与其它项同构（仅 address/interfaceName/displayName，无回环专用字段）。
+        val loopback = addresses.first { it.address == "127.0.0.1" }
+        assertEquals("127.0.0.1", loopback.address)
+        assertTrue(loopback.displayName.isNotEmpty())
+        assertEquals(
+            "EgmNetworkAddress 不应有 isLoopback 等回环专用字段",
+            emptyList<String>(),
+            EgmNetworkAddress::class.java.declaredFields.map { it.name }.filter { it.contains("loopback", ignoreCase = true) },
+        )
+        assertEquals(
+            "127.0.0.1 项应与普通三项构造完全等价",
+            EgmNetworkAddress("127.0.0.1", loopback.interfaceName, loopback.displayName),
+            loopback,
+        )
         assertTrue("统一列表不得出现 0.0.0.0", addresses.none { it.address == "0.0.0.0" })
         addresses.forEach { addr ->
             val raw = InetAddress.getByName(addr.address)
@@ -94,7 +107,7 @@ class EgmNetworksTest {
 
     @Test
     fun networkAddressEndpointFormatsIpv4Url() {
-        val addr = EgmNetworkAddress("192.168.1.5", "wlan0", "wlan0", isLoopback = false)
+        val addr = EgmNetworkAddress("192.168.1.5", "wlan0", "wlan0")
         assertEquals("http://192.168.1.5:39293/mcp", addr.endpoint(39293, "/mcp"))
         assertEquals("http://192.168.1.5:39293/mcp", addr.endpoint(39293, "mcp"))
     }

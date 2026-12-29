@@ -10,13 +10,13 @@ import java.net.NetworkInterface
  * @property address 规范化 IPv4 字面量（点分十进制）。
  * @property interfaceName 网卡名（如 `wlan0`、`tun0`、`lo`）。
  * @property displayName 网卡展示名；拿不到时退回 [interfaceName]。
- * @property isLoopback 是否为本机回环地址（仅作展示标记，`127.0.0.1` 仍是普通可选地址）。
+ *
+ * `127.0.0.1` 只是地址列表里的普通一项，没有回环专用字段、开关或入口；SDK 不提供 UI。
  */
 data class EgmNetworkAddress(
     val address: String,
     val interfaceName: String,
     val displayName: String,
-    val isLoopback: Boolean,
 ) {
     /**
      * 拼接可访问端点 URL（由 SDK 统一拼接，宿主不手拼）。
@@ -48,7 +48,9 @@ data class EgmNetworkInterface(
  *
  * 说明：
  * - 唯一地址枚举入口为 [list]：返回全部可选 IPv4 地址（含本机 `127.0.0.1` 选项，按地址去重、不重复）；
- *   不再提供独立的回环枚举入口，也不在别处隐式追加回环地址。
+ *   `127.0.0.1` 只是普通可选项，没有任何回环专用字段、开关或入口，也不在别处隐式追加回环地址。
+ * - SDK 只提供「可选 IPv4 列表 + 选中地址校验/绑定」；宿主自行把 [list] 展平成单一多选列表，
+ *   并由宿主实现全选 / 清空等列表操作（SDK 无 UI，也不提供单独的 `127.0.0.1` 回环开关或专用 API）。
  * - 枚举基于 [NetworkInterface]，不发起任何 DNS 查询。
  * - 仅枚举 IPv4 地址；跳过未启用、未指定、链路本地、组播、广播地址；保留 `127.0.0.1`
  *   以及 Wi-Fi / 热点 / 蜂窝 / VPN / EasyTier 等 tun 虚拟接口上的 IPv4 地址。
@@ -59,7 +61,8 @@ object EgmNetworks {
     /**
      * 枚举本机全部可选 IPv4 地址（含本机 `127.0.0.1`，按地址去重）。
      *
-     * `127.0.0.1` 是普通可选地址；即使系统未枚举到回环接口也会补齐该选项，且全局不重复。
+     * `127.0.0.1` 是列表里的普通可选地址（与其它地址同构，无回环专用标记/字段）；即使系统未枚举到
+     * 回环接口也会补齐该选项，且全局不重复。宿主自行把结果展平成单一多选列表并实现全选 / 清空。
      *
      * @return 按网卡名排序的接口列表；接口内地址按字符串排序。枚举异常时返回仅含 `127.0.0.1` 的列表。
      */
@@ -90,7 +93,7 @@ object EgmNetworks {
                     EgmNetworkInterface(
                         name = "lo",
                         displayName = "lo",
-                        addresses = listOf(EgmNetworkAddress("127.0.0.1", "lo", "lo", isLoopback = true)),
+                        addresses = listOf(EgmNetworkAddress("127.0.0.1", "lo", "lo")),
                     ),
                 )
             }
@@ -143,7 +146,6 @@ object EgmNetworks {
             address = raw,
             interfaceName = ni.name,
             displayName = ni.displayName ?: ni.name,
-            isLoopback = isLoopbackAddress,
         )
     }
 
@@ -151,7 +153,7 @@ object EgmNetworks {
         EgmNetworkInterface(
             name = "lo",
             displayName = "lo",
-            addresses = listOf(EgmNetworkAddress("127.0.0.1", "lo", "lo", isLoopback = true)),
+            addresses = listOf(EgmNetworkAddress("127.0.0.1", "lo", "lo")),
         ),
     )
 

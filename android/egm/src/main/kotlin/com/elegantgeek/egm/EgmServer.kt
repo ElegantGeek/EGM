@@ -139,7 +139,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         val bind = JSONObject()
             .put("port", builder.port)
             .put("path", builder.path)
-        // 0.6.0：唯一网络配置 network.addresses（具体 IPv4 列表，校验、去重保序，不自动叠加 127.0.0.1）。
+        // 0.7.0：唯一网络配置 network.addresses（具体 IPv4 列表，校验、去重保序，不自动叠加 127.0.0.1；127.0.0.1 只是普通一项）。
         val normalizedIps = builder.bindAddresses
             .map { EgmNetworks.validateIpLiteral(it) }
             .distinct()
@@ -176,7 +176,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var name: String = "egm-android"
 
         /** MCP 实现版本（`serverInfo.version`）。 */
-        var version: String = "0.6.0"
+        var version: String = "0.7.0"
 
         /** 发给客户端的使用说明；可空。 */
         var instructions: String? = null

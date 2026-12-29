@@ -46,7 +46,7 @@ class JvmSmokeTest {
         sessionId = null
         val builder: EgmServer.Builder = EgmServer.Builder()
         builder.name = "egm-jvm-smoke"
-        builder.version = "0.6.0"
+        builder.version = "0.7.0"
         builder.instructions = "JVM 冒烟验证"
         builder.token = "dev-token"
         builder.addTool(TestTools())
@@ -182,7 +182,7 @@ class JvmSmokeTest {
         sessionId = null
         val multiBuilder = EgmServer.Builder()
         multiBuilder.name = "egm-jvm-smoke-multi"
-        multiBuilder.version = "0.6.0"
+        multiBuilder.version = "0.7.0"
         multiBuilder.token = "dev-token"
         multiBuilder.bindAddresses = mutableListOf("127.0.0.1", "127.0.0.2", "127.0.0.1")
         val multiServer = multiBuilder.build()
