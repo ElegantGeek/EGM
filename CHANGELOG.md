@@ -3,6 +3,10 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## skill V3.0.0 (2026-12-29)
+
+- **`egm` skill 重构为「薄 skill + CLI」**（V2.1.0 → V3.0.0）：新增零依赖 CLI `skills/egm/egmctl.py`（安装软链 `~/.local/bin/egmctl`），提供 `info / preflight / verify / build-rust / build-android / package / validate-addresses / validate-config`；固定事实、版本核对、构建验收与地址/配置校验交 CLI，skill 只保留职责边界、判断流程、宿主接入契约与红线；仓库/安装副本同步，`egs-lint` PASS。
+
 ## skill V2.0.0 (2026-12-29)
 
 - **`egm` skill 重建为纯 EGM SDK 对接手册**（V1.8.0 → V2.0.0）：按 EGM 0.6.0 源码/文档核对并补齐 Kotlin/Rust 公共 API、`AutoCloseable`、`addTools`、JSON `from_config_json`、`EgmStatus`/`EgmClientPrompt` 细节、工具入参 Schema 与返回值契约、Host 403 等排障项；触发词去掉泛 MCP 项，MCP 接入/端口治理仍指引到 `mcp-link`、设备连通指引到 `eglink`；双副本同步，`egs-lint` PASS。

@@ -561,6 +561,13 @@ if [ -f "$USER_SKILL" ]; then
   else
     bad "skill 双副本不一致: $REPO_SKILL vs $USER_SKILL"
   fi
+  REPO_EGMCTL="skills/egm/egmctl.py"
+  USER_EGMCTL="$(dirname "$USER_SKILL")/egmctl.py"
+  if [ -f "$REPO_EGMCTL" ] && [ -f "$USER_EGMCTL" ] && cmp -s "$REPO_EGMCTL" "$USER_EGMCTL"; then
+    ok "skill CLI 双副本字节一致（$(wc -c < "$REPO_EGMCTL") B，sha256 $(sha256sum "$REPO_EGMCTL" | awk '{print $1}')）"
+  else
+    bad "skill CLI 缺失或双副本不一致: $REPO_EGMCTL vs $USER_EGMCTL"
+  fi
 else
   warn "外部 skill 副本不存在（$USER_SKILL），仅校验仓库内副本"
 fi

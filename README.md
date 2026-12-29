@@ -7,7 +7,7 @@ SDK 只提供标准 MCP 服务端能力与基础宿主件，**不内置任何业
 - 协议底座：官方 Rust SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) 3.x（server 侧），
   不自研 JSON-RPC / Schema / 传输，不 fork rmcp。
 - 形态：Rust workspace（`egm-core` / `egm-host` / `egm-jni`）+ Kotlin AAR（`com.elegantgeek.egm:egm`）。
-- 许可证：Apache-2.0；当前版本 `0.8.0`（Rust crate / Android AAR 同版本；`egm` skill `V2.1.0`）。
+- 许可证：Apache-2.0；当前版本 `0.8.0`（Rust crate / Android AAR 同版本；`egm` skill `V3.0.0`，配套 `skills/egm/egmctl.py` CLI）。
 - 网络口径：纯 IPv4；SDK 只提供「可选 IPv4 列表（`EgmNetworks.list()`）+ 保存前校验（`EgmNetworks.validateBindAddresses(...)`）与绑定（`EgmServer.Builder.bindAddresses`，默认 `["127.0.0.1"]`，多选、去重保序、空列表报错、拒绝 `0.0.0.0`）」，只绑定一组勾选的具体 IPv4 地址，不自动叠加回环、不监听 `0.0.0.0`；`127.0.0.1` 只是列表里的普通一项，无回环专用字段 / 开关 / 入口；默认值仅是初始 / 未配置默认，清空必须为真正的 0 项（不得伪清空或自动回填 `127.0.0.1`），空列表保存必须失败；地址选择、全选 / 清空、保存按钮与空选错误弹窗由宿主自行实现。强制 Bearer 鉴权。
 
 ## 仓库结构
@@ -147,7 +147,7 @@ bash scripts/verify.sh --skip-android   # 仅 Rust 侧
 
 ## 版本与发布
 
-- 当前版本：SDK `0.8.0`（Rust workspace `egm-core` / `egm-host` / `egm-jni`、Android AAR `com.elegantgeek.egm:egm:0.8.0`）；`egm` skill `V2.1.0`（`skills/egm/SKILL.md`）。
+- 当前版本：SDK `0.8.0`（Rust workspace `egm-core` / `egm-host` / `egm-jni`、Android AAR `com.elegantgeek.egm:egm:0.8.0`）；`egm` skill `V3.0.0`（`skills/egm/SKILL.md`，配套 `skills/egm/egmctl.py` CLI；安装副本 `~/.local/bin/egmctl` 软链）。
 - 仓库：<https://github.com/ElegantGeek/EGM>（main）
 - 已发布最新：[v0.8.0 · EGM 0.8.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.8.0)（纯 MCP Server SDK；资产 `EGM-0.8.0.aar`、`EGM-0.8.0-maven.zip`、`EGM-0.8.0-src.tar.gz`、`EGM-CHANGELOG-v0.8.0.md`、`EGM-SHA256SUMS-v0.8.0.txt`）。
 - 历史发布：[v0.7.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.7.0)、[v0.6.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.6.0)、[v0.5.3](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.3)、[v0.5.2](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.2)、[v0.5.1](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.1)、[v0.5.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.0)、[v0.4.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.4.0)、[v0.3.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.3.0)、[v0.2.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.2.0)、[v0.1.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.1.0)。
