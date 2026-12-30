@@ -12,7 +12,10 @@
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+#[cfg(feature = "rate-limit")]
+use std::time::Duration;
+#[cfg(feature = "audit")]
+use std::time::Instant;
 
 use axum::Json;
 use axum::body::{Body, Bytes};
@@ -23,19 +26,28 @@ use axum::response::{IntoResponse, Response};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use serde_json::{Value, json};
 
-use crate::host::{
-    AccessPolicy, AuditEntry, AuditLog, ConcurrencyGate, PolicyDeny, PrincipalStore,
-    RateLimitConfig, RateLimiter, ServerMetrics, TokenVault, required_scope_for_rpc_method,
-    token_fingerprint, verify_jwt,
-};
+#[cfg(feature = "metrics")]
+use crate::host::ServerMetrics;
+#[cfg(feature = "jwt")]
+use crate::host::verify_jwt;
+use crate::host::{AccessPolicy, ConcurrencyGate, PolicyDeny, TokenVault, token_fingerprint};
+#[cfg(feature = "audit")]
+use crate::host::{AuditEntry, AuditLog};
+#[cfg(feature = "rbac")]
+use crate::host::{PrincipalStore, required_scope_for_rpc_method};
+#[cfg(feature = "rate-limit")]
+use crate::host::{RateLimitConfig, RateLimiter};
 
 /// RBAC 校验读取请求体时的上限（与 rmcp 默认请求体上限一致）。
+#[cfg(feature = "rbac")]
 const MAX_RBAC_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// 观测状态（指标 + 审计），由审计层与其它层共享。
 #[derive(Clone)]
 pub struct ObservabilityState {
+    #[cfg(feature = "metrics")]
     pub metrics: Arc<ServerMetrics>,
+    #[cfg(feature = "audit")]
     pub audit: Arc<AuditLog>,
 }
 
@@ -46,6 +58,7 @@ pub struct AuthState {
     pub enabled: bool,
     pub allow_anonymous: bool,
     /// RBAC 静态主体（摘要比对，不存明文）。
+    #[cfg(feature = "rbac")]
     pub principals: Arc<PrincipalStore>,
     /// JWT 校验配置。
     pub jwt: crate::host::JwtConfig,
@@ -114,6 +127,7 @@ fn parse_bearer(raw: &str) -> Option<String> {
 }
 
 fn unauthorized(state: &AuthState, reason: &str) -> Response {
+    #[cfg(feature = "metrics")]
     state.observability.metrics.record_auth_failure();
     let mut response = (
         StatusCode::UNAUTHORIZED,
@@ -167,6 +181,7 @@ pub async fn auth_layer(
             scopes: vec!["*".to_string()],
         });
     }
+    #[cfg(feature = "rbac")]
     if identity.is_none() {
         if let Some(principal) = state.principals.authenticate(&token) {
             identity = Some(AuthIdentity {
@@ -177,6 +192,7 @@ pub async fn auth_layer(
             });
         }
     }
+    #[cfg(feature = "jwt")]
     if identity.is_none() && state.jwt.enabled {
         let now_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -210,6 +226,7 @@ pub async fn auth_layer(
 }
 
 /// RPC 级 RBAC：解析 JSON-RPC `method`，按 scope 映射校验主体权限；无权限返回 403。
+#[cfg(feature = "rbac")]
 pub async fn rbac_layer(
     State(state): State<ObservabilityState>,
     request: Request,
@@ -260,6 +277,7 @@ pub async fn rbac_layer(
         };
         if let Some(scope) = required_scope_for_rpc_method(method) {
             if !identity.allows(scope) {
+                #[cfg(feature = "metrics")]
                 state.metrics.record_rbac_denied();
                 let reason = format!("scope_required:{scope}");
                 let mut response = (
@@ -277,6 +295,7 @@ pub async fn rbac_layer(
 }
 
 /// 限流层共享句柄。
+#[cfg(feature = "rate-limit")]
 #[derive(Clone)]
 pub struct RateLimitState {
     pub limiter: RateLimiter,
@@ -286,6 +305,7 @@ pub struct RateLimitState {
 }
 
 /// 限流层：令牌桶（按主体指纹分桶或全局共享），超限返回 429 + `10004 RATE_LIMITED`。
+#[cfg(feature = "rate-limit")]
 pub async fn rate_limit_layer(
     State(state): State<RateLimitState>,
     request: Request,
@@ -306,6 +326,7 @@ pub async fn rate_limit_layer(
     match state.limiter.check(&key) {
         Ok(()) => Ok(next.run(request).await),
         Err(retry_after_ms) => {
+            #[cfg(feature = "metrics")]
             state.observability.metrics.record_rate_limited();
             let retry_after_secs = retry_after_ms
                 .div_ceil(1000)
@@ -327,11 +348,13 @@ pub async fn rate_limit_layer(
 }
 
 /// 审计层（最外层，覆盖所有拒绝与放行路径）：成功/失败都记一条 HTTP 级审计。
+#[cfg(feature = "audit")]
 pub async fn audit_layer(
     State(state): State<ObservabilityState>,
     request: Request,
     next: Next,
 ) -> Response {
+    #[cfg(feature = "metrics")]
     state.metrics.record_http_request();
     let started = Instant::now();
     let http_method = request.method().as_str().to_string();
@@ -402,6 +425,7 @@ fn policy_deny_response(deny: PolicyDeny) -> Response {
 }
 
 /// OAuth 受保护资源元数据状态（RFC 9728）。
+#[cfg(feature = "oauth")]
 #[derive(Clone)]
 pub struct OAuthMetadataState {
     pub resource: String,
@@ -410,6 +434,7 @@ pub struct OAuthMetadataState {
 }
 
 /// `GET /.well-known/oauth-protected-resource` 处理器。
+#[cfg(feature = "oauth")]
 pub async fn oauth_protected_resource(State(state): State<OAuthMetadataState>) -> Json<Value> {
     Json(json!({
         "resource": state.resource,
@@ -478,11 +503,13 @@ pub async fn concurrency_layer(
 }
 
 /// 供测试/诊断使用的限流重试等待上限。
+#[cfg(feature = "rate-limit")]
 pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(3600);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "rbac")]
     use crate::host::Principal;
 
     #[test]
@@ -515,11 +542,14 @@ mod tests {
             scopes: vec!["*".into()],
         };
         assert!(admin.allows("anything:at:all"));
-        let p = Principal {
-            name: "r".into(),
-            scopes: vec!["tools:*".into()],
-        };
-        assert!(p.allows("tools:call"));
+        #[cfg(feature = "rbac")]
+        {
+            let p = Principal {
+                name: "r".into(),
+                scopes: vec!["tools:*".into()],
+            };
+            assert!(p.allows("tools:call"));
+        }
     }
 
     #[test]

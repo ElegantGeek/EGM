@@ -8,12 +8,24 @@ readme = "README.md"
 keywords = ["mcp", "egm", "jni", "android", "rmcp", "ffi"]
 categories = ["api-bindings", "development-tools::ffi"]
 
+[features]
+default = ["enterprise"]
+enterprise = ["egm-core/enterprise"]
+tls = ["egm-core/tls"]
+jwt = ["egm-core/jwt"]
+rbac = ["egm-core/rbac"]
+rate-limit = ["egm-core/rate-limit"]
+audit = ["egm-core/audit"]
+metrics = ["egm-core/metrics"]
+tasks = ["egm-core/tasks"]
+oauth = ["egm-core/oauth"]
+
 [lib]
 name = "egm_jni"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-egm-core = { path = "../egm-core", version = "0.10.1" }
+egm-core = { path = "../egm-core", version = "0.11.0" }
 jni = "0.21"
 serde_json.workspace = true
 tokio.workspace = true

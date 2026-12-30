@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# EGM（Elegant Geek MCP Server SDK）0.9.0 纯 SDK 验收脚本。
+# EGM（Elegant Geek MCP Server SDK）0.11.0 纯 SDK 验收脚本。
 # 步骤：Rust build / test（计数基线）/ doc / fmt+clippy / package；
 # Android AAR 与本地 maven（POM、校验和、metadata、AAR 公共类收敛、.so ELF/JNI 符号）；
 # Android JVM 测试结果；纯 SDK 发布集与 SHA-256 校验单；文档 / 版本 / skill 双副本一致性。
@@ -22,19 +22,19 @@ for arg in "$@"; do
   esac
 done
 
-# ---------- 0.10.1 基线快照（2026-12-30：0.10.0 review 修复） ----------
-VERSION="0.10.1"
+# ---------- 0.11.0 基线快照（2026-12-30：去冗余收口） ----------
+VERSION="0.11.0"
 SKILL_VERSION="$(sed -n 's/^  version: "\(.*\)"/\1/p' skills/egm/SKILL.md | head -1)"
 [ -n "$SKILL_VERSION" ] || { echo "ERROR: 无法从 skills/egm/SKILL.md 读取 version" >&2; exit 2; }
-BASE_AAR_SIZE=3805980
-BASE_AAR_SHA="959f83a498de1429516409f8c1ad656ac4d012ecee3e0aa7491897943de39c89"
+BASE_AAR_SIZE=3792223
+BASE_AAR_SHA="4caef7dc0802e963d2bf524b4014b9a4fdee16c7cd17f989fc40d2cdf49f5168"
 BASE_POM_SIZE=1088
-BASE_POM_SHA="69c8492b9a1eedb44888d5d750016620deed44d383bfc57ed1f9a5c854187ec0"
-BASE_SO_SIZE=12156168
-BASE_SO_SHA="f4aee6b868f60750dc79a6757ccceeefb5725a59aaeef0e93e46a50ab4495c42"
-BASE_TESTS_UNIT_MIN=116
+BASE_POM_SHA="7098e55583f8f2ffe3dc15a75e97ee5c3235d66c5d959d558dd44fe28de79bd9"
+BASE_SO_SIZE=12154144
+BASE_SO_SHA="3000905f77006316e34d7aabbc3860e4eafc3a915cabebc7868c469cf9b67f7b"
+BASE_TESTS_UNIT_MIN=123
 BASE_DOCTEST_MIN=3
-BASE_JVM_TESTS_MIN=77
+BASE_JVM_TESTS_MIN=64
 
 PASS=0
 FAIL=0
@@ -73,6 +73,10 @@ echo
 echo "== 1/9 cargo build --workspace --offline =="
 run cargo build --workspace --offline
 [ "$RC" -eq 0 ] && ok "cargo build --workspace --offline" || bad "cargo build --workspace --offline"
+run cargo check -p egm-core --offline --no-default-features
+[ "$RC" -eq 0 ] && ok "cargo check -p egm-core --no-default-features（纯核心 feature 边界）" || bad "cargo check -p egm-core --no-default-features"
+run cargo check -p egm-host --offline --no-default-features
+[ "$RC" -eq 0 ] && ok "cargo check -p egm-host --no-default-features（host 纯核心）" || bad "cargo check -p egm-host --no-default-features"
 
 # ---------- 2. Rust 测试 ----------
 echo
@@ -220,7 +224,7 @@ else
   check_aar_classes() { # $1=classes.jar $2=label
     local jar="$1" label="$2" c missing=0
     unzip -Z1 "$jar" > "$TMP_DIR/classes.txt"
-    for c in EgmServer EgmServer\$Builder EgmNetworks EgmNetworkAddress EgmNetworkInterface EgmClientPrompt EgmStatus EgmToken EgmToolInfo ToolRegistry EgmTool EgmToolParam EgmResource EgmPrompt EgmPrincipal EgmOAuthProtectedResource; do
+    for c in EgmServer EgmServer\$Builder EgmNetworks EgmNetworkAddress EgmNetworkInterface EgmClientPrompt EgmStatus EgmToken EgmToolInfo ToolRegistry EgmTool EgmToolParam EgmResource EgmPrompt; do
       if grep -qx "com/elegantgeek/egm/$c.class" "$TMP_DIR/classes.txt"; then
         :
       else
@@ -232,6 +236,11 @@ else
       bad "$label classes.jar 仍含已移除类型 EgmTargetProcess / EgmNetworkMode（0.6.0 已删除网络模式概念）"
     else
       ok "$label classes.jar 已收敛（无 EgmNetworkMode 网络模式概念与已移除辅助类型）"
+    fi
+    if grep -qE 'EgmPrincipal|EgmOAuthProtectedResource' "$TMP_DIR/classes.txt"; then
+      bad "$label classes.jar 仍含 0.11.0 已移除企业类型 EgmPrincipal / EgmOAuthProtectedResource"
+    else
+      ok "$label classes.jar 已移除 0.11.0 企业专用类型 EgmPrincipal / EgmOAuthProtectedResource"
     fi
     if unzip -p "$jar" com/elegantgeek/egm/EgmNetworkAddress.class 2>/dev/null | grep -aq "isLoopback"; then
       bad "$label EgmNetworkAddress 仍含已移除的 isLoopback 字段（0.7.0 已删除回环专用展示标记）"
@@ -248,10 +257,40 @@ else
     else
       bad "$label EgmServer 缺工具列表方法 listTools"
     fi
-    if unzip -p "$jar" com/elegantgeek/egm/EgmServer.class 2>/dev/null | grep -aq "auditTail"; then
-      ok "$label EgmServer 含 0.10.0 审计查询方法 auditTail"
+    if unzip -p "$jar" com/elegantgeek/egm/EgmServer.class 2>/dev/null | grep -aq "validate"; then
+      ok "$label EgmServer 含 0.11.0 native 配置校验方法 validate"
     else
-      bad "$label EgmServer 缺 0.10.0 审计查询方法 auditTail"
+      bad "$label EgmServer 缺 0.11.0 配置校验方法 validate"
+    fi
+    if unzip -p "$jar" com/elegantgeek/egm/EgmServer.class 2>/dev/null | grep -aq "auditTail"; then
+      bad "$label EgmServer 仍含已移除方法 auditTail"
+    else
+      ok "$label EgmServer 已移除 auditTail（企业审计不再占用公开 API）"
+    fi
+    if unzip -p "$jar" com/elegantgeek/egm/EgmServer\$Builder.class 2>/dev/null | grep -aq "advancedConfigJson"; then
+      ok "$label EgmServer\$Builder 含 advancedConfigJson 企业配置透传"
+    else
+      bad "$label EgmServer\$Builder 缺 advancedConfigJson"
+    fi
+    if unzip -p "$jar" com/elegantgeek/egm/EgmServer\$Builder.class 2>/dev/null | grep -aq "listTools"; then
+      ok "$label EgmServer\$Builder 含工具列表方法 listTools"
+    else
+      bad "$label EgmServer\$Builder 缺工具列表方法 listTools"
+    fi
+    if unzip -p "$jar" com/elegantgeek/egm/EgmStatus.class 2>/dev/null | grep -aEq "getCapabilities|getMetrics|getAudit|getSecurity"; then
+      bad "$label EgmStatus 仍含已移除企业扩展属性 getCapabilities/getMetrics/getAudit/getSecurity"
+    else
+      ok "$label EgmStatus 已收敛为核心字段（无企业扩展 map 属性）"
+    fi
+    if unzip -p "$jar" com/elegantgeek/egm/EgmNative.class 2>/dev/null | grep -aq "validateConfig"; then
+      ok "$label EgmNative 含 0.11.0 validateConfig JNI 入口"
+    else
+      bad "$label EgmNative 缺 0.11.0 validateConfig JNI 入口"
+    fi
+    if unzip -p "$jar" com/elegantgeek/egm/EgmNative.class 2>/dev/null | grep -aq "auditTail"; then
+      bad "$label EgmNative 仍含已移除 JNI 方法 auditTail"
+    else
+      ok "$label EgmNative 已移除 auditTail JNI 入口"
     fi
     if unzip -p "$jar" com/elegantgeek/egm/EgmToolInfo.class 2>/dev/null | grep -aq "getOutputSchema"; then
       ok "$label EgmToolInfo 含 0.10.0 输出 schema 元数据 getOutputSchema"
@@ -497,7 +536,7 @@ echo
 echo "== 9/9 文档 / 版本 / skill 双副本一致性 =="
 REQUIRED_DOCS=(
   README.md CHANGELOG.md
-  docs/SPEC.md docs/CORE-API.md docs/ANDROID.md docs/NETWORK-ACCESS.md
+  docs/SPEC.md docs/CORE-API.md docs/ANDROID.md docs/NETWORK-ACCESS.md docs/AUDIT-ARCHITECTURE.md
   egm-core/README.md egm-host/README.md egm-jni/README.md
   android/egm/README.md skills/egm/SKILL.md
 )

@@ -1,5 +1,7 @@
 package com.elegantgeek.egm
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -114,37 +116,39 @@ object EgmNetworks {
      * @return 规范化后的 IPv4 字面量。
      */
     fun validateIpLiteral(raw: String): String {
-        if (raw.isBlank()) {
-            throw EgmException("builder.bindAddresses 不能为空，仅支持 IPv4 地址字面量，实际 '$raw'")
+        val cfg = JSONObject()
+            .put("network", JSONObject().put("addresses", JSONArray().put(raw)))
+        val normalized = try {
+            EgmNative.validateConfig(cfg.toString())
+        } catch (t: Throwable) {
+            throw EgmException(t.message ?: "builder.bindAddresses 不是合法 IPv4 地址字面量，实际 '$raw'", t)
         }
-        val trimmed = raw.trim()
-        val v4 = normalizeV4(trimmed) ?: throw EgmException(
-            "builder.bindAddresses 不是合法 IPv4 地址字面量（禁止主机名 / DNS 解析 / IPv6），实际 '$raw'",
-        )
-        rejectV4Special(v4, raw)
-        return v4
+        return JSONObject(normalized)
+            .getJSONObject("network")
+            .getJSONArray("addresses")
+            .getString(0)
     }
 
     /**
-     * 保存前校验一组待绑定的 IPv4 地址（供宿主保存配置前校验 / 弹窗提示使用；SDK 不提供 UI、保存按钮或弹窗）。
+     * 保存前校验一组待绑定的 IPv4 地址（委托 native `validateConfig` 的唯一规则源）。
      *
-     * 逐项调用 [validateIpLiteral]（拒绝 `0.0.0.0`、IPv6、方括号、主机名、链路本地、组播、广播与非法 IPv4），
-     * 结果去重并保持输入顺序；非法项透传 [validateIpLiteral] 的明确错误。
+     * 规则：逐项具体 IPv4 字面量（拒绝 `0.0.0.0`、IPv6、方括号、主机名、链路本地、组播、广播），
+     * 结果去重并保持输入顺序；空列表失败。
      *
-     * 约定：`EgmServer.Builder.bindAddresses` 默认值 `["127.0.0.1"]` 只是初始（未配置）默认；宿主清空选择
-     * 必须得到真正的空列表（0 项，不得“伪清空”或自动回填 `127.0.0.1`），空列表保存必须失败并由宿主提示。
-     *
-     * @throws EgmException 空列表（消息与 Builder 一致：`builder.bindAddresses 不能为空：至少需要一个具体
-     *   IPv4 地址，实际 …`）或任一项非法 IPv4 字面量。
+     * @throws EgmException 空列表或任一项非法。
      * @return 规范化后的 IPv4 字面量列表（去重、保序）。
      */
     fun validateBindAddresses(raw: List<String>): List<String> {
-        if (raw.isEmpty()) {
-            throw EgmException(
-                "builder.bindAddresses 不能为空：至少需要一个具体 IPv4 地址，实际 $raw",
-            )
+        val addresses = JSONArray()
+        raw.forEach { addresses.put(it) }
+        val cfg = JSONObject().put("network", JSONObject().put("addresses", addresses))
+        val normalized = try {
+            EgmNative.validateConfig(cfg.toString())
+        } catch (t: Throwable) {
+            throw EgmException(t.message ?: "builder.bindAddresses 校验失败，实际 $raw", t)
         }
-        return raw.map { validateIpLiteral(it) }.distinct()
+        val arr = JSONObject(normalized).getJSONObject("network").getJSONArray("addresses")
+        return List(arr.length()) { i -> arr.getString(i) }
     }
 
     /**
@@ -178,32 +182,4 @@ object EgmNetworks {
             addresses = listOf(EgmNetworkAddress("127.0.0.1", "lo", "lo")),
         ),
     )
-
-    private fun rejectV4Special(v4: String, raw: String) {
-        if (v4 == "0.0.0.0") {
-            throw EgmException("builder.bindAddresses 不允许未指定地址（0.0.0.0），实际 '$raw'")
-        }
-        if (v4 == "255.255.255.255") {
-            throw EgmException("builder.bindAddresses 不允许广播地址（255.255.255.255），实际 '$raw'")
-        }
-        val parts = v4.split('.').map { it.toInt() }
-        if (parts[0] == 169 && parts[1] == 254) {
-            throw EgmException("builder.bindAddresses 不允许链路本地地址（169.254.0.0/16），实际 '$raw'")
-        }
-        if (parts[0] in 224..239) {
-            throw EgmException("builder.bindAddresses 不允许组播地址（224.0.0.0/4），实际 '$raw'")
-        }
-    }
-
-    private fun normalizeV4(s: String): String? {
-        if (!s.contains('.')) return null
-        val parts = s.split('.')
-        if (parts.size != 4) return null
-        val nums = parts.map { p ->
-            if (!p.matches(Regex("^(0|[1-9][0-9]{0,2})$"))) return null
-            p.toInt()
-        }
-        if (nums.any { it > 255 }) return null
-        return nums.joinToString(".")
-    }
 }

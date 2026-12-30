@@ -7,7 +7,7 @@ SDK 只提供标准 MCP 服务端能力与基础宿主件，**不内置任何业
 - 协议底座：官方 Rust SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) 3.16（server 侧），
   不自研 JSON-RPC / Schema / 传输，不 fork rmcp。
 - 形态：Rust workspace（`egm-core` / `egm-host` / `egm-jni`）+ Kotlin AAR（`com.elegantgeek.egm:egm`）。
-- 许可证：Apache-2.0；当前版本 `0.10.1`（Rust crate / Android AAR 同版本；`egm` skill `V4.0.1`，配套 `skills/egm/egmctl.py` CLI）。
+- 许可证：Apache-2.0；当前版本 `0.11.0`（Rust crate / Android AAR 同版本；`egm` skill `V5.0.0`，配套 `skills/egm/egmctl.py` CLI）。
 - 网络口径：纯 IPv4；只绑定一组具体 IPv4 地址（`EgmServer.Builder.bindAddresses`，默认 `["127.0.0.1"]`，多选、去重保序、空列表报错；拒绝 `0.0.0.0`、IPv6、主机名、链路本地/组播/广播）；强制 Bearer 鉴权。SDK 只提供 `EgmNetworks.list()` 与 `validateBindAddresses(...)`，地址选择/保存交互由宿主实现。
 
 ## 仓库结构
@@ -15,7 +15,7 @@ SDK 只提供标准 MCP 服务端能力与基础宿主件，**不内置任何业
 ```
 EGM/
 ├── egm-core/        # MCP 服务端内核：协议适配、注册表、构造器与启动（Rust）
-├── egm-host/        # 宿主基础件：IPv4 绑定、访问策略、Token 保险库、并发闸门、限流、审计、RBAC、JWT、TLS（Rust）
+├── egm-host/        # 宿主基础件：IPv4 绑定、访问策略、Token 保险库、并发闸门 + 可选限流/审计/RBAC/JWT/TLS（Rust）
 ├── egm-jni/         # 内核到 JVM 的 JNI 单桥（cdylib / rlib）
 ├── android/
 │   └── egm/         # Kotlin AAR 门面（com.elegantgeek.egm:egm）
@@ -30,7 +30,7 @@ EGM/
 
 ```toml
 [dependencies]
-egm-core = { path = "egm-core", version = "0.10.1" }
+egm-core = { path = "egm-core", version = "0.11.0" }
 ```
 
 ### Android（本地 maven / Maven 坐标）
@@ -38,12 +38,12 @@ egm-core = { path = "egm-core", version = "0.10.1" }
 ```kotlin
 // 模块依赖（发布坐标）
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.10.1")
+    implementation("com.elegantgeek.egm:egm:0.11.0")
 }
 
 // 或直接引用本地 AAR
 dependencies {
-    implementation(files("libs/egm-0.10.1.aar"))
+    implementation(files("libs/egm-0.11.0.aar"))
 }
 ```
 
@@ -82,7 +82,7 @@ async fn main() -> anyhow::Result<()> {
     .with_output_schema(serde_json::json!({ "type": "object" }))
     .with_meta(serde_json::json!({ "egm/taskSupport": "optional" }));
 
-    let mut builder = EgmServerBuilder::new("egm-embed", "0.10.1", "embedded MCP server")
+    let mut builder = EgmServerBuilder::new("egm-embed", "0.11.0", "embedded MCP server")
         .bind_addr("127.0.0.1:0") // 兼容推导为 ["127.0.0.1"]
         .bearer_token("egm_local_token");
     builder.register_tool(reg)?;
@@ -168,22 +168,22 @@ bash scripts/verify.sh --skip-android   # 仅 Rust 侧
 
 ## 版本与发布
 
-- 当前版本：SDK `0.10.1`（Rust workspace `egm-core` / `egm-host` / `egm-jni`、Android AAR `com.elegantgeek.egm:egm:0.10.1`）；`egm` skill `V4.0.1`（`skills/egm/SKILL.md`，配套 `skills/egm/egmctl.py` CLI；安装副本 `~/.local/bin/egmctl` 软链）。
+- 当前版本：SDK `0.11.0`（Rust workspace `egm-core` / `egm-host` / `egm-jni`、Android AAR `com.elegantgeek.egm:egm:0.11.0`）；`egm` skill `V5.0.0`（`skills/egm/SKILL.md`，配套 `skills/egm/egmctl.py` CLI；安装副本 `~/.local/bin/egmctl` 软链）。
 - 仓库：<https://github.com/ElegantGeek/EGM>（main）
-- 已发布最新：[v0.10.1 · EGM 0.10.1](https://github.com/ElegantGeek/EGM/releases/tag/v0.10.1)（纯 MCP Server SDK；TLS 并发握手、任务并发上限、RBAC fail-closed、严格配置校验等修复；资产 `EGM-0.10.1.aar`、`EGM-0.10.1-maven.zip`、`EGM-0.10.1-src.tar.gz`、`EGM-CHANGELOG-v0.10.1.md`、`EGM-SHA256SUMS-v0.10.1.txt`）。
+- 已发布最新：[v0.11.0 · EGM 0.11.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.11.0)（纯 MCP Server SDK；去冗余收口：协议复用 rmcp、配置校验单一真源、企业模块可选 feature、API 收敛；资产 `EGM-0.11.0.aar`、`EGM-0.11.0-maven.zip`、`EGM-0.11.0-src.tar.gz`、`EGM-CHANGELOG-v0.11.0.md`、`EGM-SHA256SUMS-v0.11.0.txt`）。
 - 历史发布：[v0.10.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.10.0)、[v0.9.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.9.0)、[v0.8.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.8.0)、[v0.7.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.7.0)、[v0.6.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.6.0)、[v0.5.3](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.3)、[v0.5.2](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.2)、[v0.5.1](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.1)、[v0.5.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.0)、[v0.4.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.4.0)、[v0.3.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.3.0)、[v0.2.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.2.0)、[v0.1.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.1.0)。
 
-## 发布资产（0.10.1）
+## 发布资产（0.11.0）
 
 发布集为纯 SDK，不含应用安装包、示例工程或 UI；完成构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
 
 | 资产 | 说明 |
 | --- | --- |
-| `EGM-0.10.1.aar` | Android SDK AAR |
-| `EGM-0.10.1-maven.zip` | 本地 maven 0.10.1 仓库产物（AAR + POM + 校验和 + metadata） |
-| `EGM-0.10.1-src.tar.gz` | 源码包（单一根 `EGM/`） |
-| `EGM-CHANGELOG-v0.10.1.md` | 本版发布说明 |
-| `EGM-SHA256SUMS-v0.10.1.txt` | 校验单（覆盖上列除自身外 4 件） |
+| `EGM-0.11.0.aar` | Android SDK AAR |
+| `EGM-0.11.0-maven.zip` | 本地 maven 0.11.0 仓库产物（AAR + POM + 校验和 + metadata） |
+| `EGM-0.11.0-src.tar.gz` | 源码包（单一根 `EGM/`） |
+| `EGM-CHANGELOG-v0.11.0.md` | 本版发布说明 |
+| `EGM-SHA256SUMS-v0.11.0.txt` | 校验单（覆盖上列除自身外 4 件） |
 
 ## 文档索引
 
@@ -192,6 +192,7 @@ bash scripts/verify.sh --skip-android   # 仅 Rust 侧
 | [`CHANGELOG.md`](CHANGELOG.md) | 各版本变更记录与发布资产列表。 |
 | [`docs/SPEC.md`](docs/SPEC.md) | 协议 / 能力 / 边界规格。 |
 | [`docs/CORE-API.md`](docs/CORE-API.md) | `egm-core` Rust 公共 API 参考。 |
+| [`docs/AUDIT-ARCHITECTURE.md`](docs/AUDIT-ARCHITECTURE.md) | EGM vs rmcp/axum/tower 重叠审计、feature 模块化与校验单一真源边界。 |
 | [`docs/ANDROID.md`](docs/ANDROID.md) | Android 层（AAR）公共 API、引用方式、JNI 契约与宿主嵌入。 |
 | [`docs/NETWORK-ACCESS.md`](docs/NETWORK-ACCESS.md) | 网络地址列表绑定、鉴权、Host / Origin 加固与配置规则。 |
 | [`egm-core/README.md`](egm-core/README.md) | `egm-core` crate 说明。 |
@@ -208,8 +209,9 @@ bash scripts/verify.sh --skip-android   # 仅 Rust 侧
   列表变更与资源更新通知；任务扩展（`tasks/get|update|cancel`，客户端声明 tasks 能力时 `tools/call` 物化为任务）；
   宿主侧工具列表 API（Kotlin `EgmServer.listTools()` / `Builder.listTools()` 返回 `EgmToolInfo`；
   Rust `EgmServer::list_tools()` / `EgmServerBuilder::list_tools()` / `SharedRegistry::list_tools()` 返回 `ToolInfo`）；
-  Bearer 鉴权、RBAC 静态主体与 scope 判定、JWT Bearer 校验（HS256 / RS256 / ES256）、OAuth 受保护资源元数据、
-  TLS / mTLS、令牌桶限流、访问审计、运行指标快照、具体 IPv4 地址列表绑定与访问策略、并发上限、优雅关闭、
+  核心 Bearer 鉴权、具体 IPv4 地址列表绑定与访问策略、并发上限、基础状态、优雅关闭；可选企业模块
+  （Cargo feature，默认 `enterprise`）：RBAC 静态主体与 scope 判定、JWT Bearer 校验（HS256 / RS256 / ES256）、
+  OAuth 受保护资源元数据、TLS / mTLS、令牌桶限流、访问审计、运行指标快照、Tasks；
   地址枚举与保存前校验（`EgmNetworks.list()` / `validateBindAddresses(...)`）、
   Kotlin 极简 AI 接入提示词（`EgmClientPrompt`，固定头 + 端点 + 单独一次端口行 + Authorization）。
 - **不提供**：业务工具、业务封装、领域协议、任何 UI / Compose 组件、保存按钮或空选错误弹窗，

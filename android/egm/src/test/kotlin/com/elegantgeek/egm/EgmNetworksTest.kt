@@ -31,7 +31,7 @@ class EgmNetworksTest {
         )
         rejected.forEach { raw ->
             val ex = assertThrows(EgmException::class.java) { EgmNetworks.validateIpLiteral(raw) }
-            assertTrue("消息缺字段名: ${ex.message}", ex.message?.contains("bindAddresses") == true)
+            assertTrue("消息缺字段名: ${ex.message}", ex.message?.contains("bind address") == true)
             assertTrue("消息缺原值: ${ex.message}", ex.message?.contains(raw) == true)
         }
     }
@@ -47,7 +47,7 @@ class EgmNetworksTest {
         )
         rejected.forEach { raw ->
             val ex = assertThrows(EgmException::class.java) { EgmNetworks.validateIpLiteral(raw) }
-            assertTrue("消息缺字段名: ${ex.message}", ex.message?.contains("bindAddresses") == true)
+            assertTrue("消息缺字段名: ${ex.message}", ex.message?.contains("bind address") == true)
             assertTrue("消息缺原值: ${ex.message}", ex.message?.contains(raw) == true)
         }
     }
@@ -120,9 +120,8 @@ class EgmNetworksTest {
     fun validateBindAddressesRejectsEmptyListWithBuilderMessage() {
         val ex = assertThrows(EgmException::class.java) { EgmNetworks.validateBindAddresses(emptyList()) }
         val msg = ex.message.orEmpty()
-        assertTrue("消息缺字段名: $msg", msg.contains("builder.bindAddresses"))
-        assertTrue("消息缺提示: $msg", msg.contains("不能为空") && msg.contains("至少需要一个具体 IPv4 地址"))
-        assertTrue("消息缺实际列表: $msg", msg.contains("实际 []"))
+        assertTrue("消息缺字段名: $msg", msg.contains("network.addresses"))
+        assertTrue("消息缺空列表提示: $msg", msg.contains("must not be empty"))
     }
 
     @Test
@@ -138,7 +137,7 @@ class EgmNetworksTest {
         cases.forEach { (input, bad) ->
             val ex = assertThrows(EgmException::class.java) { EgmNetworks.validateBindAddresses(input) }
             val msg = ex.message.orEmpty()
-            assertTrue("消息缺字段名: $msg", msg.contains("bindAddresses"))
+            assertTrue("消息缺字段名: $msg", msg.contains("bind address") || msg.contains("network.addresses"))
             assertTrue("消息缺非法项 $bad: $msg", msg.contains(bad))
         }
     }

@@ -150,22 +150,15 @@ impl Default for AccessConfig {
     }
 }
 
-/// 会话配置。
+/// 会话配置（仅保留实际生效的并发上限；旧 idleTimeoutMs / shutdownTimeoutMs 已移除）。
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
     pub max_concurrent: usize,
-    /// 预留字段：当前内核不实现会话空闲超时，解析/序列化保留但不生效。
-    pub idle_timeout_ms: u64,
-    pub shutdown_timeout_ms: u64,
 }
 
 impl Default for SessionConfig {
     fn default() -> Self {
-        Self {
-            max_concurrent: 16,
-            idle_timeout_ms: 300_000,
-            shutdown_timeout_ms: 10_000,
-        }
+        Self { max_concurrent: 16 }
     }
 }
 
@@ -312,24 +305,58 @@ fn get_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key)?.as_str()
 }
 
-fn get_bool(v: &serde_json::Map<String, Value>, key: &str) -> Option<bool> {
-    v.get(key)?.as_bool()
-}
-
 fn get_u64(v: &serde_json::Map<String, Value>, key: &str) -> Option<u64> {
     v.get(key)?.as_u64()
-}
-
-fn get_u16(v: &serde_json::Map<String, Value>, key: &str) -> Option<u16> {
-    v.get(key)?.as_u64().and_then(|n| u16::try_from(n).ok())
 }
 
 fn get_str_from<'a>(v: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
     v.get(key)?.as_str()
 }
 
+fn strict_bool(
+    v: &serde_json::Map<String, Value>,
+    key: &str,
+    path: &str,
+) -> anyhow::Result<Option<bool>> {
+    match v.get(key) {
+        None => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => anyhow::bail!("{path} must be a boolean"),
+    }
+}
+
+fn strict_str_array(v: &Value, path: &str) -> anyhow::Result<Vec<String>> {
+    let arr = v
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("{path} must be an array of strings"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("{path} entries must be strings"))?;
+        out.push(s.to_string());
+    }
+    Ok(out)
+}
+
 const NETWORK_MIGRATION_HINT: &str =
     "use network.addresses=[\"127.0.0.1\", ...] with concrete IPv4 literals";
+
+/// 唯一公开校验入口：解析并校验 EGM JSON 配置（JNI `validateConfig` 与 CLI 共用）。
+pub fn validate_config_json(json: &str) -> anyhow::Result<EgmConfig> {
+    EgmConfig::from_json_str(json)
+}
+
+/// 校验并返回规范化摘要（端口/路径/网络地址/服务名），供 JNI 与 CLI 透传给 Kotlin / egmctl。
+pub fn validate_config_summary(json: &str) -> anyhow::Result<Value> {
+    let cfg = validate_config_json(json)?;
+    Ok(serde_json::json!({
+        "valid": true,
+        "network": { "addresses": cfg.network.addresses },
+        "bind": { "port": cfg.bind_port, "path": cfg.bind_path },
+        "server": { "name": cfg.name, "version": cfg.version },
+    }))
+}
 
 impl EgmConfig {
     /// 从 SPEC §10 JSON 配置构造（缺省字段取默认值；未知字段忽略）。
@@ -339,7 +366,7 @@ impl EgmConfig {
     /// `auth{enabled,token,tokenTtlMs,gracePeriodMs,allowAnonymous,principals,jwt}`、
     /// `oauth{protectedResource{resource,authorizationServers,scopesSupported}}`、
     /// `access{whitelistPaths,allowedOrigins}`、
-    /// `session{maxConcurrent,idleTimeoutMs,shutdownTimeoutMs}`、
+    /// `session{maxConcurrent}`（旧 idleTimeoutMs / shutdownTimeoutMs 已删除并忽略）、
     /// `tasks{enabled,pollIntervalMs,ttlMs}`、`elicitation{enabled}`、
     /// `pagination{pageSize}`、`logging{enabled}`、
     /// `rateLimit{enabled,requestsPerSecond,burst,perToken}`、
@@ -379,10 +406,17 @@ impl EgmConfig {
             if let Some(a) = bind.get("address").and_then(|v| v.as_str()) {
                 legacy_address = Some(a.to_string());
             }
-            if let Some(p) = get_u16(bind, "port") {
-                cfg.bind_port = p;
+            if let Some(v) = bind.get("port") {
+                let n = v
+                    .as_u64()
+                    .ok_or_else(|| anyhow::anyhow!("bind.port must be an integer in 0..=65535"))?;
+                cfg.bind_port = u16::try_from(n)
+                    .map_err(|_| anyhow::anyhow!("bind.port must be in 0..=65535"))?;
             }
-            if let Some(p) = bind.get("path").and_then(|v| v.as_str()) {
+            if let Some(v) = bind.get("path") {
+                let p = v
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("bind.path must be a string"))?;
                 cfg.bind_path = p.to_string();
             }
         }
@@ -422,53 +456,60 @@ impl EgmConfig {
         }
 
         if let Some(auth) = obj(&root, "auth") {
-            cfg.auth.enabled = get_bool(auth, "enabled").unwrap_or(cfg.auth.enabled);
+            cfg.auth.enabled =
+                strict_bool(auth, "enabled", "auth.enabled")?.unwrap_or(cfg.auth.enabled);
             if let Some(t) = auth.get("token").and_then(|v| v.as_str()) {
                 cfg.auth.token = Some(t.to_string());
             }
             cfg.auth.token_ttl_ms = get_u64(auth, "tokenTtlMs");
             cfg.auth.grace_period_ms =
                 get_u64(auth, "gracePeriodMs").unwrap_or(cfg.auth.grace_period_ms);
-            cfg.auth.allow_anonymous =
-                get_bool(auth, "allowAnonymous").unwrap_or(cfg.auth.allow_anonymous);
+            cfg.auth.allow_anonymous = strict_bool(auth, "allowAnonymous", "auth.allowAnonymous")?
+                .unwrap_or(cfg.auth.allow_anonymous);
         }
 
         if let Some(access) = obj(&root, "access") {
-            if let Some(paths) = access.get("whitelistPaths").and_then(|v| v.as_array()) {
-                cfg.access.whitelist_paths = paths
-                    .iter()
-                    .filter_map(|p| p.as_str().map(|s| s.to_string()))
-                    .collect();
+            if let Some(v) = access.get("whitelistPaths") {
+                cfg.access.whitelist_paths = strict_str_array(v, "access.whitelistPaths")?;
             }
-            if let Some(origins) = access.get("allowedOrigins").and_then(|v| v.as_array()) {
-                cfg.access.allowed_origins = origins
-                    .iter()
-                    .filter_map(|o| o.as_str().map(|s| s.to_string()))
-                    .collect();
+            if let Some(v) = access.get("allowedOrigins") {
+                cfg.access.allowed_origins = strict_str_array(v, "access.allowedOrigins")?;
             }
         }
 
         if let Some(session) = obj(&root, "session") {
-            if let Some(n) = session.get("maxConcurrent").and_then(|v| v.as_u64()) {
-                cfg.session.max_concurrent = n as usize;
+            if session.contains_key("idleTimeoutMs") || session.contains_key("shutdownTimeoutMs") {
+                anyhow::bail!(
+                    "session.idleTimeoutMs and session.shutdownTimeoutMs were removed in 0.11.0 (dead config); delete these keys"
+                );
             }
-            if let Some(n) = session.get("idleTimeoutMs").and_then(|v| v.as_u64()) {
-                cfg.session.idle_timeout_ms = n;
-            }
-            if let Some(n) = session.get("shutdownTimeoutMs").and_then(|v| v.as_u64()) {
-                cfg.session.shutdown_timeout_ms = n;
+            if let Some(v) = session.get("maxConcurrent") {
+                let n = v.as_u64().ok_or_else(|| {
+                    anyhow::anyhow!("session.maxConcurrent must be a positive integer")
+                })?;
+                if n == 0 {
+                    anyhow::bail!("session.maxConcurrent must be >= 1");
+                }
+                cfg.session.max_concurrent = usize::try_from(n)
+                    .map_err(|_| anyhow::anyhow!("session.maxConcurrent is too large"))?;
             }
         }
 
         if let Some(tasks) = obj(&root, "tasks") {
-            cfg.tasks.enabled = get_bool(tasks, "enabled").unwrap_or(false);
-            if let Some(n) = get_u64(tasks, "pollIntervalMs") {
+            cfg.tasks.enabled = strict_bool(tasks, "enabled", "tasks.enabled")?.unwrap_or(false);
+            if let Some(v) = tasks.get("pollIntervalMs") {
+                let n = v.as_u64().ok_or_else(|| {
+                    anyhow::anyhow!("tasks.pollIntervalMs must be an integer >= 1")
+                })?;
                 if n == 0 {
                     anyhow::bail!("tasks.pollIntervalMs must be >= 1");
                 }
                 cfg.tasks.poll_interval_ms = n;
             }
-            if let Some(n) = get_u64(tasks, "ttlMs") {
+            if let Some(v) = tasks.get("ttlMs") {
+                let n = v
+                    .as_u64()
+                    .ok_or_else(|| anyhow::anyhow!("tasks.ttlMs must be an integer >= 1"))?;
                 if n == 0 {
                     anyhow::bail!("tasks.ttlMs must be >= 1");
                 }
@@ -476,7 +517,8 @@ impl EgmConfig {
             }
         }
         if let Some(elic) = obj(&root, "elicitation") {
-            cfg.elicitation_enabled = get_bool(elic, "enabled").unwrap_or(true);
+            cfg.elicitation_enabled =
+                strict_bool(elic, "enabled", "elicitation.enabled")?.unwrap_or(true);
         }
 
         // ---- 0.10.0 新增配置 ----
@@ -486,29 +528,49 @@ impl EgmConfig {
                     let n = v.as_u64().ok_or_else(|| {
                         anyhow::anyhow!("pagination.pageSize must be a non-negative integer")
                     })?;
-                    cfg.pagination.page_size = n as usize;
+                    cfg.pagination.page_size = usize::try_from(n)
+                        .map_err(|_| anyhow::anyhow!("pagination.pageSize is too large"))?;
                 }
                 None => {}
             }
         }
         if let Some(logging) = obj(&root, "logging") {
-            cfg.logging.enabled = get_bool(logging, "enabled").unwrap_or(true);
+            cfg.logging.enabled =
+                strict_bool(logging, "enabled", "logging.enabled")?.unwrap_or(true);
         }
         if let Some(rl) = obj(&root, "rateLimit") {
-            cfg.rate_limit.enabled = get_bool(rl, "enabled").unwrap_or(false);
-            if let Some(rps) = rl.get("requestsPerSecond").and_then(|v| v.as_f64()) {
+            cfg.rate_limit.enabled =
+                strict_bool(rl, "enabled", "rateLimit.enabled")?.unwrap_or(false);
+            if let Some(v) = rl.get("requestsPerSecond") {
+                let rps = v.as_f64().ok_or_else(|| {
+                    anyhow::anyhow!("rateLimit.requestsPerSecond must be a finite number")
+                })?;
+                if !rps.is_finite() || rps < 0.0 {
+                    anyhow::bail!("rateLimit.requestsPerSecond must be a finite number >= 0");
+                }
                 cfg.rate_limit.requests_per_second = rps;
             }
-            if let Some(burst) = get_u64(rl, "burst") {
+            if let Some(v) = rl.get("burst") {
+                let burst = v.as_u64().ok_or_else(|| {
+                    anyhow::anyhow!("rateLimit.burst must be a non-negative integer")
+                })?;
                 cfg.rate_limit.burst = u32::try_from(burst)
                     .map_err(|_| anyhow::anyhow!("rateLimit.burst is too large"))?;
             }
-            cfg.rate_limit_per_token = get_bool(rl, "perToken").unwrap_or(true);
+            cfg.rate_limit_per_token =
+                strict_bool(rl, "perToken", "rateLimit.perToken")?.unwrap_or(true);
         }
         if let Some(audit) = obj(&root, "audit") {
-            cfg.audit.enabled = get_bool(audit, "enabled").unwrap_or(false);
-            if let Some(n) = get_u64(audit, "capacity") {
-                cfg.audit.capacity = n as usize;
+            cfg.audit.enabled = strict_bool(audit, "enabled", "audit.enabled")?.unwrap_or(false);
+            if let Some(v) = audit.get("capacity") {
+                let n = v.as_u64().ok_or_else(|| {
+                    anyhow::anyhow!("audit.capacity must be a non-negative integer")
+                })?;
+                if n == 0 {
+                    anyhow::bail!("audit.capacity must be >= 1");
+                }
+                cfg.audit.capacity = usize::try_from(n)
+                    .map_err(|_| anyhow::anyhow!("audit.capacity is too large"))?;
             }
             if let Some(p) = get_str_from(audit, "persistPath") {
                 cfg.audit.persist_path = if p.trim().is_empty() {
@@ -523,7 +585,7 @@ impl EgmConfig {
                 let jwt = jwt_val
                     .as_object()
                     .ok_or_else(|| anyhow::anyhow!("auth.jwt must be a JSON object"))?;
-                cfg.jwt.enabled = get_bool(jwt, "enabled").unwrap_or(false);
+                cfg.jwt.enabled = strict_bool(jwt, "enabled", "auth.jwt.enabled")?.unwrap_or(false);
                 if let Some(alg) = get_str_from(jwt, "algorithm") {
                     cfg.jwt.algorithm = JwtAlgorithm::parse(alg)
                         .ok_or_else(|| anyhow::anyhow!("invalid auth.jwt.algorithm '{alg}'"))?;
@@ -628,7 +690,7 @@ impl EgmConfig {
             }
         }
         if let Some(tls) = obj(&root, "tls") {
-            cfg.tls.enabled = get_bool(tls, "enabled").unwrap_or(false);
+            cfg.tls.enabled = strict_bool(tls, "enabled", "tls.enabled")?.unwrap_or(false);
             cfg.tls.cert_path = get_str_from(tls, "certPath").map(str::to_string);
             cfg.tls.key_path = get_str_from(tls, "keyPath").map(str::to_string);
             cfg.tls.client_ca_path = get_str_from(tls, "clientCaPath").map(str::to_string);
@@ -647,6 +709,46 @@ impl EgmConfig {
 
     /// 校验跨字段约束（启动前调用；`from_json_str` 尾部也会调用）。
     pub fn validate(&self) -> anyhow::Result<()> {
+        if self.bind_path.trim().is_empty() || !self.bind_path.starts_with('/') {
+            anyhow::bail!("bind.path must be non-empty and start with '/'");
+        }
+        if self.session.max_concurrent == 0 {
+            anyhow::bail!("session.maxConcurrent must be >= 1");
+        }
+        if self.name.trim().is_empty() {
+            anyhow::bail!("server.name must not be empty");
+        }
+        if self.version.trim().is_empty() {
+            anyhow::bail!("server.version must not be empty");
+        }
+        #[cfg(not(feature = "tls"))]
+        if self.tls.enabled {
+            anyhow::bail!("tls.enabled requires egm-core feature `tls`");
+        }
+        #[cfg(not(feature = "jwt"))]
+        if self.jwt.enabled {
+            anyhow::bail!("auth.jwt.enabled requires egm-core feature `jwt`");
+        }
+        #[cfg(not(feature = "rbac"))]
+        if !self.principals.is_empty() {
+            anyhow::bail!("auth.principals requires egm-core feature `rbac`");
+        }
+        #[cfg(not(feature = "oauth"))]
+        if self.oauth.protected_resource.is_some() {
+            anyhow::bail!("oauth.protectedResource requires egm-core feature `oauth`");
+        }
+        #[cfg(not(feature = "rate-limit"))]
+        if self.rate_limit.enabled {
+            anyhow::bail!("rateLimit.enabled requires egm-core feature `rate-limit`");
+        }
+        #[cfg(not(feature = "audit"))]
+        if self.audit.enabled || self.audit.persist_path.is_some() {
+            anyhow::bail!("audit requires egm-core feature `audit`");
+        }
+        #[cfg(not(feature = "tasks"))]
+        if self.tasks.enabled {
+            anyhow::bail!("tasks.enabled requires egm-core feature `tasks`");
+        }
         if self.rate_limit.enabled
             && (!self.rate_limit.requests_per_second.is_finite()
                 || self.rate_limit.requests_per_second <= 0.0)
@@ -655,8 +757,8 @@ impl EgmConfig {
                 "rateLimit.requestsPerSecond must be a finite number > 0 when rateLimit.enabled is true"
             );
         }
-        if self.audit.enabled && self.audit.capacity == 0 {
-            anyhow::bail!("audit.capacity must be >= 1 when audit.enabled is true");
+        if self.audit.capacity == 0 {
+            anyhow::bail!("audit.capacity must be >= 1");
         }
         let mut seen_names = std::collections::HashSet::new();
         let mut seen_tokens = std::collections::HashSet::new();
@@ -1113,5 +1215,54 @@ mod tests {
             validate_bind_address("127.0.0.1").unwrap().to_string(),
             "127.0.0.1"
         );
+    }
+
+    #[test]
+    fn strict_types_and_ranges_are_rejected() {
+        for (json, key) in [
+            (r#"{"bind":{"port":70000}}"#, "port"),
+            (r#"{"bind":{"port":"7000"}}"#, "port"),
+            (r#"{"bind":{"path":""}}"#, "path"),
+            (r#"{"bind":{"path":"mcp"}}"#, "path"),
+            (r#"{"session":{"maxConcurrent":0}}"#, "maxConcurrent"),
+            (r#"{"session":{"maxConcurrent":-1}}"#, "maxConcurrent"),
+            (r#"{"pagination":{"pageSize":-1}}"#, "pageSize"),
+            (r#"{"rateLimit":{"enabled":true,"burst":-1}}"#, "burst"),
+            (r#"{"audit":{"enabled":true,"capacity":0}}"#, "capacity"),
+            (
+                r#"{"tasks":{"enabled":true,"pollIntervalMs":0}}"#,
+                "pollIntervalMs",
+            ),
+            (r#"{"auth":{"enabled":"yes"}}"#, "auth.enabled"),
+            (r#"{"access":{"whitelistPaths":"/mcp"}}"#, "whitelistPaths"),
+        ] {
+            let err = EgmConfig::from_json_str(json).unwrap_err().to_string();
+            assert!(err.contains(key), "json={json} err={err}");
+        }
+    }
+
+    #[test]
+    fn removed_dead_session_keys_are_rejected() {
+        for key in ["idleTimeoutMs", "shutdownTimeoutMs"] {
+            let err = EgmConfig::from_json_str(&format!(r#"{{"session":{{"{key}":1000}}}}"#))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(key), "err={err}");
+        }
+    }
+
+    #[test]
+    fn validate_config_summary_is_shared_entry() {
+        let summary = validate_config_summary(
+            r#"{"bind":{"port":7331,"path":"/mcp"},"network":{"addresses":[" 127.0.0.1 ","127.0.0.1"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(summary["valid"], serde_json::json!(true));
+        assert_eq!(summary["bind"]["port"], serde_json::json!(7331));
+        assert_eq!(
+            summary["network"]["addresses"],
+            serde_json::json!(["127.0.0.1"])
+        );
+        assert!(validate_config_summary(r#"{"bind":{"port":70000}}"#).is_err());
     }
 }

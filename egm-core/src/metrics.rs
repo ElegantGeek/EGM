@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
+pub use crate::host::ToolOutcome;
+
 /// 单工具调用统计。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ToolStat {
@@ -17,14 +19,6 @@ pub struct ToolStat {
     pub errors: u64,
     pub cancelled: u64,
     pub total_ms: u64,
-}
-
-/// 工具调用结果分类（用于指标）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolOutcome {
-    Ok,
-    Error,
-    Cancelled,
 }
 
 /// 服务器运行指标（线程安全，可 Clone 共享）。

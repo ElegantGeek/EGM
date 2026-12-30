@@ -9,12 +9,12 @@ EGM 是面向 Android 的通用 MCP SDK。本模块是 Kotlin 宿主门面 AAR�
 ```kotlin
 // 发布坐标
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.10.1")
+    implementation("com.elegantgeek.egm:egm:0.11.0")
 }
 
 // 或直接引用 AAR
 dependencies {
-    implementation(files("libs/egm-0.10.1.aar"))
+    implementation(files("libs/egm-0.11.0.aar"))
 }
 ```
 
@@ -65,7 +65,7 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 | 类型 | 说明 |
 | --- | --- |
 | `EgmServer` | 门面：`start()` / `stop()` / `status()` / `listTools()` / `auditTail(limit)` / `notifyResourceUpdated(uri)` / `destroy()`；只读属性 `isRunning` / `bearerToken` / `port` / `addr` / `addrs` / `path` / `bindAddresses`。 |
-| `EgmServer.Builder` | `name` / `version`（默认 `0.10.1`）/ `instructions` / `token` / `bindAddresses`（默认 `mutableListOf("127.0.0.1")`，仅是初始 / 未配置默认）/ `port` / `path` / `taskEnabled` / `maxConcurrent` / `shutdownTimeoutMs`；扩展字段 `pageSize` / `elicitationEnabled` / `loggingEnabled` / `idleTimeoutMs`（预留，当前内核不生效）/ `allowedOrigins` / `whitelistPaths` / 限流 / 审计（含 `auditPersistPath`）/ 任务轮询与 TTL / TLS / JWT / `principals` / `oauthProtectedResource`；`addTool(vararg)` / `addTools(List)` / `listTools()` / `build()`。 |
+| `EgmServer.Builder` | `name` / `version`（默认 `0.11.0`）/ `instructions` / `token` / `bindAddresses`（默认 `mutableListOf("127.0.0.1")`，仅是初始 / 未配置默认）/ `port` / `path` / `taskEnabled` / `maxConcurrent` / `shutdownTimeoutMs`；扩展字段 `pageSize` / `elicitationEnabled` / `loggingEnabled` / `idleTimeoutMs`（预留，当前内核不生效）/ `allowedOrigins` / `whitelistPaths` / 限流 / 审计（含 `auditPersistPath`）/ 任务轮询与 TTL / TLS / JWT / `principals` / `oauthProtectedResource`；`addTool(vararg)` / `addTools(List)` / `listTools()` / `build()`。 |
 | `EgmPrincipal` | RBAC 静态主体：`name` / `token` / `scopes`（**空 / 省略 = 默认拒绝，显式 `["*"]` 才全权**）。 |
 | `EgmOAuthProtectedResource` | OAuth 受保护资源元数据：`resource` / `authorizationServers` / `scopesSupported`。 |
 | `EgmNetworkAddress` / `EgmNetworkInterface` | 可选 IPv4 地址与网卡描述；`endpoint(port, path)` 拼接端点。`127.0.0.1` 是普通可选项。 |

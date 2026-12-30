@@ -1,7 +1,8 @@
 # egm-host
 
 EGM 宿主基础件 crate：IPv4 多地址统一端口绑定、访问策略（Host / 路径 / Origin）、
-Bearer 令牌保险库、并发在途闸门、令牌桶限流、访问审计、RBAC 主体判定、JWT 校验、TLS 装配。
+Bearer 令牌保险库、并发在途闸门，以及可选企业模块（令牌桶限流、访问审计、RBAC 主体判定、JWT 校验、TLS 装配）。
+默认 feature `enterprise`；`--no-default-features` 仅编译核心 `config`/`concurrency`/`policy`/`port`/`token`。
 契约见 [`../docs/CORE-API.md`](../docs/CORE-API.md)。
 
 ## 模块一览
@@ -12,11 +13,14 @@ Bearer 令牌保险库、并发在途闸门、令牌桶限流、访问审计、R
 | `policy` | Host / 路径 / Origin 白名单评估；Host 校验在鉴权层之前，拒绝映射 403。 |
 | `token` | 高熵令牌生成、摘要存储、常量时间比对。 |
 | `concurrency` | tokio `Semaphore` 并发上限包装。 |
-| `ratelimit` | 每键令牌桶限流：连续按真实时间补充、超容量封顶、拒绝计数。 |
-| `audit` | 环形审计队列、JSONL 落盘、令牌指纹（只存 SHA-256 摘要）。 |
-| `rbac` | 主体作用域判定（全权 / 前缀通配 / 精确匹配）、令牌摘要存储、RPC 方法 → scope 映射。 |
-| `jwt` | HS256 / RS256 / ES256 JWT 校验（ring 实现）：签名、exp / nbf / iss / aud / scope 声明校验。 |
-| `tls` | rustls 服务端装配：证书链 / 私钥加载、客户端证书认证（None / Optional / Require）。 |
+| `config` | 纯配置数据类型（始终编译）：`AuditConfig` / `JwtConfig` / `JwtAlgorithm` / `RateLimitConfig` / `TlsConfig` / `ClientAuthMode`。 |
+| `ratelimit`（feature `rate-limit`） | 每键令牌桶限流：连续按真实时间补充、超容量封顶、拒绝计数。 |
+| `audit`（feature `audit`） | 环形审计队列、JSONL 落盘。 |
+| `rbac`（feature `rbac`） | 主体作用域判定（全权 / 前缀通配 / 精确匹配）、令牌摘要存储、RPC 方法 → scope 映射。 |
+| `jwt`（feature `jwt`） | HS256 / RS256 / ES256 JWT 校验（ring 实现）：签名、exp / nbf / iss / aud / scope 声明校验。 |
+| `tls`（feature `tls`） | rustls 服务端装配：证书链 / 私钥加载、客户端证书认证（None / Optional / Require）。 |
+
+`token_fingerprint` 位于核心 `token` 模块（始终可用），`audit` 复用同一实现。
 
 ## 公共 API 摘要
 
@@ -39,7 +43,7 @@ Bearer 令牌保险库、并发在途闸门、令牌桶限流、访问审计、R
 
 ```toml
 [dependencies]
-egm-host = { path = "../egm-host", version = "0.10.1" }
+egm-host = { path = "../egm-host", version = "0.11.0" }
 tokio = { version = "1", features = ["net", "sync"] }
 ```
 
@@ -62,9 +66,9 @@ assert!(vault.verify("egm_local_token"));
 ## 边界
 
 - 纯 IPv4：不监听、不接受、不解析 IPv6 / 双栈 / 方括号地址 / 主机名。
-- 本 crate 仅提供上述端口、策略、令牌、并发、限流、审计、RBAC、JWT 与 TLS 基础件。
+- 本 crate 仅提供上述端口、策略、令牌、并发基础件与可选限流/审计/RBAC/JWT/TLS 模块。
 
 ## 版本与许可证
 
-版本 `0.10.1`；许可证 Apache-2.0。测试以 `cargo test -p egm-host` 与 `bash scripts/verify.sh`
+版本 `0.11.0`；许可证 Apache-2.0。测试以 `cargo test -p egm-host` 与 `bash scripts/verify.sh`
 实测为准。

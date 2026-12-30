@@ -8,6 +8,20 @@ readme = "README.md"
 keywords = ["mcp", "modelcontextprotocol", "rpc", "server"]
 categories = ["Network Programming", "Web Programming"]
 
+[features]
+# 核心最小集：tools/resources/prompts + HTTP/stdio + IPv4 绑定 + Bearer + 基础状态 + 工具列表。
+# 默认带上 enterprise 以兼容默认构建；`--no-default-features` 可裁出纯核心。
+default = ["enterprise"]
+enterprise = ["tls", "jwt", "rbac", "rate-limit", "audit", "metrics", "tasks", "oauth", "egm-host/enterprise"]
+tls = ["egm-host/tls", "dep:tokio-rustls"]
+jwt = ["egm-host/jwt"]
+rbac = ["egm-host/rbac"]
+rate-limit = ["egm-host/rate-limit"]
+audit = ["egm-host/audit"]
+metrics = []
+tasks = []
+oauth = []
+
 [lib]
 name = "egm_core"
 path = "src/lib.rs"
@@ -22,10 +36,10 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 http-body = "1"
 tokio-util = "0.7"
 base64 = "0.22"
-tokio-rustls = { version = "0.26", default-features = false }
+tokio-rustls = { version = "0.26", default-features = false, optional = true }
 
 # Core 内部模块薄转发 egm-host crate。
-egm-host = { path = "../egm-host", version = "0.10.1" }
+egm-host = { path = "../egm-host", version = "0.11.0", default-features = false }
 
 [dev-dependencies]
 rmcp = { workspace = true, features = ["client"] }

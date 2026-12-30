@@ -20,20 +20,24 @@ use rmcp::ErrorData as McpError;
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams,
-    CancelledNotificationParam, CompleteRequestParams, CompleteResult, ContentBlock,
-    CreateTaskResult, DetailedTask, GetPromptRequestParams, GetPromptResponse, GetPromptResult,
-    GetTaskParams, GetTaskResult, ListPromptsResult, ListResourceTemplatesResult,
-    ListResourcesResult, ListToolsResult, MetaObject, PaginatedRequestParams,
-    ProgressNotificationParam, ProgressToken, PromptMessage, ReadResourceRequestParams,
-    ReadResourceResponse, ReadResourceResult, Reference, Resource, ResourceContents,
-    ResourceTemplate, SetLevelRequestParams, SubscribeRequestParams, SubscriptionFilter, Task,
-    Tool, UnsubscribeRequestParams, UpdateTaskParams,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
+    CompleteRequestParams, CompleteResult, ContentBlock, GetPromptRequestParams, GetPromptResponse,
+    GetPromptResult, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
+    ListToolsResult, MetaObject, PaginatedRequestParams, ProgressNotificationParam, ProgressToken,
+    PromptMessage, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Reference,
+    Resource, ResourceContents, ResourceTemplate, SetLevelRequestParams, SubscribeRequestParams,
+    SubscriptionFilter, Tool, UnsubscribeRequestParams,
+};
+#[cfg(feature = "tasks")]
+use rmcp::model::{
+    CancelTaskParams, CreateTaskResult, GetTaskParams, GetTaskResult, UpdateTaskParams,
 };
 use rmcp::service::{
     NotificationContext, Peer, RequestContext, SubscriptionContext, SubscriptionSendError,
 };
-use rmcp::task_manager::{TaskContext, TaskExit, TaskManager, TaskOptions};
+use rmcp::task_manager::TaskContext;
+#[cfg(feature = "tasks")]
+use rmcp::task_manager::{TaskExit, TaskManager, TaskOptions};
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
@@ -41,7 +45,11 @@ use tokio_util::sync::CancellationToken;
 use crate::config::EgmConfig;
 use crate::context::{ToolContext, level_rank};
 use crate::host;
-use crate::host::{AuditEntry, AuditLog, ConcurrencyGate, ServerMetrics, ToolOutcome};
+#[cfg(feature = "metrics")]
+use crate::host::ServerMetrics;
+#[cfg(feature = "audit")]
+use crate::host::{AuditEntry, AuditLog};
+use crate::host::{ConcurrencyGate, ToolOutcome};
 use crate::registry::{RegistryChange, SharedRegistry, ToolEntry};
 
 /// `Value` 归一化为 JSON 对象（非对象返回空对象）。
@@ -172,13 +180,17 @@ pub struct EgmHandler {
     started_at: Instant,
     actual_addrs: Arc<Mutex<Vec<SocketAddrV4>>>,
     log_level: Arc<AtomicU8>,
+    #[cfg(feature = "tasks")]
     tasks: TaskManager,
+    #[cfg(feature = "metrics")]
     metrics: Arc<ServerMetrics>,
+    #[cfg(feature = "audit")]
     audit: Arc<AuditLog>,
     peers: Arc<Mutex<Vec<PeerEntry>>>,
     /// 旧协议按会话键隔离的 `resources/subscribe` 订阅 URI 集合。
     legacy_subscriptions: Arc<Mutex<HashMap<usize, HashSet<String>>>>,
     /// 任务路径的独立并发闸口，上限与 `session.maxConcurrent` 一致。
+    #[cfg(feature = "tasks")]
     task_gate: Arc<ConcurrencyGate>,
     /// 审计/状态用的可选服务端运行时信息（tls 等）。
     tls_enabled: AtomicBool,
@@ -191,10 +203,11 @@ impl EgmHandler {
         config: Arc<EgmConfig>,
         registry: Arc<SharedRegistry>,
         gate: Arc<ConcurrencyGate>,
-        metrics: Arc<ServerMetrics>,
-        audit: Arc<AuditLog>,
+        #[cfg(feature = "metrics")] metrics: Arc<ServerMetrics>,
+        #[cfg(feature = "audit")] audit: Arc<AuditLog>,
     ) -> Self {
         let rbac_enabled = !config.principals.is_empty() || config.jwt.enabled;
+        #[cfg(feature = "tasks")]
         let task_gate = Arc::new(ConcurrencyGate::new(config.session.max_concurrent));
         Self {
             tls_enabled: AtomicBool::new(config.tls.enabled),
@@ -204,22 +217,28 @@ impl EgmHandler {
             started_at: Instant::now(),
             actual_addrs: Arc::new(Mutex::new(Vec::new())),
             log_level: Arc::new(AtomicU8::new(0)),
+            #[cfg(feature = "tasks")]
             tasks: TaskManager::new(),
+            #[cfg(feature = "metrics")]
             metrics,
+            #[cfg(feature = "audit")]
             audit,
             peers: Arc::new(Mutex::new(Vec::new())),
             legacy_subscriptions: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(feature = "tasks")]
             task_gate,
             rbac_enabled,
         }
     }
 
     /// 共享指标句柄（HTTP 中间件与处理器共用同一份计数）。
+    #[cfg(feature = "metrics")]
     pub fn metrics(&self) -> Arc<ServerMetrics> {
         self.metrics.clone()
     }
 
     /// 共享审计日志句柄。
+    #[cfg(feature = "audit")]
     pub fn audit_log(&self) -> Arc<AuditLog> {
         self.audit.clone()
     }
@@ -236,6 +255,7 @@ impl EgmHandler {
 
     /// 关闭任务管理器（取消所有在途任务）。
     pub fn shutdown(&self) {
+        #[cfg(feature = "tasks")]
         self.tasks.shutdown();
     }
 
@@ -250,7 +270,6 @@ impl EgmHandler {
             .lock()
             .expect("addr lock poisoned")
             .clone();
-        // 兜底首地址同样过滤未指定地址（0.0.0.0），保证 status 绝不出现通配地址。
         let fallback_host = self
             .config
             .network
@@ -287,7 +306,7 @@ impl EgmHandler {
         };
         let tools = self.registry.tool_names();
         let tls_on = self.tls_enabled.load(Ordering::Relaxed) && self.config.tls.enabled;
-        json!({
+        let mut status = json!({
             "status": "running",
             "running": true,
             "name": self.config.name,
@@ -323,17 +342,6 @@ impl EgmHandler {
                 "mtls": tls_on && self.config.tls.client_auth != crate::config::ClientAuthMode::None,
             },
             "pagination": { "pageSize": self.config.pagination.page_size },
-            "tasks": {
-                "enabled": self.config.tasks.enabled,
-                "pollIntervalMs": self.config.tasks.poll_interval_ms,
-                "ttlMs": self.config.tasks.ttl_ms,
-                "running": self.tasks.running_task_count(),
-            },
-            "audit": {
-                "enabled": self.audit.enabled(),
-                "size": self.audit.len(),
-                "capacity": self.audit.capacity(),
-            },
             "security": {
                 "principals": self.config.principals.len() + usize::from(self.config.auth.enabled),
                 "rbac": self.rbac_enabled,
@@ -349,16 +357,39 @@ impl EgmHandler {
                 },
                 "audit": self.config.audit.enabled,
             },
-            "metrics": self.metrics.snapshot_json(),
-        })
+        });
+        #[cfg(feature = "tasks")]
+        {
+            status["tasks"] = json!({
+                "enabled": self.config.tasks.enabled,
+                "pollIntervalMs": self.config.tasks.poll_interval_ms,
+                "ttlMs": self.config.tasks.ttl_ms,
+                "running": self.tasks.running_task_count(),
+            });
+        }
+        #[cfg(feature = "audit")]
+        {
+            status["audit"] = json!({
+                "enabled": self.audit.enabled(),
+                "size": self.audit.len(),
+                "capacity": self.audit.capacity(),
+            });
+        }
+        #[cfg(feature = "metrics")]
+        {
+            status["metrics"] = self.metrics.snapshot_json();
+        }
+        status
     }
 
     /// 仅导出运行指标 JSON（供宿主 Prometheus 适配器或日志系统采集）。
+    #[cfg(feature = "metrics")]
     pub fn metrics_json(&self) -> Value {
         self.metrics.snapshot_json()
     }
 
     /// 读取最近 `limit` 条审计记录（按时间正序，旧→新）。
+    #[cfg(feature = "audit")]
     pub fn audit_tail(&self, limit: usize) -> Vec<AuditEntry> {
         self.audit.tail(limit)
     }
@@ -407,6 +438,7 @@ impl EgmHandler {
                 RegistryChange::Prompts => peer.notify_prompt_list_changed().await,
             };
             if result.is_ok() {
+                #[cfg(feature = "metrics")]
                 self.metrics.record_notification_sent();
                 alive.push((key, peer));
             }
@@ -440,6 +472,7 @@ impl EgmHandler {
                 ))
                 .await;
             if result.is_ok() {
+                #[cfg(feature = "metrics")]
                 self.metrics.record_notification_sent();
             } else {
                 dead.push(key);
@@ -511,29 +544,34 @@ impl EgmHandler {
         duration_ms: u64,
         detail: &str,
     ) {
+        let _ = (tool, outcome, duration_ms, detail);
+        #[cfg(feature = "metrics")]
         self.metrics.record_tool_call(tool, outcome, duration_ms);
-        let outcome_str = match outcome {
-            ToolOutcome::Ok => "ok",
-            ToolOutcome::Error => "error",
-            ToolOutcome::Cancelled => "cancelled",
-        };
-        self.audit.record(AuditEntry {
-            seq: 0,
-            ts_ms: 0,
-            kind: "tool".to_string(),
-            outcome: outcome_str.to_string(),
-            status: None,
-            method: Some("tools/call".to_string()),
-            path: None,
-            tool: Some(tool.to_string()),
-            principal: None,
-            detail: if detail.is_empty() {
-                None
-            } else {
-                Some(detail.to_string())
-            },
-            duration_ms,
-        });
+        #[cfg(feature = "audit")]
+        {
+            let outcome_str = match outcome {
+                ToolOutcome::Ok => "ok",
+                ToolOutcome::Error => "error",
+                ToolOutcome::Cancelled => "cancelled",
+            };
+            self.audit.record(AuditEntry {
+                seq: 0,
+                ts_ms: 0,
+                kind: "tool".to_string(),
+                outcome: outcome_str.to_string(),
+                status: None,
+                method: Some("tools/call".to_string()),
+                path: None,
+                tool: Some(tool.to_string()),
+                principal: None,
+                detail: if detail.is_empty() {
+                    None
+                } else {
+                    Some(detail.to_string())
+                },
+                duration_ms,
+            });
+        }
     }
 }
 
@@ -552,6 +590,7 @@ impl ServerHandler for EgmHandler {
         if self.config.logging.enabled {
             capabilities.logging = Some(rmcp::model::JsonObject::new());
         }
+        #[cfg(feature = "tasks")]
         if self.config.tasks.enabled {
             capabilities
                 .extensions
@@ -673,108 +712,120 @@ impl ServerHandler for EgmHandler {
             logging_enabled: self.config.logging.enabled,
             log_level: self.log_level.clone(),
         };
+        #[cfg(feature = "tasks")]
         let client_supports_tasks = ctx
             .client_capabilities()
             .map(|caps| caps.supports_tasks())
             .unwrap_or(false);
 
-        // ---- 任务路径：tasks.enabled 且客户端声明 tasks 能力时，把本次 tools/call 物化为任务 ----
-        if self.config.tasks.enabled && client_supports_tasks {
-            // 任务执行同样受 maxConcurrent 上限约束；无可用任务槽位时拒绝创建任务。
-            let task_permit = self
-                .task_gate
-                .try_acquire()
-                .map_err(|()| McpError::internal_error("max_concurrent_reached", None))?;
-            let registry_entry = entry.clone();
-            let args_for_task = args.clone();
-            let info_for_task = Arc::new(info);
-            let metrics = self.metrics.clone();
-            let audit = self.audit.clone();
-            let config = self.config.clone();
-            let options = TaskOptions::new()
-                .with_poll_interval_ms(self.config.tasks.poll_interval_ms)
-                .with_ttl_ms(self.config.tasks.ttl_ms);
-            let task = self.tasks.spawn(options, move |task_ctx: TaskContext| {
-                Box::pin(async move {
-                    // 许可随任务未来存活，任务结束（完成/失败/取消/超时）后释放。
-                    let _permit = task_permit;
-                    let task_id = task_ctx.task_id().to_string();
-                    let cancel = CancellationToken::new();
-                    let ctx_for_tool = info_for_task.make_ctx(
-                        Some(task_id.clone()),
-                        cancel.clone(),
-                        Some(task_ctx.clone()),
-                    );
-                    let run = registry_entry.call_with_context(args_for_task, ctx_for_tool);
-                    tokio::pin!(run);
-                    let started = Instant::now();
-                    let result = tokio::select! {
-                        biased;
-                        r = &mut run => r,
-                        _ = task_ctx.cancelled() => {
-                            cancel.cancel();
-                            run.await
+        #[cfg(feature = "tasks")]
+        {
+            // ---- 任务路径：tasks.enabled 且客户端声明 tasks 能力时，把本次 tools/call 物化为任务 ----
+            if self.config.tasks.enabled && client_supports_tasks {
+                // 任务执行同样受 maxConcurrent 上限约束；无可用任务槽位时拒绝创建任务。
+                let task_permit = self
+                    .task_gate
+                    .try_acquire()
+                    .map_err(|()| McpError::internal_error("max_concurrent_reached", None))?;
+                let registry_entry = entry.clone();
+                let args_for_task = args.clone();
+                let info_for_task = Arc::new(info);
+                #[cfg(feature = "metrics")]
+                let metrics = self.metrics.clone();
+                #[cfg(feature = "audit")]
+                let audit = self.audit.clone();
+                let config = self.config.clone();
+                let options = TaskOptions::new()
+                    .with_poll_interval_ms(self.config.tasks.poll_interval_ms)
+                    .with_ttl_ms(self.config.tasks.ttl_ms);
+                let task = self.tasks.spawn(options, move |task_ctx: TaskContext| {
+                    Box::pin(async move {
+                        // 许可随任务未来存活，任务结束（完成/失败/取消/超时）后释放。
+                        let _permit = task_permit;
+                        let task_id = task_ctx.task_id().to_string();
+                        let cancel = CancellationToken::new();
+                        let ctx_for_tool = info_for_task.make_ctx(
+                            Some(task_id.clone()),
+                            cancel.clone(),
+                            Some(task_ctx.clone()),
+                        );
+                        let run = registry_entry.call_with_context(args_for_task, ctx_for_tool);
+                        tokio::pin!(run);
+                        let started = Instant::now();
+                        let result = tokio::select! {
+                            biased;
+                            r = &mut run => r,
+                            _ = task_ctx.cancelled() => {
+                                cancel.cancel();
+                                run.await
+                            }
+                        };
+                        let duration_ms = started.elapsed().as_millis() as u64;
+                        let outcome = match &result {
+                            _ if cancel.is_cancelled() || task_ctx.is_cancel_requested() => {
+                                ToolOutcome::Cancelled
+                            }
+                            Ok(CallToolResponse::Complete(r)) if r.is_error == Some(true) => {
+                                ToolOutcome::Error
+                            }
+                            Ok(_) => ToolOutcome::Ok,
+                            Err(_) => ToolOutcome::Error,
+                        };
+                        #[cfg(feature = "metrics")]
+                        metrics.record_tool_call(&registry_entry.name, outcome, duration_ms);
+                        #[cfg(feature = "audit")]
+                        let _ = &audit;
+                        #[cfg(feature = "audit")]
+                        audit.record(AuditEntry {
+                            seq: 0,
+                            ts_ms: 0,
+                            kind: "tool".to_string(),
+                            outcome: match outcome {
+                                ToolOutcome::Ok => "ok",
+                                ToolOutcome::Error => "error",
+                                ToolOutcome::Cancelled => "cancelled",
+                            }
+                            .to_string(),
+                            status: None,
+                            method: Some("tools/call".to_string()),
+                            path: None,
+                            tool: Some(registry_entry.name.clone()),
+                            principal: None,
+                            detail: Some(format!("task:{task_id}")),
+                            duration_ms,
+                        });
+                        let _ = &config;
+                        if outcome == ToolOutcome::Cancelled {
+                            return Err(TaskExit::Cancelled);
                         }
-                    };
-                    let duration_ms = started.elapsed().as_millis() as u64;
-                    let outcome = match &result {
-                        _ if cancel.is_cancelled() || task_ctx.is_cancel_requested() => {
-                            ToolOutcome::Cancelled
+                        match result {
+                            Ok(CallToolResponse::Complete(result)) => Ok(result),
+                            Ok(_) => Err(TaskExit::Error(McpError::internal_error(
+                                "task_unsupported_response",
+                                None,
+                            ))),
+                            Err(msg) => Ok(CallToolResult::error(vec![ContentBlock::text(msg)])),
                         }
-                        Ok(CallToolResponse::Complete(r)) if r.is_error == Some(true) => {
-                            ToolOutcome::Error
-                        }
-                        Ok(_) => ToolOutcome::Ok,
-                        Err(_) => ToolOutcome::Error,
-                    };
-                    metrics.record_tool_call(&registry_entry.name, outcome, duration_ms);
-                    audit.record(AuditEntry {
-                        seq: 0,
-                        ts_ms: 0,
-                        kind: "tool".to_string(),
-                        outcome: match outcome {
-                            ToolOutcome::Ok => "ok",
-                            ToolOutcome::Error => "error",
-                            ToolOutcome::Cancelled => "cancelled",
-                        }
-                        .to_string(),
-                        status: None,
-                        method: Some("tools/call".to_string()),
-                        path: None,
-                        tool: Some(registry_entry.name.clone()),
-                        principal: None,
-                        detail: Some(format!("task:{task_id}")),
-                        duration_ms,
-                    });
-                    let _ = &config;
-                    if outcome == ToolOutcome::Cancelled {
-                        return Err(TaskExit::Cancelled);
-                    }
-                    match result {
-                        Ok(CallToolResponse::Complete(result)) => Ok(result),
-                        Ok(_) => Err(TaskExit::Error(McpError::internal_error(
-                            "task_unsupported_response",
-                            None,
-                        ))),
-                        Err(msg) => Ok(CallToolResult::error(vec![ContentBlock::text(msg)])),
-                    }
-                })
-            });
-            self.metrics.record_task_created();
-            self.audit.record(AuditEntry {
-                seq: 0,
-                ts_ms: 0,
-                kind: "tool".to_string(),
-                outcome: "ok".to_string(),
-                status: None,
-                method: Some("tools/call".to_string()),
-                path: None,
-                tool: Some(entry.name.clone()),
-                principal: None,
-                detail: Some(format!("task_created:{}", task.task_id)),
-                duration_ms: started.elapsed().as_millis() as u64,
-            });
-            return Ok(CallToolResponse::Task(CreateTaskResult::new(task)));
+                    })
+                });
+                #[cfg(feature = "metrics")]
+                self.metrics.record_task_created();
+                #[cfg(feature = "audit")]
+                self.audit.record(AuditEntry {
+                    seq: 0,
+                    ts_ms: 0,
+                    kind: "tool".to_string(),
+                    outcome: "ok".to_string(),
+                    status: None,
+                    method: Some("tools/call".to_string()),
+                    path: None,
+                    tool: Some(entry.name.clone()),
+                    principal: None,
+                    detail: Some(format!("task_created:{}", task.task_id)),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                });
+                return Ok(CallToolResponse::Task(CreateTaskResult::new(task)));
+            }
         }
 
         // ---- 同步路径 ----
@@ -1078,7 +1129,10 @@ impl ServerHandler for EgmHandler {
                         RegistryChange::Resources => sink.notify_resource_list_changed().await,
                     };
                     match result {
-                        Ok(()) => self.metrics.record_notification_sent(),
+                        Ok(()) => {
+                            #[cfg(feature = "metrics")]
+                            self.metrics.record_notification_sent()
+                        }
                         Err(SubscriptionSendError::SubscriptionClosed) => return Ok(()),
                         Err(_) => {}
                     }
@@ -1096,7 +1150,10 @@ impl ServerHandler for EgmHandler {
                         .is_some_and(|uris| uris.contains(&uri));
                     if subscribed {
                         match sink.notify_resource_updated(uri).await {
-                            Ok(()) => self.metrics.record_notification_sent(),
+                            Ok(()) => {
+                                #[cfg(feature = "metrics")]
+                                self.metrics.record_notification_sent()
+                            }
                             Err(SubscriptionSendError::SubscriptionClosed) => return Ok(()),
                             Err(_) => {}
                         }
@@ -1126,6 +1183,7 @@ impl ServerHandler for EgmHandler {
         // 客户端进度通知（如长任务取消前的进度回流）仅观测，不改变服务端状态。
     }
 
+    #[cfg(feature = "tasks")]
     async fn get_task(
         &self,
         params: GetTaskParams,
@@ -1137,6 +1195,7 @@ impl ServerHandler for EgmHandler {
         Ok(GetTaskResult::new(self.tasks.get_task(&params.task_id)?))
     }
 
+    #[cfg(feature = "tasks")]
     async fn update_task(
         &self,
         params: UpdateTaskParams,
@@ -1149,6 +1208,7 @@ impl ServerHandler for EgmHandler {
             .update_task(&params.task_id, params.input_responses)
     }
 
+    #[cfg(feature = "tasks")]
     async fn cancel_task(
         &self,
         params: CancelTaskParams,

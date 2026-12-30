@@ -297,3 +297,11 @@ mod tests {
         assert_eq!(d.len(), "sha256:".len() + 64);
     }
 }
+
+/// 计算 token 的 SHA-256 指纹（`sha256:<12 hex>`，只存摘要，不泄露明文）。
+pub fn token_fingerprint(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(token.as_bytes());
+    let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
+    format!("sha256:{}", &hex[..12])
+}

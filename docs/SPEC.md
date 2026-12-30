@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | 0.10.1（2026-12-30） |
+| 版本 | 0.11.0（2026-12-30） |
 | 定位 | 纯粹、通用的 Android / JVM / Rust **MCP Server SDK**（Streamable HTTP + stdio），无任何 UI |
 | 协议基线 | MCP 规范 2026-07-28，兼容 2025-11-25；JSON-RPC 2.0 |
 | 内核底座 | 官方 Rust SDK `rmcp` 3.16（server 侧），不自研协议 / Schema / 传输栈 |
@@ -32,14 +32,27 @@
   → `Vec<ToolInfo>`（字段：name / title / description / input_schema / output_schema / annotations /
   meta / has_context，不含回调）。
 - **传输**：Streamable HTTP 单端点（主路径）、stdio（桌面 / 测试）。
-- **宿主基础件**：强制 Bearer 鉴权、RBAC 静态主体与 scope 判定、JWT Bearer 校验、OAuth 受保护资源
-  元数据、TLS / mTLS、令牌桶限流、访问审计、运行指标快照、具体 IPv4 地址列表绑定（纯 IPv4，多选、去重保序）
-  与访问策略（Host / 路径 / Origin）、并发在途上限、优雅关闭、空闲端口探测与回读。
+- **宿主基础件**：核心 = 强制 Bearer 鉴权、具体 IPv4 地址列表绑定（纯 IPv4，多选、去重保序）、
+  Host / 路径 / Origin 访问策略、并发在途上限、基础状态、工具列表、优雅关闭、空闲端口探测与回读；
+  可选企业模块 = RBAC、JWT、OAuth 元数据、TLS / mTLS、限流、审计、指标、Tasks（Cargo feature / module，
+  默认 `enterprise` 汇总开启；`--no-default-features` 得纯核心）。
 - **宿主控制与提示**：`start()` / `stop()` / `isRunning` / `status()` 启停与状态 API；
   Kotlin `EgmClientPrompt` 极简 AI 接入提示词（纯文本，无 UI）：固定头 + 端点 + 单独一行
   `端口：<port>` + Authorization，端口行全局恰好一次（端点 URL 内端口保留），端点严格按实际
   绑定的具体 IPv4 地址输出，无额外说明文字。
-- **0.10.1 行为与安全收紧**：
+- **0.11.0 去冗余收口（架构审计见 [`AUDIT-ARCHITECTURE.md`](AUDIT-ARCHITECTURE.md)）**：
+  - 协议层继续直接复用 rmcp 模型/实现（`ServerHandler`、`List*Result`、`CallToolResponse`、`TaskManager`、
+    `SubscriptionContext`、MRTR `input_responses`、进度/取消、Streamable HTTP / stdio），EGM 只保留注册表桥接、
+    统一薄分页 helper、旧协议订阅 bridge 与 Android/JNI/Kotlin/纯 IPv4/宿主契约/可选治理层。
+  - 配置校验单一真源：Rust parser+validate 为唯一规则源；Kotlin Builder 只收集并序列化 JSON，`validate()`/`start()`
+    调用 JNI `validateConfig`；`EgmNetworks.validate*` 同样委托 native；`egmctl validate-config/validate-addresses`
+    调用 Rust CLI `egm-validate`（内部同一 `validate_config_json`）。
+  - 企业模块可选 feature：`tls`/`jwt`/`rbac`/`rate-limit`/`audit`/`metrics`/`tasks`/`oauth`，汇总 `enterprise`（默认开启）。
+  - Kotlin API 收敛：移除 `EgmPrincipal`、`EgmOAuthProtectedResource`、企业专用 Builder 字段、`auditTail` 与
+    `EgmStatus` 企业扩展 map；企业配置经 `Builder.advancedConfigJson` 透传（深度合并、Bearer 强制）；保留
+    `listTools()`/`EgmToolInfo`/`validate()`/`status()`（核心字段 + scheme/tls + raw）。
+  - 删除死配置 `session.idleTimeoutMs` / `session.shutdownTimeoutMs`，JSON 中仍出现则校验明确报错。
+- **历史行为与安全收紧（0.10.x 保留）**：
   - TLS 握手在 accept 后由独立任务并发完成；单连接握手超时 10s，单 listener 最多 64 个在途握手
     （达上限暂缓 accept，由内核 backlog 排队），慢握手不阻塞其它 TLS 连接。
   - 请求层级：`审计（最外层）→ 访问策略 → 鉴权 → RBAC → 限流 → 并发`；策略拒绝（Host / Origin / 路径）
@@ -53,7 +66,6 @@
     遇 broadcast `Lagged` 继续循环，仅 `Closed` 退出。
   - 配置严格校验：根必须为 JSON 对象；`pagination.pageSize` 非负整数；`auth.jwt` 为对象；
     `auth.principals` 为数组且 scopes 元素全字符串；HS256 `secret` ≥ 32 字节；`Retry-After` 封顶 3600s。
-  - `idleTimeoutMs` 为预留字段，当前内核不生效。
 - **交付形态**：Rust crate（`egm-core` / `egm-host` / `egm-jni`）、JNI 单桥、Kotlin AAR；对外发布集为纯 SDK。
 
 ## 2. 不提供的能力
@@ -88,8 +100,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
   `["127.0.0.1"]`；多选、去重、保持顺序，不自动叠加地址；空列表与非法项报错。校验拒绝通配地址、
   IPv6、方括号、主机名、链路本地、组播、广播与非法 IPv4。
 - 地址枚举：`EgmNetworks.list()` 返回按网卡分组的可选 IPv4（含 `127.0.0.1`、全局去重、异常回退含 `127.0.0.1`）。
-- 保存前校验：`EgmNetworks.validateBindAddresses(raw)` 逐项校验并去重保序；空列表抛 `EgmException`，
-  与 Builder 报错一致；`Builder.validate()` / `buildConfigJson()` 统一复用。
+- 保存前校验：`EgmNetworks.validateBindAddresses(raw)` 调用 native `validateConfig`（Rust 唯一入口）校验并去重保序；空列表 / 非法项抛 `EgmException`，与 Builder 报错一致。
 - 宿主契约（SDK 不提供 UI）：单一多选 IPv4 列表；清空即 0 项；宿主提供保存按钮（未保存不生效），
   空列表保存必须先调用 `validateBindAddresses` 并弹窗报错、阻止保存 / 重启。SDK 只提供枚举与校验 API。
 - 强制 Bearer 鉴权：匿名配置被拒绝；token 留空自动生成 `egm_` + base64url(32B)；状态 JSON 与日志
@@ -105,7 +116,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 
 配置以 JSON 传入（Rust `EgmConfig::from_json_str` / Kotlin Builder 映射）。缺省字段取默认值，
 未知键忽略；已知键类型 / 取值非法时返回错误。配置承载服务名 / 版本 / 说明、端口路径、绑定地址列表、
-鉴权 token、主体与 JWT、访问白名单、并发与关闭超时、任务、分页、日志、elicitation、限流、审计、TLS。
+鉴权 token、主体与 JWT、访问白名单、并发、任务、分页、日志、elicitation、限流、审计、TLS。
 
 顶层键（camelCase）：
 
@@ -120,7 +131,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 | `auth.jwt{enabled,algorithm,secret,publicKeyPem,issuer,audience,leewaySecs,scopeClaim}` | 对象 | JWT 校验；`algorithm` ∈ HS256 / RS256 / ES256；HS256 `secret` ≥ 32 字节；`leewaySecs` 默认 30，`scopeClaim` 默认 `scope`。 |
 | `oauth{protectedResource{resource,authorizationServers,scopesSupported}}` | 对象 | OAuth 受保护资源元数据；`resource` 必填、`authorizationServers` 非空。 |
 | `access{whitelistPaths,allowedOrigins}` | 字符串数组 | 路径 / Origin 白名单；默认 `whitelistPaths=["/mcp"]`、`allowedOrigins=[]`。 |
-| `session{maxConcurrent,idleTimeoutMs,shutdownTimeoutMs}` | 数值 | 默认 16 / 300000 / 10000。 |
+| `session{maxConcurrent}` | 整数 | 默认 16，必须 ≥ 1。旧 `idleTimeoutMs` / `shutdownTimeoutMs`（死配置）已删除，出现即报错。 |
 | `tasks{enabled,pollIntervalMs,ttlMs}` | 对象 | 默认 `false` / 1000 / 300000；后两者必须 ≥ 1。 |
 | `elicitation{enabled}` | 布尔，默认 `true` | 服务端 elicitation 开关。 |
 | `pagination{pageSize}` | 数值，默认 `50` | `0` 表示不分页。 |
@@ -157,7 +168,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 ## 8. 验收与状态
 
 - 验收以 `bash scripts/verify.sh` 实测为准（FAIL=0 为通过）；测试计数、产物大小与校验和以脚本输出为准。
-- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.10.1.aar`、
-  `EGM-0.10.1-maven.zip`、`EGM-0.10.1-src.tar.gz`、`EGM-CHANGELOG-v0.10.1.md`、
-  `EGM-SHA256SUMS-v0.10.1.txt`。
+- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.11.0.aar`、
+  `EGM-0.11.0-maven.zip`、`EGM-0.11.0-src.tar.gz`、`EGM-CHANGELOG-v0.11.0.md`、
+  `EGM-SHA256SUMS-v0.11.0.txt`。
 - 真机连通与强制 token 真机链路以实测为准。

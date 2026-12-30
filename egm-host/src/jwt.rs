@@ -5,80 +5,14 @@
 //! `jwt_expired` / `jwt_not_yet_valid` / `jwt_bad_issuer` / `jwt_bad_audience` /
 //! `jwt_missing_key` / `jwt_invalid_key`。
 
+pub use crate::config::{JwtAlgorithm, JwtConfig};
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::hmac;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use serde_json::Value;
 use subtle::ConstantTimeEq;
-
-/// JWT 签名算法。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JwtAlgorithm {
-    /// HMAC-SHA256（对称）。
-    Hs256,
-    /// RSA PKCS#1 v1.5 SHA-256（公钥 SPKI PEM）。
-    Rs256,
-    /// ECDSA P-256 SHA-256（签名为 64 字节 r||s）。
-    Es256,
-}
-
-impl JwtAlgorithm {
-    /// 大小写不敏感解析 `"HS256"` / `"RS256"` / `"ES256"`；其余返回 `None`。
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.to_ascii_uppercase().as_str() {
-            "HS256" => Some(Self::Hs256),
-            "RS256" => Some(Self::Rs256),
-            "ES256" => Some(Self::Es256),
-            _ => None,
-        }
-    }
-
-    /// 算法标准名。
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Hs256 => "HS256",
-            Self::Rs256 => "RS256",
-            Self::Es256 => "ES256",
-        }
-    }
-}
-
-/// JWT 校验配置。
-#[derive(Debug, Clone)]
-pub struct JwtConfig {
-    /// 是否启用 JWT 校验；未启用时调用方仍可显式调用 [`verify_jwt`]。
-    pub enabled: bool,
-    /// 期望的签名算法；header.alg 必须与之相等。
-    pub algorithm: JwtAlgorithm,
-    /// HS256 对称密钥。
-    pub secret: Option<String>,
-    /// RS256 / ES256 公钥（SPKI PEM）。
-    pub public_key_pem: Option<String>,
-    /// 期望 iss（可选）。
-    pub issuer: Option<String>,
-    /// 期望 aud（可选；字符串或字符串数组任一匹配即可）。
-    pub audience: Option<String>,
-    /// 时间宽限（秒）。
-    pub leeway_secs: u64,
-    /// 携带作用域列表的 claim 名。
-    pub scope_claim: String,
-}
-
-impl Default for JwtConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            algorithm: JwtAlgorithm::Hs256,
-            secret: None,
-            public_key_pem: None,
-            issuer: None,
-            audience: None,
-            leeway_secs: 30,
-            scope_claim: "scope".to_string(),
-        }
-    }
-}
 
 /// 校验通过后的主体声明。
 #[derive(Debug, Clone, PartialEq, Eq)]

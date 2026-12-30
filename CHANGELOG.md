@@ -3,6 +3,47 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## skill V5.0.0 (2026-12-30)
+
+- **同步 EGM 0.11.0 去冗余收口**：配置校验单一真源（Rust → JNI `validateConfig` / CLI `egm-validate` → Kotlin / egmctl）、企业模块可选 Cargo feature、Kotlin 企业 Builder 字段与 `auditTail` / `EgmStatus` 扩展 map 收敛为 `advancedConfigJson` + 核心字段、删除死配置 `idleTimeoutMs`/`shutdownTimeoutMs`、工具列表能力保持；`egmctl` 校验命令改为调用 Rust 唯一入口；双副本同步。
+
+## 0.11.0 (2026-12-30)
+
+> **0.11.0 去冗余收口（breaking）**：先做 EGM vs rmcp/axum/tower 重叠审计，协议层继续薄适配/复用 rmcp；
+> 配置校验收口到 Rust 唯一真源；企业功能模块化；公开 API/状态模型收敛；工具列表能力不弱化。
+> 完整审计矩阵见 [`docs/AUDIT-ARCHITECTURE.md`](docs/AUDIT-ARCHITECTURE.md)。
+
+### Added
+
+- **架构审计文档**：`docs/AUDIT-ARCHITECTURE.md` 记录协议模型/传输/Tasks/订阅/MRTR/分页/中间件与 rmcp、axum、tower 的重叠及最终边界。
+- **Cargo feature 模块化**：`egm-core` / `egm-jni` 新增 `tls` / `jwt` / `rbac` / `rate-limit` / `audit` / `metrics` / `tasks` / `oauth` 与汇总 `enterprise`（默认开启，保持默认行为）；`egm-host` 重依赖模块按 feature 启用，纯配置类型抽到始终编译的 `config` 模块；`--no-default-features` 可构建纯核心（tools/resources/prompts + HTTP/stdio + IPv4 绑定 + Bearer + 基础状态 + 工具列表）。禁用 feature 而配置启用对应企业模块时校验报 `... requires egm-core feature ...`。
+- **校验单一入口**：Rust 新增 `validate_config_json` / `validate_config_summary` 与 CLI bin `egm-validate`；JNI 新增 `validateConfig(configJson): String`（替换 `auditTail`，保持 10 符号契约）；Kotlin `Builder.validate()` / `build()` / `EgmServer.validate()` / `start()` 与 `EgmNetworks.validate*` 均委托 native；`egmctl validate-config` / `validate-addresses` 改为调用 `egm-validate`（删除 Python 重复规则）。
+- **严格类型校验补齐**：`bind.port` 0..=65535 整数、`bind.path` 非空且以 `/` 开头、`session.maxConcurrent >= 1`、布尔/字符串数组/数字类型严格报错、`rateLimit.requestsPerSecond` 有限且非负（启用时 >0）、`burst` 非负整数、`audit.capacity >= 1`、`tasks.pollIntervalMs/ttlMs >= 1`、`auth.token` 类型严格。
+- **Kotlin 可选企业配置透传**：`EgmServer.Builder.advancedConfigJson` 深度合并企业配置段（`tls`/`auth.jwt`/`auth.principals`/`rateLimit`/`audit`/`tasks`/`oauth` 等），Bearer `auth.enabled/token` 仍强制；公开 `Builder.validate()` 与 `EgmServer.validate()`。
+- **测试**：配置严格校验/死配置拒绝/`validate_config_summary` 单测；Kotlin `EgmServerConfigJsonTest` / `EgmServerValidationTest` / `EgmStatusTest` 重写覆盖 `advancedConfigJson`、native 单源校验与核心状态；工具列表（Kotlin `listTools()`/`EgmToolInfo`、Rust `list_tools()`/`ToolInfo`、MCP `tools/list` 元数据/分页）测试保持并随新 API 验证。
+
+### Changed（去冗余）
+
+- **协议层继续复用 rmcp**：`ServerHandler`、各 `List*Result`、`CallToolResponse`、`TaskManager`/`SubscriptionContext`/MRTR `input_responses`/`ProgressToken`、`StreamableHttpService`/`LocalSessionManager`/stdio 均为 rmcp 真源；EGM 仅保留注册表桥接、统一薄分页 helper、旧协议订阅 bridge、Host/Origin/路径策略与 Android/JNI/Kotlin 宿主契约。
+- **Kotlin API 收敛**：移除 `EgmPrincipal`、`EgmOAuthProtectedResource` 与 Builder 企业专用字段（`task*` / `rateLimit*` / `audit*` / `tls*` / `jwt*` / `principals` / `oauthProtectedResource`），移除 `EgmServer.auditTail()` 与 `EgmStatus` 的 `capabilities`/`metrics`/`audit`/`security` 映射字段（企业扩展保留在 `raw`）；核心字段 + `scheme`/`tls`/`raw` 保留。
+- **删除死配置**：Rust `SessionConfig.idle_timeout_ms`/`shutdown_timeout_ms` 与 Kotlin `idleTimeoutMs`/`shutdownTimeoutMs` 移除；JSON 中仍出现 `session.idleTimeoutMs` / `session.shutdownTimeoutMs` 校验明确报错。
+- **JNI 符号**：`auditTail` → `validateConfig`（仍 10 个导出符号）。
+
+### 兼容性说明（如实）
+
+- **Rust**：默认启用 `enterprise` 时行为与协议不变；但 `SessionConfig` 删除了 `idle_timeout_ms` / `shutdown_timeout_ms` 字段，直接构造/读取这两个字段的源码不兼容（需删除）；使用 `--no-default-features` 时企业模块类型/方法不存在。
+- **JNI / Android**：JNI 符号 `auditTail` 替换为 `validateConfig`，旧 AAR `.so` 与新 Kotlin 不兼容，必须整体升级并重新编译；Kotlin 源码级 breaking —— 删除 `EgmPrincipal`、`EgmOAuthProtectedResource`、企业 Builder 字段、`EgmServer.auditTail()`、`EgmStatus` 四个企业扩展 map 属性；`EgmStatus` data class 主构造/copy 描述符变化，二进制不兼容需重编译依赖方。迁移：企业配置改用 `Builder.advancedConfigJson`；审计读取改用原生/文件日志；状态扩展字段从 `EgmStatus.raw` 解析。
+- **配置/JNI 输入**：`session.idleTimeoutMs`/`shutdownTimeoutMs` 不再被忽略而是报错；严格类型校验可能拒绝此前被静默忽略的非法类型配置；`bindAddresses` 原始列表在 Builder JSON 中保持输入顺序（规范化与外层去重由 native 校验返回）；`EgmNetworks.validate*` 抛出的错误消息改为 Rust 校验入口文案。
+- **工具列表能力未弱化**：Kotlin `EgmServer.listTools()` / `Builder.listTools()` / `EgmToolInfo`、Rust `list_tools()` / `ToolInfo`、MCP `tools/list` 及元数据/分页全部保留。
+
+### 发布资产（0.11.0）
+
+- `EGM-0.11.0.aar`
+- `EGM-0.11.0-maven.zip`
+- `EGM-0.11.0-src.tar.gz`
+- `EGM-CHANGELOG-v0.11.0.md`
+- `EGM-SHA256SUMS-v0.11.0.txt`
+
 ## skill V4.0.1 (2026-12-30)
 
 - **同步 EGM 0.10.1 事实**：skill 补 TLS 并发握手、Kotlin `notifyResourceUpdated` 与 stop 后句柄清理、任务并发上限、RBAC 严格 fail-closed 与新 scope 表、scopes 默认拒绝、HS256 密钥长度、OAuth 元数据路由层级、`idleTimeoutMs` 预留、`listTools()` 排序与 `outputSchema` 对象要求；`egmctl validate-config` 对齐 0.10.1 严格校验；双副本同步。

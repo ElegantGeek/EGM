@@ -187,7 +187,7 @@ class RegistryReflectionTest {
         assertThrows(EgmException::class.java) { EgmServer.Builder().apply { port = 70000 }.build() }
         assertThrows(EgmException::class.java) { EgmServer.Builder().apply { path = "mcp" }.build() }
         assertThrows(EgmException::class.java) { EgmServer.Builder().apply { maxConcurrent = 0 }.build() }
-        assertThrows(EgmException::class.java) { EgmServer.Builder().apply { shutdownTimeoutMs = -1 }.build() }
+        assertThrows(EgmException::class.java) { EgmServer.Builder().apply { advancedConfigJson = """{"session":{"idleTimeoutMs":1}}""" }.build() }
     }
 
     @Test
@@ -208,7 +208,7 @@ class RegistryReflectionTest {
         val emptyErr = assertThrows(EgmException::class.java) {
             EgmServer.Builder().apply { bindAddresses = mutableListOf() }.build()
         }
-        assertTrue("空列表报错信息不清: ${emptyErr.message}", emptyErr.message?.contains("不能为空") == true)
+        assertTrue("空列表报错信息不清: ${emptyErr.message}", emptyErr.message?.contains("must not be empty") == true)
     }
 
     @Test

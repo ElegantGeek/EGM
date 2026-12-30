@@ -1,29 +1,10 @@
 //! 每键令牌桶限流：按真实时间连续补充令牌，桶内令牌封顶到容量，每键独立计费。
 
+pub use crate::config::RateLimitConfig;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-
-/// 限流配置。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RateLimitConfig {
-    /// 是否启用限流；未启用时 [`RateLimiter::check`] 恒放行。
-    pub enabled: bool,
-    /// 每秒补充令牌数（令牌 / 秒）。
-    pub requests_per_second: f64,
-    /// 桶容量（突发上限）；`0` 视为 `max(1, ceil(rps))`。
-    pub burst: u32,
-}
-
-impl Default for RateLimitConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            requests_per_second: 0.0,
-            burst: 0,
-        }
-    }
-}
 
 /// 单个令牌桶的状态。
 #[derive(Debug)]

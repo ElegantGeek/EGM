@@ -48,6 +48,7 @@ pub mod context;
 pub mod handler;
 pub mod host;
 pub mod layers;
+#[cfg(feature = "metrics")]
 pub mod metrics;
 pub mod registry;
 pub mod server;
@@ -65,10 +66,14 @@ pub use context::{
     roots_request, sampling_request,
 };
 pub use handler::EgmHandler;
-pub use host::{
-    AccessPolicy, AccessPolicyConfig, AuditEntry, ConcurrencyGate, PolicyDeny, Principal,
-    ServerMetrics, TokenVault, ToolOutcome,
-};
+#[cfg(feature = "audit")]
+pub use host::AuditEntry;
+#[cfg(feature = "rbac")]
+pub use host::Principal;
+#[cfg(feature = "metrics")]
+pub use host::ServerMetrics;
+pub use host::ToolOutcome;
+pub use host::{AccessPolicy, AccessPolicyConfig, ConcurrencyGate, PolicyDeny, TokenVault};
 pub use registry::{
     CompletionRegistration, PromptRegistration, RegistryChange, ResourceRegistration,
     ResourceTemplateRegistration, SharedRegistry, ToolEntry, ToolFuture, ToolHandler, ToolInfo,

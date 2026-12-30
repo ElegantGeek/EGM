@@ -1,12 +1,14 @@
 # egm-core 公共 API 参考
 
-> 包名 `egm-core`（crate 名 `egm_core`），版本 `0.10.1`，许可证 Apache-2.0。
+> 包名 `egm-core`（crate 名 `egm_core`），版本 `0.11.0`，许可证 Apache-2.0。
 > 网络口径：纯 IPv4，只绑定 `NetworkConfig.addresses` 列出的具体 IPv4（默认 `["127.0.0.1"]`）。
 
 ## 1. 定位与边界
 
 `egm-core` 是 MCP 服务端内核：基于 rmcp 3.16 提供协议握手、工具 / 资源 / 提示 / 补全登记、
-鉴权、RBAC、JWT、访问策略、并发上限、限流、审计、指标与 stdio / Streamable HTTP 传输。
+鉴权、访问策略、并发上限与 stdio / Streamable HTTP 传输。企业能力（TLS / JWT / RBAC / 限流 / 审计 /
+metrics / Tasks / OAuth）为可选 Cargo feature（默认 `enterprise` 汇总开启；`--no-default-features` 得纯核心）。
+架构边界与 rmcp/axum/tower 重叠审计见 [`AUDIT-ARCHITECTURE.md`](AUDIT-ARCHITECTURE.md)。
 
 - SDK **不内置业务工具**；业务能力由接入方经注册表注入。
 - SDK **不注册任何内置 MCP 工具**；`status_json()` / `list_tools()` 仅供宿主进程内查询。
@@ -36,7 +38,7 @@ let reg = ToolRegistration::new(
 .with_output_schema(serde_json::json!({ "type": "object" }))
 .with_meta(serde_json::json!({ "egm/taskSupport": "optional" }));
 
-let mut builder = EgmServerBuilder::new("egm-embed", "0.10.1", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.11.0", "embedded server")
     .bind_addr("127.0.0.1:0")
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
@@ -166,9 +168,12 @@ let _server = builder.build();
 `session.maxConcurrent` 许可绑定响应体生命周期，超限返回 503 `UNAVAILABLE`（`max_concurrent_reached`）。
 任务路径另有独立 `ConcurrencyGate`（上限同为 `session.maxConcurrent`），物化任务无槽位返回
 JSON-RPC `-32603` `max_concurrent_reached`，任务结束 / 取消 / 失败 / 超时后释放。
-请求层级：审计（最外层）→ 访问策略 → 鉴权 → RBAC → 限流 → 并发；OAuth 元数据路由仅经策略 + 审计层。
+请求层级（启用对应 feature 时）：审计（最外层）→ 访问策略 → 鉴权 → RBAC → 限流 → 并发；OAuth 元数据路由仅经策略 + 审计层。
 
-## 8. 指标：`ServerMetrics`
+## 8. 指标：`ServerMetrics`（`metrics` feature）
+
+未启用 `metrics` 时 `ServerMetrics`、`metrics_json()` 与 `status_json()["metrics"]` 不编译/不出现；
+`ToolOutcome` 为基础枚举始终可用。
 
 - `record_http_request()` / `record_auth_failure()` / `record_rbac_denied()` / `record_rate_limited()` /
   `record_notification_sent()` / `record_task_created()`；
@@ -187,17 +192,22 @@ JSON-RPC `-32603` `max_concurrent_reached`，任务结束 / 取消 / 失败 / �
 - `EgmConfig::from_json_str`：网络唯一键为 `network.addresses`；非法配置（空数组、`0.0.0.0`、
   旧网络键或 `bind.address=0.0.0.0`）返回明确错误；`{"network":{}}` 用默认；未配置 `network` 时可由
   `bind.address` 推导地址列表。
-- **严格校验（0.10.1）**：根必须为 JSON 对象；`pagination.pageSize` 必须为非负整数（负数 / 字符串 Err）；
-  `auth.jwt` 必须为对象；`auth.principals` 必须为数组、条目 `scopes` 元素全为字符串；主体 `name` / `token`
-  非空且不重复，`token` 不得与 `auth.token` 重复；HS256 `secret` ≥ 32 字节；`rateLimit.requestsPerSecond`
-  启用时必须 >0；`audit.capacity` ≥ 1；`tasks.pollIntervalMs` / `ttlMs` ≥ 1。
-- `SessionConfig.idle_timeout_ms` 为预留字段，当前内核不生效。
+- **严格校验（0.11.0 单一真源）**：根必须为 JSON 对象；`bind.port` 必须是 0..=65535 整数；`bind.path`
+  非空且以 `/` 开头；`session.maxConcurrent` 正整数；`pagination.pageSize` 非负整数；布尔/字符串数组/数值
+  类型非法均报错；`auth.jwt` 必须为对象；`auth.principals` 必须为数组、条目 `scopes` 全为字符串；主体
+  `name` / `token` 非空且不重复、`token` 不得与 `auth.token` 重复；HS256 `secret` ≥ 32 字节；限流启用时
+  `requestsPerSecond` 有限且 >0、`burst` 非负整数；`audit.capacity` ≥ 1；`tasks.pollIntervalMs` / `ttlMs`
+  ≥ 1；TLS / OAuth / principals 约束同上。禁用的 feature 若在配置中启用对应模块，返回
+  `... requires egm-core feature \`<name>\``。
+- 已删除死配置 `SessionConfig.idle_timeout_ms` / `shutdown_timeout_ms`；JSON 中仍出现 `session.idleTimeoutMs`
+  或 `session.shutdownTimeoutMs` 校验直接报错。公开校验入口：`validate_config_json(&str) -> Result<EgmConfig>`、
+  `validate_config_summary(&str) -> Result<Value>`（JNI `validateConfig` 与 bin `egm-validate` 共用）。
 - 配置类型：`EgmConfig` / `EgmServerConfig` / `AuthConfig` / `AccessConfig` / `SessionConfig` /
   `TasksConfig` / `PaginationConfig` / `LoggingConfig` / `PrincipalConfig` / `OAuthConfig` /
   `ProtectedResourceConfig` / `JwtConfig` / `JwtAlgorithm` / `RateLimitConfig` / `TlsConfig` /
   `ClientAuthMode` / `AuditConfig` / `Transport`；访问策略与令牌保险库由 `egm-host` 提供
   （`AccessPolicy` / `AccessPolicyConfig` / `PolicyDeny` / `TokenVault` / `ConcurrencyGate` /
-  `Principal` / `PrincipalStore` / `RateLimiter` / `AuditLog` / `ServerMetrics` / `ToolOutcome`）。
+  `Principal` / `PrincipalStore` / `RateLimiter` / `AuditLog` / `ServerMetrics` / `ToolOutcome`；`egm-host` 纯配置结构在 `config` 模块始终可用，实现模块按 feature 启用）。
 
 ### 错误码（JSON-RPC 正整数应用码）
 

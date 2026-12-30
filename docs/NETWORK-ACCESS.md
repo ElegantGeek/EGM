@@ -1,6 +1,6 @@
 # 网络接入与访问控制（NETWORK-ACCESS）
 
-> 适用版本 0.10.1。纯 IPv4；只绑定 `network.addresses` 列出的具体 IPv4 地址（默认 `["127.0.0.1"]`，
+> 适用版本 0.11.0。纯 IPv4；只绑定 `network.addresses` 列出的具体 IPv4 地址（默认 `["127.0.0.1"]`，
 > 多选、去重保序）；强制 Bearer 鉴权。
 
 ## 1. 地址列表绑定
@@ -100,13 +100,13 @@
 - 配置：`tls{enabled,certPath,keyPath,clientCaPath,clientAuth}`；启用需 `certPath` + `keyPath`；
   `clientAuth` ∈ `none` / `optional` / `require`，非 `none` 需 `clientCaPath`。
 - 状态 `scheme` 为 `https`；`capabilities.tls` / `mtls` 反映 TLS 与客户端证书校验是否启用。
-- **并发握手（0.10.1）**：TCP accept 后由独立任务并发完成 TLS 握手；单连接握手超时 10s，单 listener 最多 64 个在途握手（达上限暂缓 accept，由内核 backlog 排队），慢握手不再阻塞其它 TLS 连接；`tlsEnabled` 状态真实反映开关。
+- **并发握手（0.11.0）**：TCP accept 后由独立任务并发完成 TLS 握手；单连接握手超时 10s，单 listener 最多 64 个在途握手（达上限暂缓 accept，由内核 backlog 排队），慢握手不再阻塞其它 TLS 连接；`tls` 为可选 feature（默认 `enterprise` 开启）；状态 `scheme/tls` 反映真实开关。
 
 ### 限流与审计
 
 - **限流**：`rateLimit{enabled,requestsPerSecond,burst,perToken}`；令牌桶，按主体指纹分桶（`perToken=true`，默认）或全局共享桶（`false`）；启用时 `requestsPerSecond` 必须 >0；超限 429 + `Retry-After`，`egmCode: RATE_LIMITED`，`reason: retry_after_ms:<ms>`；`Retry-After` 封顶 3600s。
 - **审计**：`audit{enabled,capacity,persistPath}`；HTTP 级与工具级记录；主体仅存指纹 `sha256:<12hex>`；环形队列超容量丢最旧；`persistPath` 为 JSONL 追加落盘路径（文件 append 移到锁外，写失败忽略，不 panic）；`audit_tail(limit)` 读取最近记录。策略拒绝（Host / Origin / 路径）也进入审计与 HTTP 指标。
-- **配置严格校验（0.10.1）**：根必须为 JSON 对象；`pagination.pageSize` 必须为非负整数（负数 / 字符串 Err）；`auth.jwt` 必须为对象；`auth.principals` 必须为数组、条目 `scopes` 元素全为字符串；主体 `name` / `token` 非空且不重复，`token` 不与 `auth.token` 重复；HS256 `secret` ≥ 32 字节；OAuth `authorizationServers` 非空；`rateLimit` 启用时 rps >0；`audit.capacity` ≥ 1；`tasks.pollIntervalMs` / `ttlMs` ≥ 1。`session.idleTimeoutMs` 为预留字段，当前内核不生效。
+- **配置严格校验（0.11.0 单一真源）**：Rust parser + validate 是唯一规则源；Kotlin `validate()/start()` 走 JNI `validateConfig`，`EgmNetworks.validate*` 同源，`egmctl` 调 bin `egm-validate`。根必须为 JSON 对象；`bind.port` 0..=65535 整数；`bind.path` 非空且以 `/` 开头；`session.maxConcurrent` ≥ 1；`pagination.pageSize` 非负整数；类型非法（负数 / 字符串 / 非布尔 / 非字符串数组）一律 Err；`auth.jwt` 必须为对象；`auth.principals` 为数组且 scopes 全字符串；主体 `name`/`token` 非空且不重复、token 不与 `auth.token` 重复；HS256 `secret` ≥ 32 字节；OAuth `authorizationServers` 非空；`rateLimit` 启用时 rps >0、burst 非负整数；`audit.capacity` ≥ 1；`tasks.pollIntervalMs`/`ttlMs` ≥ 1；禁用 feature 时启用对应企业配置报 `requires egm-core feature ...`。已删除死配置 `session.idleTimeoutMs` / `session.shutdownTimeoutMs`，出现即报错。
 - **订阅隔离（旧协议）**：`resources/subscribe` 按会话（`peer_info` 地址键）隔离，`broadcast_resource_updated` 仅向订阅该 URI 的会话发 `notifications/resources/updated`，发送失败清理；`subscriptions/listen` 遇 broadcast `Lagged` 继续循环，仅 `Closed` 退出。
 
 ### 应用错误码

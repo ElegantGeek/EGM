@@ -8,34 +8,61 @@
 
 use std::net::SocketAddrV4;
 use std::sync::Arc;
+#[cfg(feature = "tls")]
 use std::time::Duration;
 
 use axum::Router;
 use axum::middleware;
-use axum::routing::get;
 use rmcp::ServiceExt;
 use rmcp::transport::StreamableHttpService;
 use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use serde_json::Value;
 
-use crate::config::{
-    AccessConfig, AuditConfig, EgmConfig, EgmServerConfig, JwtConfig, NetworkConfig,
-    PrincipalConfig, ProtectedResourceConfig, RateLimitConfig, TasksConfig, TlsConfig,
-};
+#[cfg(feature = "audit")]
+use crate::config::AuditConfig;
+#[cfg(feature = "jwt")]
+use crate::config::JwtConfig;
+#[cfg(feature = "rbac")]
+use crate::config::PrincipalConfig;
+#[cfg(feature = "oauth")]
+use crate::config::ProtectedResourceConfig;
+#[cfg(feature = "rate-limit")]
+use crate::config::RateLimitConfig;
+#[cfg(feature = "tasks")]
+use crate::config::TasksConfig;
+#[cfg(feature = "tls")]
+use crate::config::TlsConfig;
+use crate::config::{AccessConfig, EgmConfig, EgmServerConfig, NetworkConfig};
 use crate::handler::EgmHandler;
+#[cfg(feature = "audit")]
+use crate::host::AuditLog;
+#[cfg(feature = "rbac")]
+use crate::host::PrincipalStore;
+#[cfg(feature = "rate-limit")]
+use crate::host::RateLimiter;
+#[cfg(feature = "metrics")]
+use crate::host::ServerMetrics;
+#[cfg(feature = "tls")]
+use crate::host::build_tls_acceptor;
 use crate::host::{
-    AccessPolicy, AccessPolicyConfig, AuditLog, ConcurrencyGate, PrincipalStore, RateLimiter,
-    ServerMetrics, TokenVault, bind_http_listeners, build_tls_acceptor,
+    AccessPolicy, AccessPolicyConfig, ConcurrencyGate, TokenVault, bind_http_listeners,
 };
-use crate::layers::{
-    AuthState, OAuthMetadataState, ObservabilityState, RateLimitState, audit_layer, auth_layer,
-    concurrency_layer, oauth_protected_resource, policy_layer, rate_limit_layer, rbac_layer,
-};
+#[cfg(feature = "audit")]
+use crate::layers::audit_layer;
+#[cfg(feature = "rbac")]
+use crate::layers::rbac_layer;
+use crate::layers::{AuthState, ObservabilityState, auth_layer, concurrency_layer, policy_layer};
+#[cfg(feature = "oauth")]
+use crate::layers::{OAuthMetadataState, oauth_protected_resource};
+#[cfg(feature = "rate-limit")]
+use crate::layers::{RateLimitState, rate_limit_layer};
 use crate::registry::{
     CompletionRegistration, PromptRegistration, ResourceRegistration, ResourceTemplateRegistration,
     SharedRegistry, ToolRegistration,
 };
+#[cfg(any(feature = "oauth", feature = "audit"))]
+use axum::routing::get;
 
 /// EGM 服务器构造器。
 #[derive(Clone, Default)]
@@ -188,31 +215,36 @@ impl EgmServerBuilder {
         self
     }
 
-    /// 任务扩展配置（0.10.0）。
+    /// 任务扩展配置（0.10.0；需 `tasks` feature）。
+    #[cfg(feature = "tasks")]
     pub fn tasks(mut self, tasks: TasksConfig) -> Self {
         self.config.tasks = tasks;
         self
     }
 
-    /// 限流配置（0.10.0）。
+    /// 限流配置（0.10.0；需 `rate-limit` feature）。
+    #[cfg(feature = "rate-limit")]
     pub fn rate_limit(mut self, rate_limit: RateLimitConfig) -> Self {
         self.config.rate_limit = rate_limit;
         self
     }
 
-    /// 审计配置（0.10.0）。
+    /// 审计配置（0.10.0；需 `audit` feature）。
+    #[cfg(feature = "audit")]
     pub fn audit(mut self, audit: AuditConfig) -> Self {
         self.config.audit = audit;
         self
     }
 
-    /// JWT Bearer 校验配置（0.10.0）。
+    /// JWT Bearer 校验配置（0.10.0；需 `jwt` feature）。
+    #[cfg(feature = "jwt")]
     pub fn jwt(mut self, jwt: JwtConfig) -> Self {
         self.config.jwt = jwt;
         self
     }
 
-    /// TLS / mTLS 配置（0.10.0）。
+    /// TLS / mTLS 配置（0.10.0；需 `tls` feature）。
+    #[cfg(feature = "tls")]
     pub fn tls(mut self, tls: TlsConfig) -> Self {
         self.config.tls = tls;
         self
@@ -230,13 +262,15 @@ impl EgmServerBuilder {
         self
     }
 
-    /// RBAC 静态主体列表（0.10.1；等价的 JSON 路径为 `auth.principals`）。
+    /// RBAC 静态主体列表（0.10.1；需 `rbac` feature；等价的 JSON 路径为 `auth.principals`）。
+    #[cfg(feature = "rbac")]
     pub fn principals(mut self, principals: impl IntoIterator<Item = PrincipalConfig>) -> Self {
         self.config.principals = principals.into_iter().collect();
         self
     }
 
-    /// OAuth 受保护资源元数据（RFC 9728，0.10.1；等价的 JSON 路径为 `oauth.protectedResource`）。
+    /// OAuth 受保护资源元数据（RFC 9728，0.10.1；需 `oauth` feature；等价的 JSON 路径为 `oauth.protectedResource`）。
+    #[cfg(feature = "oauth")]
     pub fn oauth_protected_resource(mut self, protected_resource: ProtectedResourceConfig) -> Self {
         self.config.oauth.protected_resource = Some(protected_resource);
         self
@@ -260,7 +294,9 @@ pub struct EgmServer {
     registry: Arc<SharedRegistry>,
     vault: Arc<TokenVault>,
     gate: Arc<ConcurrencyGate>,
+    #[cfg(feature = "metrics")]
     metrics: Arc<ServerMetrics>,
+    #[cfg(feature = "audit")]
     audit: Arc<AuditLog>,
     handler: Arc<EgmHandler>,
     /// 实际生效的 Bearer token：显式配置，或留空时启动前自动生成 `egm_…`。
@@ -283,14 +319,18 @@ impl EgmServer {
             .unwrap_or_else(TokenVault::generate);
         let vault = TokenVault::from_static(token.clone());
         let gate = Arc::new(ConcurrencyGate::new(config.session.max_concurrent));
+        #[cfg(feature = "metrics")]
         let metrics = Arc::new(ServerMetrics::new());
+        #[cfg(feature = "audit")]
         let audit = Arc::new(AuditLog::new(config.audit.clone()));
         let registry = Arc::new(registry);
         let handler = Arc::new(EgmHandler::new(
             Arc::new(config.clone()),
             registry.clone(),
             gate.clone(),
+            #[cfg(feature = "metrics")]
             metrics.clone(),
+            #[cfg(feature = "audit")]
             audit.clone(),
         ));
         Self {
@@ -298,7 +338,9 @@ impl EgmServer {
             registry,
             vault: Arc::new(vault),
             gate,
+            #[cfg(feature = "metrics")]
             metrics,
+            #[cfg(feature = "audit")]
             audit,
             handler,
             token,
@@ -341,12 +383,14 @@ impl EgmServer {
         self.handler.status_json()
     }
 
-    /// 运行指标 JSON（与 `status_json()["metrics"]` 同源）。
+    /// 运行指标 JSON（与 `status_json()["metrics"]` 同源；需 `metrics` feature）。
+    #[cfg(feature = "metrics")]
     pub fn metrics_json(&self) -> Value {
         self.handler.metrics_json()
     }
 
-    /// 最近 `limit` 条审计记录（按时间正序，旧→新；未启用审计时为空）。
+    /// 最近 `limit` 条审计记录（按时间正序，旧→新；未启用审计时为空；需 `audit` feature）。
+    #[cfg(feature = "audit")]
     pub fn audit_tail(&self, limit: usize) -> Vec<crate::host::AuditEntry> {
         self.audit.tail(limit)
     }
@@ -385,10 +429,16 @@ impl EgmServer {
             );
         }
         self.config.validate()?;
+        #[cfg(feature = "tls")]
         let tls_acceptor = if self.config.tls.enabled {
             Some(build_tls_acceptor(&self.config.tls)?)
         } else {
             None
+        };
+        #[cfg(not(feature = "tls"))]
+        let tls_acceptor = {
+            let _ = &self.config.tls;
+            None::<()>
         };
         let ips = self.config.resolve_listen_ips()?;
         let bound = bind_http_listeners(&ips, self.config.bind_port, 5).await?;
@@ -428,12 +478,16 @@ impl EgmServer {
             StreamableHttpService::new(move || Ok(handler.clone()), session_manager, rmcp_config);
 
         let observability = ObservabilityState {
+            #[cfg(feature = "metrics")]
             metrics: self.metrics.clone(),
+            #[cfg(feature = "audit")]
             audit: self.audit.clone(),
         };
 
         // RBAC 静态主体（只存摘要；`auth.token` 由 TokenVault 校验并视为主体 default 全权）。
+        #[cfg(feature = "rbac")]
         let mut principals = PrincipalStore::new();
+        #[cfg(feature = "rbac")]
         for p in &self.config.principals {
             principals.add_token(&p.name, &p.token, p.scopes.clone());
         }
@@ -448,6 +502,7 @@ impl EgmServer {
             enabled: true,
             // 服务器装配路径永不开启匿名；字段保留仅为内部鉴权层单测。
             allow_anonymous: false,
+            #[cfg(feature = "rbac")]
             principals: Arc::new(principals),
             jwt: self.config.jwt.clone(),
             resource_metadata_path,
@@ -469,6 +524,7 @@ impl EgmServer {
             allowed_hosts,
         });
         let gate_state = self.gate.as_ref().clone();
+        #[cfg(feature = "rate-limit")]
         let rate_limit_state = RateLimitState {
             limiter: RateLimiter::new(self.config.rate_limit.clone()),
             per_token: self.config.rate_limit_per_token,
@@ -476,30 +532,46 @@ impl EgmServer {
             observability: observability.clone(),
         };
 
-        // 层序（外 → 内）：审计 → 访问策略（Host/路径/Origin）→ 鉴权 → RBAC → 限流 → 并发闸口 → rmcp 服务。
-        // 审计在最外层，策略拒绝同样进入审计与指标；Host/Origin/路径校验先于鉴权，未通过者不消耗鉴权与并发配额。
-        let app = Router::new()
-            .fallback_service(service)
-            .layer(middleware::from_fn_with_state(
-                gate_state,
-                concurrency_layer,
-            ))
-            .layer(middleware::from_fn_with_state(
+        // 层序（外 → 内）：[审计] → 访问策略（Host/路径/Origin）→ 鉴权 → [RBAC] → [限流] → 并发闸口 → rmcp 服务。
+        // 可选治理层按 feature 启用；Host/Origin/路径校验先于鉴权，未通过者不消耗鉴权与并发配额。
+        let mut app =
+            Router::new()
+                .fallback_service(service)
+                .layer(middleware::from_fn_with_state(
+                    gate_state,
+                    concurrency_layer,
+                ));
+        #[cfg(feature = "rate-limit")]
+        {
+            app = app.layer(middleware::from_fn_with_state(
                 rate_limit_state,
                 rate_limit_layer,
-            ))
-            .layer(middleware::from_fn_with_state(
+            ));
+        }
+        #[cfg(feature = "rbac")]
+        {
+            app = app.layer(middleware::from_fn_with_state(
                 observability.clone(),
                 rbac_layer,
-            ))
+            ));
+        }
+        app = app
             .layer(middleware::from_fn_with_state(auth_state, auth_layer))
             .layer(middleware::from_fn_with_state(
                 policy_state.clone(),
                 policy_layer,
-            ))
-            .layer(middleware::from_fn_with_state(observability, audit_layer));
+            ));
+        #[cfg(feature = "audit")]
+        {
+            app = app.layer(middleware::from_fn_with_state(observability, audit_layer));
+        }
+        #[cfg(not(feature = "audit"))]
+        let _ = observability;
+        #[cfg(not(feature = "oauth"))]
+        let _ = OAUTH_METADATA_PATH;
         // OAuth 受保护资源元数据（RFC 9728）：经过策略（Host/路径/Origin）与审计层，
         // 不经过鉴权 / RBAC / 限流 / 并发层。
+        #[cfg(feature = "oauth")]
         let app = match &self.config.oauth.protected_resource {
             Some(pr) => {
                 let metadata = Router::new()
@@ -514,7 +586,9 @@ impl EgmServer {
                     .layer(middleware::from_fn_with_state(policy_state, policy_layer))
                     .layer(middleware::from_fn_with_state(
                         ObservabilityState {
+                            #[cfg(feature = "metrics")]
                             metrics: self.metrics.clone(),
+                            #[cfg(feature = "audit")]
                             audit: self.audit.clone(),
                         },
                         audit_layer,
@@ -534,6 +608,7 @@ impl EgmServer {
             let app = app.clone();
             let mut rx = shutdown_rx.clone();
             let tls = tls_acceptor.clone();
+            #[cfg(feature = "tls")]
             let task = tokio::spawn(async move {
                 let shutdown = async move {
                     while !*rx.borrow() {
@@ -556,6 +631,20 @@ impl EgmServer {
                     }
                 }
             });
+            #[cfg(not(feature = "tls"))]
+            let task = tokio::spawn(async move {
+                let _ = &tls;
+                let shutdown = async move {
+                    while !*rx.borrow() {
+                        if rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                };
+                let _ = axum::serve(listener, app)
+                    .with_graceful_shutdown(shutdown)
+                    .await;
+            });
             tasks.push(task);
         }
 
@@ -570,10 +659,13 @@ impl EgmServer {
 }
 
 /// 单个 TLS 连接握手超时；超时后丢弃该连接，避免慢握手长期占用额度。
+#[cfg(feature = "tls")]
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// 每个 listener 同时在途的 TLS 握手上限；达到上限后暂缓 accept TCP（由内核 backlog 排队）。
+#[cfg(feature = "tls")]
 const MAX_PENDING_TLS_HANDSHAKES: usize = 64;
 
+#[cfg(feature = "tls")]
 type TlsReady = Result<
     (
         tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
@@ -584,6 +676,7 @@ type TlsReady = Result<
 
 /// 基于 tokio-rustls 的 axum `Listener`：TCP 连接由独立任务并发完成 TLS 握手并带超时，
 /// 握手失败（含客户端证书校验失败/超时）仅丢弃该连接；单连接慢握手不会阻塞 accept 循环。
+#[cfg(feature = "tls")]
 struct TlsListener {
     inner: tokio::net::TcpListener,
     acceptor: tokio_rustls::TlsAcceptor,
@@ -592,6 +685,7 @@ struct TlsListener {
     active: usize,
 }
 
+#[cfg(feature = "tls")]
 impl TlsListener {
     fn new(inner: tokio::net::TcpListener, acceptor: tokio_rustls::TlsAcceptor) -> Self {
         let (ready_tx, ready_rx) =
@@ -606,6 +700,7 @@ impl TlsListener {
     }
 }
 
+#[cfg(feature = "tls")]
 impl axum::serve::Listener for TlsListener {
     type Io = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
     type Addr = std::net::SocketAddr;
@@ -719,12 +814,14 @@ impl RunningServer {
         self.handler.status_json()
     }
 
-    /// 运行指标 JSON（与 `status_json()["metrics"]` 同源）。
+    /// 运行指标 JSON（与 `status_json()["metrics"]` 同源；需 `metrics` feature）。
+    #[cfg(feature = "metrics")]
     pub fn metrics_json(&self) -> Value {
         self.handler.metrics_json()
     }
 
-    /// 最近 `limit` 条审计记录（按时间正序，旧→新；未启用审计时为空）。
+    /// 最近 `limit` 条审计记录（按时间正序，旧→新；未启用审计时为空；需 `audit` feature）。
+    #[cfg(feature = "audit")]
     pub fn audit_tail(&self, limit: usize) -> Vec<crate::host::AuditEntry> {
         self.handler.audit_tail(limit)
     }
@@ -1365,6 +1462,7 @@ mod tests {
         use crate::registry::ToolHandler;
         use rmcp::model::CallToolResult;
         use std::sync::Arc as StdArc;
+        #[cfg(feature = "tls")]
         use std::time::Duration;
 
         let started = StdArc::new(tokio::sync::Notify::new());

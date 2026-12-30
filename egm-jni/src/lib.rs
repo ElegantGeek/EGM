@@ -3,7 +3,7 @@
 //! 契约：
 //! - 跨边界仅 UTF-8 JSON 字符串 + 不透明 jlong 句柄；无 Kotlin/Java 对象跨边界泄漏。
 //! - 导出符号：`Java_com_elegantgeek_egm_EgmNative_{create,registerTool,registerResource,
-//!   registerPrompt,notifyResourceUpdated,auditTail,start,stop,status,destroy}`。
+//!   registerPrompt,notifyResourceUpdated,validateConfig,start,stop,status,destroy}`。
 //! - 回调在 tokio 工作线程触发；native 线程附着 JVM，Kotlin 异常被捕获为 `Err(String)`，
 //!   由 egm-core 映射为原生 MCP `isError = true` 文本结果，不允许 panic/异常跨 FFI 逃逸。
 //! - 所有 FFI 入口 `catch_unwind`；句柄表防 double-destroy。
@@ -14,11 +14,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use egm_core::{
-    AuditEntry, CallToolResult, ContentBlock, EgmServerBuilder, PromptRegistration,
-    ResourceRegistration, RunningServer, SharedRegistry, ToolHandler, ToolRegistration,
+    CallToolResult, ContentBlock, EgmServerBuilder, PromptRegistration, ResourceRegistration,
+    RunningServer, SharedRegistry, ToolHandler, ToolRegistration,
 };
 use jni::objects::{JClass, JObject, JString, JValue};
-use jni::sys::{jint, jlong, jstring};
+use jni::sys::{jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 use serde_json::{Value, json};
 
@@ -437,14 +437,11 @@ fn notify_resource_updated_impl(inst: &Arc<Instance>, uri: String) -> Result<(),
     Ok(())
 }
 
-/// 读取最近 `limit` 条审计记录，序列化为 JSON 数组；未启动返回 `[]`。
-fn audit_tail_impl(inst: &Arc<Instance>, limit: jint) -> Result<String, String> {
-    let g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
-    let entries: Vec<AuditEntry> = match &g.running {
-        Some(running) => running.audit_tail(limit.max(0) as usize),
-        None => Vec::new(),
-    };
-    serde_json::to_string(&entries).map_err(|e| e.to_string())
+/// 唯一配置校验入口（Rust schema + validate）：解析并校验 JSON，返回规范化摘要。
+fn validate_config_impl(config_json: &str) -> Result<String, String> {
+    egm_core::config::validate_config_summary(config_json)
+        .map(|v| v.to_string())
+        .map_err(|e| e.to_string())
 }
 
 fn start_impl(inst: &Arc<Instance>) -> Result<(), String> {
@@ -748,29 +745,37 @@ pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_notifyResourceU
     }));
 }
 
-/// 返回最近 `limit` 条审计记录的 JSON 数组字符串；未启动返回 `[]`。
+/// 校验 JSON 配置（Rust schema + validate 唯一真源）；非法抛 Java 异常，合法返回规范化摘要 JSON。
 ///
 /// # Safety
-/// `env` 必须有效；`handle` 必须是存活的有效句柄。返回字符串为新分配的局部引用，
-/// 由 JVM 在当前帧结束时回收。
+/// `env` 必须有效；`config_json` 必须是有效 JNI 字符串。
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_auditTail(
-    env: JNIEnv,
+pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_validateConfig(
+    mut env: JNIEnv,
     _class: JClass,
-    handle: jlong,
-    limit: jint,
+    config_json: JString,
 ) -> jstring {
-    let out = catch_unwind(AssertUnwindSafe(|| -> String {
-        match inst_from_handle(handle).and_then(|i| audit_tail_impl(&i, limit)) {
-            Ok(s) => s,
-            // 保持 JSON 数组契约：句柄无效/解析失败一律返回空数组，由 Kotlin 侧解析为空列表。
-            Err(_) => "[]".to_string(),
+    let out = catch_unwind(AssertUnwindSafe(|| -> Result<String, String> {
+        let raw: String = env
+            .get_string(&config_json)
+            .map_err(|e| format!("jni configJson: {e}"))?
+            .into();
+        validate_config_impl(&raw)
+    }));
+    match out {
+        Ok(Ok(ok)) => env
+            .new_string(ok)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        Ok(Err(e)) => {
+            throw_new(&mut env, &e);
+            std::ptr::null_mut()
         }
-    }))
-    .unwrap_or_else(|_| "[]".to_string());
-    env.new_string(out)
-        .map(|s| s.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+        Err(_) => {
+            throw_new(&mut env, "validateConfig panicked");
+            std::ptr::null_mut()
+        }
+    }
 }
 
 /// 启动指定实例的 HTTP 服务；失败抛 Java 异常。

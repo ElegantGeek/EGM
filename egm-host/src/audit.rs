@@ -1,7 +1,8 @@
 //! 访问审计日志：环形队列、JSONL 追加落盘、令牌指纹（只存摘要，不泄露明文）。
 
+pub use crate::config::AuditConfig;
+
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -41,27 +42,6 @@ pub struct AuditEntry {
     pub duration_ms: u64,
 }
 
-/// 审计配置。
-#[derive(Debug, Clone)]
-pub struct AuditConfig {
-    /// 是否启用入队；未启用时 `record` 仍分配序号但不进内存队列、不落盘。
-    pub enabled: bool,
-    /// 环形队列容量；超出后丢弃最旧记录。
-    pub capacity: usize,
-    /// 追加落盘路径（JSONL，每行一条）；写失败被忽略，不 panic。
-    pub persist_path: Option<String>,
-}
-
-impl Default for AuditConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            capacity: 256,
-            persist_path: None,
-        }
-    }
-}
-
 #[derive(Debug)]
 struct Inner {
     entries: VecDeque<AuditEntry>,
@@ -83,11 +63,7 @@ fn now_ms() -> u64 {
 }
 
 /// 令牌指纹：`sha256:` + SHA-256 前 12 位 hex，仅用于审计关联，不泄露明文。
-pub fn token_fingerprint(token: &str) -> String {
-    let hash = Sha256::digest(token.as_bytes());
-    let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
-    format!("sha256:{}", &hex[..12])
-}
+pub use crate::token::token_fingerprint;
 
 fn append_jsonl(path: &str, entry: &AuditEntry) -> std::io::Result<()> {
     let line = serde_json::to_string(entry)?;

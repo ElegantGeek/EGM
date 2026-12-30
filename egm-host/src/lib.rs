@@ -20,52 +20,71 @@
 //! 安全基础件示例：
 //!
 //! ```no_run
-//! use egm_host::{AuditConfig, AuditLog, RateLimitConfig, RateLimiter};
+//! #[cfg(all(feature = "rate-limit", feature = "audit"))]
+//! fn security_demo() {
+//!     use egm_host::{AuditConfig, AuditLog, RateLimitConfig, RateLimiter};
 //!
-//! let limiter = RateLimiter::new(RateLimitConfig {
-//!     enabled: true,
-//!     requests_per_second: 10.0,
-//!     burst: 2,
-//! });
-//! assert!(limiter.check("client-1").is_ok());
+//!     let limiter = RateLimiter::new(RateLimitConfig {
+//!         enabled: true,
+//!         requests_per_second: 10.0,
+//!         burst: 2,
+//!     });
+//!     assert!(limiter.check("client-1").is_ok());
 //!
-//! let audit = AuditLog::new(AuditConfig::default());
-//! let _seq = audit.record(egm_host::AuditEntry {
-//!     seq: 0,
-//!     ts_ms: 0,
-//!     kind: "rpc".to_string(),
-//!     outcome: "ok".to_string(),
-//!     status: Some(200),
-//!     method: Some("tools/list".to_string()),
-//!     path: None,
-//!     tool: None,
-//!     principal: None,
-//!     detail: None,
-//!     duration_ms: 1,
-//! });
+//!     let audit = AuditLog::new(AuditConfig::default());
+//!     let _seq = audit.record(egm_host::AuditEntry {
+//!         seq: 0,
+//!         ts_ms: 0,
+//!         kind: "rpc".to_string(),
+//!         outcome: "ok".to_string(),
+//!         status: Some(200),
+//!         method: Some("tools/list".to_string()),
+//!         path: None,
+//!         tool: None,
+//!         principal: None,
+//!         detail: None,
+//!         duration_ms: 1,
+//!     });
+//! }
 //! ```
 
 #![forbid(unsafe_code)]
 
-pub mod audit;
 pub mod concurrency;
-pub mod jwt;
+pub mod config;
 pub mod policy;
 pub mod port;
-pub mod ratelimit;
-pub mod rbac;
-pub mod tls;
 pub mod token;
 
-pub use audit::{AuditConfig, AuditEntry, AuditLog, token_fingerprint};
+#[cfg(feature = "audit")]
+pub mod audit;
+#[cfg(feature = "jwt")]
+pub mod jwt;
+#[cfg(feature = "rate-limit")]
+pub mod ratelimit;
+#[cfg(feature = "rbac")]
+pub mod rbac;
+#[cfg(feature = "tls")]
+pub mod tls;
+
 pub use concurrency::ConcurrencyGate;
-pub use jwt::{JwtAlgorithm, JwtClaims, JwtConfig, verify_jwt};
+pub use config::{
+    AuditConfig, ClientAuthMode, JwtAlgorithm, JwtConfig, RateLimitConfig, TlsConfig,
+};
 pub use policy::{AccessPolicy, AccessPolicyConfig, PolicyDeny};
 pub use port::{
     BindError, BoundHttpListeners, bind_http_listener, bind_http_listeners, format_socket, now_ms,
     pick_free_port,
 };
-pub use ratelimit::{RateLimitConfig, RateLimiter};
+pub use token::{TokenRecord, TokenVault, token_fingerprint};
+
+#[cfg(feature = "audit")]
+pub use audit::{AuditEntry, AuditLog};
+#[cfg(feature = "jwt")]
+pub use jwt::{JwtClaims, verify_jwt};
+#[cfg(feature = "rate-limit")]
+pub use ratelimit::RateLimiter;
+#[cfg(feature = "rbac")]
 pub use rbac::{Principal, PrincipalStore, required_scope_for_rpc_method};
-pub use tls::{ClientAuthMode, TlsConfig, build_tls_acceptor};
-pub use token::{TokenRecord, TokenVault};
+#[cfg(feature = "tls")]
+pub use tls::build_tls_acceptor;

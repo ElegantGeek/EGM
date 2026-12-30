@@ -1,6 +1,6 @@
 # Android 层（Kotlin AAR）说明
 
-> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.10.1`。SDK 为纯 SDK：
+> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.11.0`。SDK 为纯 SDK：
 > **无任何 UI / Compose 组件**，启停与地址选择界面由宿主自行实现。
 
 ## 1. 基线要求
@@ -13,12 +13,12 @@
 
 ```kotlin
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.10.1")
+    implementation("com.elegantgeek.egm:egm:0.11.0")
 }
 
 // 或直接引用本地 AAR
 dependencies {
-    implementation(files("libs/egm-0.10.1.aar"))
+    implementation(files("libs/egm-0.11.0.aar"))
 }
 ```
 
@@ -65,64 +65,59 @@ val toolsAfterBuild = server.listTools() // 同样可在未启动时读取
 ### `EgmServer`
 
 只读属性：`isRunning` / `bearerToken` / `port` / `addr` / `addrs` / `path` / `bindAddresses`。
-方法：`start()` / `stop()` / `status()` / `listTools()` / `auditTail(limit)` / `notifyResourceUpdated(uri)` / `destroy()`，
+方法：`start()` / `stop()` / `validate()` / `status()` / `listTools()` / `notifyResourceUpdated(uri)` / `destroy()`，
 并实现 `AutoCloseable`（`close()` 等价 `stop()`）。
 
-- `start()`：启动前重新执行完整参数校验；扫描工具 / 资源 / 提示、创建 native 实例、登记并启动监听；重复调用不重复启动；创建或启动失败统一包装 `EgmException` 并清理句柄。
+- `validate()`：经 JNI `validateConfig` 调用 Rust schema + validate 唯一校验入口，非法抛 `EgmException`。
+- `start()`：启动前重新执行 native 唯一校验；扫描工具 / 资源 / 提示、创建 native 实例、登记并启动监听；重复调用不重复启动；创建或启动失败统一包装 `EgmException` 并清理句柄。
 - `stop()`：停止服务；销毁 native 句柄并清零 handle，stop 后可重新 `start()`，不泄漏旧句柄。
 - `destroy()`：释放端口 / native 句柄；线程安全、幂等。
 - `status()`：最近一次状态快照；未启动为 null。
 - `listTools(): List<EgmToolInfo>`：返回已登记工具的完整列表（按工具名升序稳定排序）；只扫描 Builder 的工具持有类，不启动服务、不发起网络请求，未启动也可调用。
-- `auditTail(limit: Int = 50): List<Map<String, Any?>>`：最近 `limit` 条审计记录（旧→新）；未启动或读取失败返回空列表；字段以 native 返回的审计条目 JSON 为准。
 - `notifyResourceUpdated(uri: String)`：运行期通知某资源已更新（`notifications/resources/updated`）；服务未运行抛 `EgmException`（native 异常包装）；stop 后 registry 已清空，调用报错而非静默成功。
 
 ### `EgmServer.Builder`
 
-基础字段：
+基础字段（Kotlin Builder 只收集核心配置并序列化 JSON，不复制校验规则）：
 
 | 属性 | 说明 |
 | --- | --- |
 | `name` | MCP 实现名称（`serverInfo.name`），默认 `egm-android`。 |
-| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.10.1`。 |
+| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.11.0`。 |
 | `instructions` | 发给客户端的使用说明，可空。 |
 | `token` | 静态 Bearer token；留空则启动时自动生成 `egm_` + Base64Url(32B)。强制 Bearer。 |
-| `bindAddresses` | 待绑定的具体 IPv4 地址列表（`MutableList<String>`），默认 `mutableListOf("127.0.0.1")`；多选、去重、保持顺序（校验与去重在 `build()`/`start()`/序列化阶段生效）。 |
+| `bindAddresses` | 待绑定的具体 IPv4 地址列表（`MutableList<String>`），默认 `mutableListOf("127.0.0.1")`；规则由 native 校验。 |
 | `port` | 绑定端口；`0` = 系统分配空闲端口（实际端口回读 `EgmServer.port`）。 |
 | `path` | MCP 端点路径，默认 `/mcp`。 |
-| `taskEnabled` | 是否启用 Tasks 扩展（默认关闭）。 |
 | `maxConcurrent` | 在途并发请求上限，默认 `16`。 |
-| `shutdownTimeoutMs` | 优雅关闭等待在途请求的超时（毫秒），默认 `10000`。 |
-
-扩展字段：
-
-| 属性 | 说明 |
-| --- | --- |
 | `pageSize` | 列表分页每页条数，默认 `50`；`0` 不分页。 |
 | `elicitationEnabled` | 服务端 elicitation 开关，默认 `true`。 |
 | `loggingEnabled` | 结构化日志通知开关，默认 `true`。 |
-| `idleTimeoutMs` | 会话空闲超时（毫秒）；**预留字段，当前内核不生效**（`@Deprecated` 保留）。 |
 | `allowedOrigins` / `whitelistPaths` | Origin / 路径白名单列表，默认空。 |
-| `rateLimitEnabled` / `rateLimitRps` / `rateLimitBurst` / `rateLimitPerToken` | 限流：默认关闭 / 0.0 / 0 / `true`（按主体分桶；`false` 为全局共享桶）；启用时 `rateLimitRps` 必须 >0。 |
-| `auditEnabled` / `auditCapacity` / `auditPersistPath` | 审计：默认关闭 / 256 / 无；`auditPersistPath` 为 JSONL 追加落盘路径；启用时 `auditCapacity ≥ 1`。 |
-| `taskPollIntervalMs` / `taskTtlMs` | 任务轮询间隔 / 保留时长（毫秒），默认 1000 / 300000。 |
-| `tlsEnabled` / `tlsCertPath` / `tlsKeyPath` / `tlsClientCaPath` / `tlsClientAuth` | TLS / mTLS；`tlsClientAuth` ∈ `none` / `optional` / `require`（默认 `none`）；启用 TLS 需证书与私钥路径；非 none 需 `clientCaPath`。 |
-| `jwtEnabled` / `jwtAlgorithm` / `jwtSecret` / `jwtPublicKeyPem` / `jwtIssuer` / `jwtAudience` / `jwtScopeClaim` / `jwtLeewaySecs` | JWT Bearer 校验；`jwtAlgorithm` ∈ HS256 / RS256 / ES256（默认 HS256）；HS256 需 `jwtSecret`（≥32 字节），非 HS256 需 `jwtPublicKeyPem`；`jwtScopeClaim` 默认 `scope`；`jwtLeewaySecs` 默认 30。 |
-| `principals: MutableList<EgmPrincipal>` | RBAC 静态主体列表（见下）；name / token 非空白且唯一，token 不与 `auth.token` 重复。 |
-| `oauthProtectedResource: EgmOAuthProtectedResource?` | OAuth 受保护资源元数据（见下）；`authorizationServers` 非空。 |
+| `advancedConfigJson` | 可选企业模块配置 JSON 对象字符串（深度合并进配置根，默认 null）：支持 `tls` / `auth.jwt` / `auth.principals` / `rateLimit` / `audit` / `tasks` / `oauth` 等键，键名与 `egm-core` JSON 配置一致。 |
 
-方法：`addTool(vararg)` / `addTools(List)` / `listTools(): List<EgmToolInfo>` / `build()`。
-`build()` / `start()` / `buildConfigJson()` 与内部 `validate()` 统一复用
-`EgmNetworks.validateBindAddresses(...)` 校验地址列表。`validate()` 与 Rust 对齐，另校验：`port` ∈ 0..65535、
-`path` 非空且以 `/` 开头、`maxConcurrent` / `shutdownTimeoutMs` / `auditCapacity` /
-`taskPollIntervalMs` / `taskTtlMs` 为正、`pageSize` / `rateLimitBurst` ≥ 0、`rateLimitEnabled` 启用时
-`rateLimitRps` >0、`tlsClientAuth` ∈ none/optional/require、非 none 需 `tlsClientCaPath`、
-`jwtAlgorithm` ∈ HS256/RS256/ES256（HS256 需 secret ≥32 字节，非 HS256 需 publicKeyPem）、
-OAuth `authorizationServers` 非空、principals name/token 非空白且唯一、token 不与 `auth.token` 重复。
+方法：`addTool(vararg)` / `addTools(List)` / `listTools(): List<EgmToolInfo>` / `validate()` / `build()`。
+`Builder.validate()` / `build()` / `EgmServer.validate()` / `start()` 均调用 JNI `validateConfig`，规则唯一真源为
+Rust `EgmConfig::from_json_str`（端口 0..65535、路径非空且以 `/` 开头、`maxConcurrent >= 1`、`pageSize >= 0`、
+`network.addresses` 具体 IPv4、限流/审计/任务/TLS/JWT/OAuth/principals 约束、可选 feature 禁用检查）。
+0.11.0 删除死配置 `idleTimeoutMs` / `shutdownTimeoutMs`：若通过 `advancedConfigJson` 传入会被原生校验明确拒绝。
 
-### 主体与 OAuth 元数据类型
+企业模块（0.11.0 起不在 Kotlin 暴露专用字段/类型；`EgmPrincipal` / `EgmOAuthProtectedResource` 已移除）通过
+`advancedConfigJson` 透传，例如：
 
-- `EgmPrincipal(name, token, scopes: List<String> = emptyList())`：RBAC 静态主体；**缺省 / 空 `scopes` = 默认拒绝（无权限），显式 `["*"]` 才全权**；明文 token 仅用于构造时算摘要，不落盘。
-- `EgmOAuthProtectedResource(resource, authorizationServers: List<String>, scopesSupported: List<String> = emptyList())`：OAuth 受保护资源元数据（RFC 9728）；`authorizationServers` 非空。
+```kotlin
+advancedConfigJson = """
+{
+  "rateLimit": {"enabled": true, "requestsPerSecond": 2.5, "burst": 6, "perToken": false},
+  "audit": {"enabled": true, "capacity": 256, "persistPath": "/tmp/egm-audit.jsonl"},
+  "tasks": {"enabled": true, "pollIntervalMs": 1000, "ttlMs": 300000},
+  "tls": {"enabled": true, "certPath": "/certs/cert.pem", "keyPath": "/certs/key.pem"},
+  "auth": {"jwt": {"enabled": true, "algorithm": "HS256", "secret": "<>=32 bytes>"},
+           "principals": [{"name": "reader", "token": "tok-reader", "scopes": ["tools:list"]}]},
+  "oauth": {"protectedResource": {"resource": "https://r", "authorizationServers": ["https://auth"]}}
+}
+""".trimIndent()
+```
 
 ### 工具列表类型 `EgmToolInfo`
 
@@ -139,9 +134,9 @@ OAuth `authorizationServers` 非空、principals name/token 非空白且唯一�
 - `EgmNetworkAddress(address, interfaceName, displayName)`：单个可选 IPv4 地址；`endpoint(port, path)`
   拼接可访问端点 URL。`EgmNetworkInterface(name, displayName, addresses)`：网卡及其可选 IPv4 地址。
 - `EgmNetworks.list()`：按网卡分组枚举 up 接口的具体 IPv4（含 `127.0.0.1`、全局去重；异常回退含 `127.0.0.1`）。
-- `EgmNetworks.validateIpLiteral(raw)`：严格 IPv4 校验与规范化。
-- `EgmNetworks.validateBindAddresses(raw: List<String>): List<String>`：保存前校验；逐项校验并去重保序；
-  空列表抛 `EgmException`（文案与 Builder 一致：`builder.bindAddresses 不能为空：至少需要一个具体 IPv4 地址，实际 [...]`）。
+- `EgmNetworks.validateIpLiteral(raw)`：调用 native `validateConfig` 校验并规范化 IPv4 字面量（规则单一真源）。
+- `EgmNetworks.validateBindAddresses(raw: List<String>): List<String>`：调用 native `validateConfig` 校验/去重保序；
+  空列表或非法项抛 `EgmException`（消息来自 Rust 校验入口，与 Builder 完全一致）。
 
 **宿主接入契约（SDK 不提供 UI）**：
 
@@ -161,9 +156,9 @@ OAuth `authorizationServers` 非空、principals name/token 非空白且唯一�
 ### 令牌与状态
 
 - `EgmToken.generate()`：`egm_` + Base64Url(32B 无 padding)；`EgmToken.mask(token)` 脱敏展示。
-- `EgmStatus(addr, port, addrs, path, running, tools, scheme: String? = null, tls: Boolean = false, capabilities: Map? = null, metrics: Map? = null, audit: Map? = null, security: Map? = null, raw: String)`：
-  `tools` 为已注册工具名列表；`addrs` 为实际绑定的具体 IPv4 `ip:port`；`scheme` / `tls` /
-  `capabilities` / `metrics` / `audit` / `security`（旧版 JSON 缺失时取默认值）；`EgmStatus.fromJson(String)` 解析 native 状态 JSON。
+- `EgmStatus(addr, port, addrs, path, running, tools, scheme: String? = null, tls: Boolean = false, raw: String)`：
+  `tools` 为已注册工具名列表；`addrs` 为实际绑定的具体 IPv4 `ip:port`；`scheme` / `tls` 缺失时取默认值；
+  企业扩展字段（capabilities/metrics/audit/security 等）保留在 `raw` 原始状态 JSON 中，由宿主按需解析。
 - `EgmException(message, cause?)`：native 创建 / 启动失败、句柄无效、配置非法、工具重名等运行时错误。
 
 ### 注解
@@ -193,7 +188,7 @@ OAuth `authorizationServers` 非空、principals name/token 非空白且唯一�
 ## 6. JNI 契约
 
 - 跨边界仅交换 UTF-8 JSON 字符串与不透明 `jlong` 句柄。
-- 导出符号（10 个）：`Java_com_elegantgeek_egm_EgmNative_{create, registerTool, registerResource, registerPrompt, notifyResourceUpdated, auditTail, start, stop, status, destroy}`。
+- 导出符号（10 个）：`Java_com_elegantgeek_egm_EgmNative_{create, registerTool, registerResource, registerPrompt, notifyResourceUpdated, validateConfig, start, stop, status, destroy}`。
 - 工具回调在 tokio 工作线程触发；Kotlin 异常转为错误结果，不跨 FFI 逃逸。
 
 ## 7. 线程与限制
@@ -202,7 +197,7 @@ OAuth `authorizationServers` 非空、principals name/token 非空白且唯一�
 - 工具方法可能在工作线程被并发回调，实现必须线程安全。
 - 不支持 `suspend` 函数与 `vararg` 参数。
 - 数据类 / 自定义对象未做结构化 Schema 映射，请用 `Map` / `List` / 原始类型。
-- SDK 不内置前台服务；AAR `proguard.txt` 保留公共 API（含 `EgmClientPrompt`、`EgmToolInfo`、`EgmPrincipal`、`EgmOAuthProtectedResource`、`EgmResource`、`EgmPrompt`）。
+- SDK 不内置前台服务；AAR `proguard.txt` 保留公共 API（含 `EgmClientPrompt`、`EgmToolInfo`、`EgmStatus`、`EgmResource`、`EgmPrompt`）。
 - 真机连通与强制 token 真机链路以实测为准。
 
 ## 8. 宿主嵌入

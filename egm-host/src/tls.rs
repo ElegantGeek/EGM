@@ -1,59 +1,13 @@
 //! TLS 服务端配置：证书链 / 私钥加载、客户端证书认证模式（ring provider，rustls 0.23）。
 
+pub use crate::config::{ClientAuthMode, TlsConfig};
+
 use std::sync::Arc;
 
 use anyhow::{Context, anyhow};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig};
-
-/// 客户端证书认证模式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ClientAuthMode {
-    /// 不要求客户端证书（`NoClientAuth`）。
-    #[default]
-    None,
-    /// 提供客户端证书则校验，不提供也放行（`allow_unauthenticated`）。
-    Optional,
-    /// 必须提供并校验客户端证书。
-    Require,
-}
-
-impl ClientAuthMode {
-    /// 大小写不敏感解析：`none` / `optional` / `require`。
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.to_ascii_lowercase().as_str() {
-            "none" => Some(Self::None),
-            "optional" => Some(Self::Optional),
-            "require" => Some(Self::Require),
-            _ => None,
-        }
-    }
-
-    /// 模式标准名。
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Optional => "optional",
-            Self::Require => "require",
-        }
-    }
-}
-
-/// TLS 服务端配置。
-#[derive(Debug, Clone, Default)]
-pub struct TlsConfig {
-    /// 是否启用 TLS。
-    pub enabled: bool,
-    /// 证书链 PEM 文件路径（首块为叶子证书，后续为中间 CA）。
-    pub cert_path: Option<String>,
-    /// 私钥 PEM 文件路径（PKCS#8 / SEC1 / PKCS#1 均可）。
-    pub key_path: Option<String>,
-    /// 客户端 CA 证书 PEM 文件路径（`client_auth != None` 时必填）。
-    pub client_ca_path: Option<String>,
-    /// 客户端证书认证模式。
-    pub client_auth: ClientAuthMode,
-}
 
 /// 解析私钥 PEM 块为 rustls [`PrivateKeyDer`]；不支持的标签返回错误。
 fn parse_private_key(block: &pem::Pem) -> Result<PrivateKeyDer<'static>, String> {
