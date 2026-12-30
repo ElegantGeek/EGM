@@ -1,6 +1,6 @@
 # egm-core 公共 API 参考
 
-> 包名 `egm-core`（crate 名 `egm_core`），版本 `0.10.0`，许可证 Apache-2.0。
+> 包名 `egm-core`（crate 名 `egm_core`），版本 `0.10.1`，许可证 Apache-2.0。
 > 网络口径：纯 IPv4，只绑定 `NetworkConfig.addresses` 列出的具体 IPv4（默认 `["127.0.0.1"]`）。
 
 ## 1. 定位与边界
@@ -25,7 +25,7 @@ let handler: egm_core::ToolHandler = Arc::new(|args: Value| -> ToolFuture {
     })
 });
 
-// 0.10.0：链式构造器 ToolRegistration::new(...)，再补 title / output_schema / annotations / meta。
+// 链式构造器 ToolRegistration::new(...)，再补 title / output_schema / annotations / meta。
 let reg = ToolRegistration::new(
     "echo",
     "echo args",
@@ -36,7 +36,7 @@ let reg = ToolRegistration::new(
 .with_output_schema(serde_json::json!({ "type": "object" }))
 .with_meta(serde_json::json!({ "egm/taskSupport": "optional" }));
 
-let mut builder = EgmServerBuilder::new("egm-embed", "0.10.0", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.10.1", "embedded server")
     .bind_addr("127.0.0.1:0")
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
@@ -100,6 +100,10 @@ let _server = builder.build();
 | `.audit(AuditConfig)` | 审计配置。 |
 | `.jwt(JwtConfig)` | JWT Bearer 校验配置。 |
 | `.tls(TlsConfig)` | TLS / mTLS 配置。 |
+| `.logging_enabled(bool)` / `.elicitation_enabled(bool)` | 结构化日志通知 / 服务端 elicitation 开关。 |
+| `.principals(impl IntoIterator<Item = PrincipalConfig>)` | RBAC 静态主体列表。 |
+| `.oauth_protected_resource(ProtectedResourceConfig)` | OAuth 受保护资源元数据。 |
+| `.access(AccessConfig)` | Host / 路径 / Origin 访问策略。 |
 | `.build() -> EgmServer` | 装配服务器。 |
 
 ## 5. 已装配服务器：`EgmServer`
@@ -137,6 +141,7 @@ let _server = builder.build();
 | `addr()` / `addrs()` | 实际监听首地址 / 全部具体 IPv4 `ip:port` 列表。 |
 | `port()` / `token()` / `status_json()` | 实际端口 / Bearer token / 状态快照。 |
 | `metrics_json()` / `audit_tail(limit)` | 指标快照 / 最近审计记录。 |
+| `notify_resource_updated(uri)` | 运行期广播某资源已更新（`notifications/resources/updated`）。 |
 | `shutdown()` / `wait()` | 优雅关闭 / 等待运行结束。 |
 
 ## 7. 注册表与工具列表
@@ -159,6 +164,9 @@ let _server = builder.build();
 
 鉴权与并发：Bearer 方案大小写不敏感（RFC 9110 / 6750）；自动生成 token 的随机源失败时 fail-closed；
 `session.maxConcurrent` 许可绑定响应体生命周期，超限返回 503 `UNAVAILABLE`（`max_concurrent_reached`）。
+任务路径另有独立 `ConcurrencyGate`（上限同为 `session.maxConcurrent`），物化任务无槽位返回
+JSON-RPC `-32603` `max_concurrent_reached`，任务结束 / 取消 / 失败 / 超时后释放。
+请求层级：审计（最外层）→ 访问策略 → 鉴权 → RBAC → 限流 → 并发；OAuth 元数据路由仅经策略 + 审计层。
 
 ## 8. 指标：`ServerMetrics`
 
@@ -179,6 +187,11 @@ let _server = builder.build();
 - `EgmConfig::from_json_str`：网络唯一键为 `network.addresses`；非法配置（空数组、`0.0.0.0`、
   旧网络键或 `bind.address=0.0.0.0`）返回明确错误；`{"network":{}}` 用默认；未配置 `network` 时可由
   `bind.address` 推导地址列表。
+- **严格校验（0.10.1）**：根必须为 JSON 对象；`pagination.pageSize` 必须为非负整数（负数 / 字符串 Err）；
+  `auth.jwt` 必须为对象；`auth.principals` 必须为数组、条目 `scopes` 元素全为字符串；主体 `name` / `token`
+  非空且不重复，`token` 不得与 `auth.token` 重复；HS256 `secret` ≥ 32 字节；`rateLimit.requestsPerSecond`
+  启用时必须 >0；`audit.capacity` ≥ 1；`tasks.pollIntervalMs` / `ttlMs` ≥ 1。
+- `SessionConfig.idle_timeout_ms` 为预留字段，当前内核不生效。
 - 配置类型：`EgmConfig` / `EgmServerConfig` / `AuthConfig` / `AccessConfig` / `SessionConfig` /
   `TasksConfig` / `PaginationConfig` / `LoggingConfig` / `PrincipalConfig` / `OAuthConfig` /
   `ProtectedResourceConfig` / `JwtConfig` / `JwtAlgorithm` / `RateLimitConfig` / `TlsConfig` /
@@ -191,7 +204,7 @@ let _server = builder.build();
 | 码 | `egmCode` | HTTP | 说明 |
 | --- | --- | --- | --- |
 | 10001 | `PERMISSION_DENIED` | 401 | 缺 / 无效 Bearer；配 OAuth 元数据时 401 带 `WWW-Authenticate: Bearer resource_metadata="<path>"`。 |
-| 10002 | `PERMISSION_DENIED` | 403 | RBAC 缺 scope（`reason:scope_required:<scope>`）或策略拒绝。 |
+| 10002 | `PERMISSION_DENIED` | 403 / 400 | RBAC 缺 scope（`reason:scope_required:<scope>`）或策略拒绝；fail-closed 非对象请求体：400，reason `invalid_json_body` / `invalid_request_body`（含 batch 数组）/ `missing_method`。 |
 | 10003 | `UNAVAILABLE` | 503 | 并发已满（`max_concurrent_reached`）。 |
 | 10004 | `RATE_LIMITED` | 429 | 限流（`retry_after_ms:<ms>`，附 `Retry-After`）。 |
 | 10005 | `PAYLOAD_TOO_LARGE` | 413 | body 过大（`body_too_large`）。 |

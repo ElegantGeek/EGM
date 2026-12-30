@@ -5,8 +5,9 @@
 //! `10001` 未认证、`10002` 被拒绝（策略 / RBAC 缺 scope）、`10003` 服务不可用（并发已满）、
 //! `10004` 触发限流、`10005` 请求体过大；字符串语义码放 `data.egmCode`。
 //!
-//! 层的顺序（外 → 内）：策略 → 审计 → 鉴权 → RBAC → 限流 → 并发 → MCP 服务。
-//! 审计层通过响应扩展 [`AuthIdentity`] 拿到主体指纹（绝不记录明文 token）。
+//! 层的顺序（外 → 内）：审计 → 策略 → 鉴权 → RBAC → 限流 → 并发 → MCP 服务。
+//! 审计层最外层，记录包括策略拒绝在内的全部 HTTP 结果；通过响应扩展 [`AuthIdentity`] 拿到主体指纹
+//! （绝不记录明文 token）。OAuth 受保护资源元数据端点单独挂策略 + 审计层，不经鉴权 / RBAC / 限流 / 并发。
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -53,7 +54,7 @@ pub struct AuthState {
     pub observability: ObservabilityState,
 }
 
-/// 认证主体身份：鉴权层成功后写入响应扩展，供审计层/限流层读取。
+/// 认证主体身份：鉴权层成功后同时写入请求扩展（供内层 RBAC / 限流读取）与响应扩展（供外层审计读取）。
 #[derive(Clone, Debug)]
 pub struct AuthIdentity {
     /// 主体名（`default` / 静态主体 name / JWT `sub`）。
@@ -233,11 +234,31 @@ pub async fn rbac_layer(
             return Err(response);
         }
     };
-    let method = serde_json::from_slice::<Value>(&bytes)
-        .ok()
-        .and_then(|v| v.get("method").and_then(|m| m.as_str()).map(str::to_string));
-    if let Some(method) = method {
-        if let Some(scope) = required_scope_for_rpc_method(&method) {
+    // 安全默认：非全权主体只允许处理空的 GET/SSE 或合法 JSON-RPC 对象；
+    // 非 JSON、非对象（含 JSON-RPC batch 数组）或缺 `method` 直接拒绝，避免 fail-open。
+    if !bytes.is_empty() {
+        let reject = |reason: &str| -> Response {
+            let mut response = (
+                StatusCode::BAD_REQUEST,
+                deny_body(10002, "PERMISSION_DENIED", reason),
+            )
+                .into_response();
+            response
+                .extensions_mut()
+                .insert(DenyReason(reason.to_string()));
+            response
+        };
+        let value: Value = match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(_) => return Err(reject("invalid_json_body")),
+        };
+        let Some(object) = value.as_object() else {
+            return Err(reject("invalid_request_body"));
+        };
+        let Some(method) = object.get("method").and_then(|m| m.as_str()) else {
+            return Err(reject("missing_method"));
+        };
+        if let Some(scope) = required_scope_for_rpc_method(method) {
             if !identity.allows(scope) {
                 state.metrics.record_rbac_denied();
                 let reason = format!("scope_required:{scope}");
@@ -286,7 +307,10 @@ pub async fn rate_limit_layer(
         Ok(()) => Ok(next.run(request).await),
         Err(retry_after_ms) => {
             state.observability.metrics.record_rate_limited();
-            let retry_after_secs = retry_after_ms.div_ceil(1000).max(1);
+            let retry_after_secs = retry_after_ms
+                .div_ceil(1000)
+                .max(1)
+                .min(MAX_RETRY_AFTER.as_secs());
             let reason = format!("retry_after_ms:{retry_after_ms}");
             let mut response = (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -342,7 +366,7 @@ pub async fn audit_layer(
     response
 }
 
-/// 访问策略层（Host 白名单 + 路径白名单 + Origin 白名单；最外层）。
+/// 访问策略层（Host 白名单 + 路径白名单 + Origin 白名单；位于审计层内层，拒绝也会被审计）。
 pub async fn policy_layer(
     State(policy): State<AccessPolicy>,
     request: Request,

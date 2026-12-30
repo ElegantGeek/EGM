@@ -9,12 +9,12 @@ EGM 是面向 Android 的通用 MCP SDK。本模块是 Kotlin 宿主门面 AAR�
 ```kotlin
 // 发布坐标
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.10.0")
+    implementation("com.elegantgeek.egm:egm:0.10.1")
 }
 
 // 或直接引用 AAR
 dependencies {
-    implementation(files("libs/egm-0.10.0.aar"))
+    implementation(files("libs/egm-0.10.1.aar"))
 }
 ```
 
@@ -64,13 +64,13 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 
 | 类型 | 说明 |
 | --- | --- |
-| `EgmServer` | 门面：`start()` / `stop()` / `status()` / `listTools()` / `auditTail(limit)` / `destroy()`；只读属性 `isRunning` / `bearerToken` / `port` / `addr` / `addrs` / `path` / `bindAddresses`。 |
-| `EgmServer.Builder` | `name` / `version`（默认 `0.10.0`）/ `instructions` / `token` / `bindAddresses`（默认 `mutableListOf("127.0.0.1")`，仅是初始 / 未配置默认）/ `port` / `path` / `taskEnabled` / `maxConcurrent` / `shutdownTimeoutMs`；0.10.0 新增 `pageSize` / `elicitationEnabled` / `loggingEnabled` / `idleTimeoutMs` / `allowedOrigins` / `whitelistPaths` / 限流 / 审计 / 任务轮询与 TTL / TLS / JWT / `principals` / `oauthProtectedResource` 字段；`addTool(vararg)` / `addTools(List)` / `listTools()` / `build()`。 |
-| `EgmPrincipal` | RBAC 静态主体：`name` / `token` / `scopes`（空列表视为全权 `*`）。 |
+| `EgmServer` | 门面：`start()` / `stop()` / `status()` / `listTools()` / `auditTail(limit)` / `notifyResourceUpdated(uri)` / `destroy()`；只读属性 `isRunning` / `bearerToken` / `port` / `addr` / `addrs` / `path` / `bindAddresses`。 |
+| `EgmServer.Builder` | `name` / `version`（默认 `0.10.1`）/ `instructions` / `token` / `bindAddresses`（默认 `mutableListOf("127.0.0.1")`，仅是初始 / 未配置默认）/ `port` / `path` / `taskEnabled` / `maxConcurrent` / `shutdownTimeoutMs`；扩展字段 `pageSize` / `elicitationEnabled` / `loggingEnabled` / `idleTimeoutMs`（预留，当前内核不生效）/ `allowedOrigins` / `whitelistPaths` / 限流 / 审计（含 `auditPersistPath`）/ 任务轮询与 TTL / TLS / JWT / `principals` / `oauthProtectedResource`；`addTool(vararg)` / `addTools(List)` / `listTools()` / `build()`。 |
+| `EgmPrincipal` | RBAC 静态主体：`name` / `token` / `scopes`（**空 / 省略 = 默认拒绝，显式 `["*"]` 才全权**）。 |
 | `EgmOAuthProtectedResource` | OAuth 受保护资源元数据：`resource` / `authorizationServers` / `scopesSupported`。 |
 | `EgmNetworkAddress` / `EgmNetworkInterface` | 可选 IPv4 地址与网卡描述；`endpoint(port, path)` 拼接端点。`127.0.0.1` 是普通可选项。 |
 | `EgmNetworks` | 统一入口 `list()`（按网卡分组，全部可选 IPv4，含 `127.0.0.1` 且全局去重；枚举异常回退仅含 `127.0.0.1`）/ `validateIpLiteral(raw)` / `validateBindAddresses(raw: List<String>): List<String>`（保存前校验，去重保序，空列表与非法项抛 `EgmException`）；宿主自行展平 `list()` 为单一多选列表并实现全选 / 清空。 |
-| `EgmToolInfo` | 工具列表条目：`name` / `title` / `description` / `inputSchema` / `readOnly` / `destructive` / `idempotent` / `openWorld` / `outputSchema` / `meta`；由 `EgmServer.listTools()` / `Builder.listTools()` 返回。 |
+| `EgmToolInfo` | 工具列表条目：`name` / `title` / `description` / `inputSchema` / `readOnly` / `destructive` / `idempotent` / `openWorld` / `outputSchema` / `meta`；由 `EgmServer.listTools()` / `Builder.listTools()` 返回，按工具名升序稳定排序。 |
 | `EgmClientPrompt` | 极简 AI 接入提示词：`build(server)` 与纯函数 `build(addrs: List<String>, port: Int, path: String, token: String, scheme: String = "http")`；仅输出固定头 + 端点 + 单独一行 `端口：<port>` + Authorization，`0.0.0.0` 条目防御性过滤。 |
 | `EgmToken` | `generate()` 生成 `egm_` + base64url(32B)；`mask(token)` 展示脱敏。 |
 | `EgmStatus` | `addr` / `port` / `addrs` / `path` / `running` / `tools` / `scheme` / `tls` / `capabilities` / `metrics` / `audit` / `security` / `raw`；`addrs` 为实际绑定的具体 IPv4 `ip:port`，`addr` 为首地址；`EgmStatus.fromJson(String)`。 |
@@ -85,7 +85,7 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 ## 注解与 Schema 推导
 
 - `@EgmTool`：`name`（留空取方法名）、`title`、`description`、`readOnly` / `destructive` /
-  `idempotent` / `openWorld`、`outputSchema`（输出 JSON Schema 的 JSON 字符串，留空不声明）、
+  `idempotent` / `openWorld`、`outputSchema`（输出 JSON Schema 的 JSON 字符串，留空不声明；非空必须为 JSON 对象）、
   `meta`（`Tool._meta` 扩展元数据 JSON 对象字符串，留空不声明；必须为 JSON 对象，解析失败抛 `EgmException`）。
 - `@EgmToolParam`：`description`、`required` 覆盖。
 - `@EgmResource`：`uri`（必填）、`name`、`title`、`description`、`mimeType`（默认 `text/plain`）；

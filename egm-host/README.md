@@ -31,7 +31,7 @@ Bearer 令牌保险库、并发在途闸门、令牌桶限流、访问审计、R
 - 并发：`ConcurrencyGate::new(max)`；`try_acquire()` / `max()` / `in_flight()`。`egm-core` 的 HTTP 并发层把 `OwnedSemaphorePermit` 绑定到响应体生命周期（覆盖工具真实执行期与 SSE 流）。
 - 限流：`RateLimiter::new(RateLimitConfig { enabled, requests_per_second, burst })`；`check(key)` 放行 / `Err(retry_after_ms)`；`enabled()` / `config()` / `rejected_total()`。`burst=0` 容量回退 `max(1, ceil(rps))`；是否按主体分桶由上层 `perToken` 开关决定。
 - 审计：`AuditLog::new(AuditConfig { enabled, capacity, persist_path })`；`record(entry)` 返回递增 `seq`；`tail(limit)` / `len()` / `capacity()` / `is_empty()` / `persist_to(path)`；`token_fingerprint(token)`（`sha256:` + SHA-256 前 12 位 hex）。`AuditEntry` 字段：`seq` / `tsMs` / `kind` / `outcome` / `status?` / `method?` / `path?` / `tool?` / `principal?` / `detail?` / `durationMs`。
-- RBAC：`Principal { name, scopes }` + `allows(scope)` / `has_full_access()`；`PrincipalStore::add_token / authenticate / len / is_empty / names`；`required_scope_for_rpc_method(method)`。
+- RBAC：`Principal { name, scopes }` + `allows(scope)` / `has_full_access()`；**缺省 / 空 `scopes` = 默认拒绝，显式 `["*"]` 才全权**；`PrincipalStore::add_token / authenticate / len / is_empty / names`；`required_scope_for_rpc_method(method)`；非全权主体非空请求体必须为 JSON 对象且含字符串 `method`，否则 fail-closed 拒绝。
 - JWT：`JwtConfig { enabled, algorithm, secret, public_key_pem, issuer, audience, leeway_secs, scope_claim }`；`verify_jwt(token, &cfg, now_secs) -> Result<JwtClaims, String>`；`JwtAlgorithm::{Hs256, Rs256, Es256}`；`JwtClaims { subject, scopes }`。
 - TLS：`build_tls_acceptor(&TlsConfig { enabled, cert_path, key_path, client_ca_path, client_auth }) -> TlsAcceptor`；`ClientAuthMode::{None, Optional, Require}`。
 
@@ -39,7 +39,7 @@ Bearer 令牌保险库、并发在途闸门、令牌桶限流、访问审计、R
 
 ```toml
 [dependencies]
-egm-host = { path = "../egm-host", version = "0.10.0" }
+egm-host = { path = "../egm-host", version = "0.10.1" }
 tokio = { version = "1", features = ["net", "sync"] }
 ```
 
@@ -66,5 +66,5 @@ assert!(vault.verify("egm_local_token"));
 
 ## 版本与许可证
 
-版本 `0.10.0`；许可证 Apache-2.0。测试以 `cargo test -p egm-host` 与 `bash scripts/verify.sh`
+版本 `0.10.1`；许可证 Apache-2.0。测试以 `cargo test -p egm-host` 与 `bash scripts/verify.sh`
 实测为准。

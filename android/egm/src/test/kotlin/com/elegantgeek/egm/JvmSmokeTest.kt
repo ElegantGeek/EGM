@@ -1,5 +1,6 @@
 package com.elegantgeek.egm
 
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.json.JSONObject
@@ -52,11 +53,22 @@ class JvmSmokeTest {
         builder.addTool(TestTools())
         val server: EgmServer = builder.build()
 
+        // 未启动调用 notifyResourceUpdated 应抛 EgmException。
+        try {
+            server.notifyResourceUpdated("egm://smoke/updated")
+            fail("未启动 server 调 notifyResourceUpdated 应抛 EgmException")
+        } catch (e: EgmException) {
+            assertTrue(e.message.orEmpty().contains("未运行"))
+        }
+
         var port = 0
         try {
             server.start()
             port = server.port ?: error("status 无实际端口")
             println("[smoke] server up port=$port bindAddresses=${server.bindAddresses} addrs=${server.addrs}")
+
+            // 运行期通知资源更新；native 侧暂未实现时由 SDK 包装异常，这里只验证入口不抛未运行错误。
+            server.notifyResourceUpdated("egm://smoke/updated")
 
             val st = server.status() ?: error("status 为空")
             check(server.bindAddresses == listOf("127.0.0.1")) {

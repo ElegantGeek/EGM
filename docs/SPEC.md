@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | 0.10.0（2026-12-30） |
+| 版本 | 0.10.1（2026-12-30） |
 | 定位 | 纯粹、通用的 Android / JVM / Rust **MCP Server SDK**（Streamable HTTP + stdio），无任何 UI |
 | 协议基线 | MCP 规范 2026-07-28，兼容 2025-11-25；JSON-RPC 2.0 |
 | 内核底座 | 官方 Rust SDK `rmcp` 3.16（server 侧），不自研协议 / Schema / 传输栈 |
@@ -39,6 +39,21 @@
   Kotlin `EgmClientPrompt` 极简 AI 接入提示词（纯文本，无 UI）：固定头 + 端点 + 单独一行
   `端口：<port>` + Authorization，端口行全局恰好一次（端点 URL 内端口保留），端点严格按实际
   绑定的具体 IPv4 地址输出，无额外说明文字。
+- **0.10.1 行为与安全收紧**：
+  - TLS 握手在 accept 后由独立任务并发完成；单连接握手超时 10s，单 listener 最多 64 个在途握手
+    （达上限暂缓 accept，由内核 backlog 排队），慢握手不阻塞其它 TLS 连接。
+  - 请求层级：`审计（最外层）→ 访问策略 → 鉴权 → RBAC → 限流 → 并发`；策略拒绝（Host / Origin / 路径）
+    也进审计与 HTTP 指标。OAuth 元数据路由 `/.well-known/oauth-protected-resource` 独立成 router，
+    仅经策略 + 审计层，不经鉴权 / RBAC / 限流 / 并发；`bind.path` 自动进入策略白名单。
+  - RBAC 严格 fail-closed：非全权主体的非空请求体必须是 JSON 对象且含字符串 `method`，否则 400
+    （`invalid_json_body` / `invalid_request_body` / `missing_method`）；空 body（GET / SSE）放行。
+  - 任务并发独立配额：`tools/call` 物化任务前先取任务并发许可（上限 = `session.maxConcurrent`，
+    独立于 HTTP 并发闸口），无槽位返回 JSON-RPC `-32603` `max_concurrent_reached`，结束 / 取消后释放。
+  - 旧协议订阅按会话隔离：仅向订阅该 URI 的会话发 `notifications/resources/updated`；`subscriptions/listen`
+    遇 broadcast `Lagged` 继续循环，仅 `Closed` 退出。
+  - 配置严格校验：根必须为 JSON 对象；`pagination.pageSize` 非负整数；`auth.jwt` 为对象；
+    `auth.principals` 为数组且 scopes 元素全字符串；HS256 `secret` ≥ 32 字节；`Retry-After` 封顶 3600s。
+  - `idleTimeoutMs` 为预留字段，当前内核不生效。
 - **交付形态**：Rust crate（`egm-core` / `egm-host` / `egm-jni`）、JNI 单桥、Kotlin AAR；对外发布集为纯 SDK。
 
 ## 2. 不提供的能力
@@ -101,8 +116,8 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 | `bind{address,port,path}` | 对象 | `address` 仅作缺省网络推导；`port` / `path` 为端口与端点路径（默认 `/mcp`）。 |
 | `network{addresses}` | 字符串数组，默认 `["127.0.0.1"]` | 具体 IPv4 列表；空数组 / 非法项报错。 |
 | `auth{enabled,token,tokenTtlMs,gracePeriodMs,allowAnonymous,principals,jwt}` | 对象 | Bearer 鉴权；强制 Bearer，匿名启动直接拒绝。 |
-| `auth.principals[]` | `{name,token,scopes[]}` | RBAC 静态主体；`name` / `token` 必填、重名报错；`scopes` 缺省 `["*"]`。 |
-| `auth.jwt{enabled,algorithm,secret,publicKeyPem,issuer,audience,leewaySecs,scopeClaim}` | 对象 | JWT 校验；`algorithm` ∈ HS256 / RS256 / ES256；`leewaySecs` 默认 30，`scopeClaim` 默认 `scope`。 |
+| `auth.principals[]` | `{name,token,scopes[]}` | RBAC 静态主体；`name` / `token` 必填、非空且不重复，`token` 不得与 `auth.token` 重复；**缺省 / 空 `scopes` = 默认拒绝，显式 `["*"]` 才全权**。 |
+| `auth.jwt{enabled,algorithm,secret,publicKeyPem,issuer,audience,leewaySecs,scopeClaim}` | 对象 | JWT 校验；`algorithm` ∈ HS256 / RS256 / ES256；HS256 `secret` ≥ 32 字节；`leewaySecs` 默认 30，`scopeClaim` 默认 `scope`。 |
 | `oauth{protectedResource{resource,authorizationServers,scopesSupported}}` | 对象 | OAuth 受保护资源元数据；`resource` 必填、`authorizationServers` 非空。 |
 | `access{whitelistPaths,allowedOrigins}` | 字符串数组 | 路径 / Origin 白名单；默认 `whitelistPaths=["/mcp"]`、`allowedOrigins=[]`。 |
 | `session{maxConcurrent,idleTimeoutMs,shutdownTimeoutMs}` | 数值 | 默认 16 / 300000 / 10000。 |
@@ -126,6 +141,8 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 - `session.maxConcurrent` 并发许可绑定到响应体生命周期：覆盖工具真实执行期（含 SSE 流），超限请求
   返回 503 `UNAVAILABLE`（`max_concurrent_reached`）。`status_json()` 的 `concurrentRequests` /
   `maxConcurrent` 反映实际在途与上限。
+- 任务路径另有独立 `ConcurrencyGate`（上限同为 `session.maxConcurrent`，独立于 HTTP 闸口）；
+  物化任务无槽位返回 `-32603` `max_concurrent_reached`，任务结束 / 取消 / 失败 / 超时后释放。
 - Kotlin 侧 `start()` / `stop()` / `destroy()` 为阻塞调用，必须在后台线程发起，不得在 Android 主线程调用。
 
 ## 7. 已知边界
@@ -140,7 +157,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 ## 8. 验收与状态
 
 - 验收以 `bash scripts/verify.sh` 实测为准（FAIL=0 为通过）；测试计数、产物大小与校验和以脚本输出为准。
-- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.10.0.aar`、
-  `EGM-0.10.0-maven.zip`、`EGM-0.10.0-src.tar.gz`、`EGM-CHANGELOG-v0.10.0.md`、
-  `EGM-SHA256SUMS-v0.10.0.txt`。
+- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.10.1.aar`、
+  `EGM-0.10.1-maven.zip`、`EGM-0.10.1-src.tar.gz`、`EGM-CHANGELOG-v0.10.1.md`、
+  `EGM-SHA256SUMS-v0.10.1.txt`。
 - 真机连通与强制 token 真机链路以实测为准。

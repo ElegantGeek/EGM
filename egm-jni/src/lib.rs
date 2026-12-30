@@ -578,6 +578,8 @@ fn start_impl(inst: &Arc<Instance>) -> Result<(), String> {
 fn stop_impl(inst: &Arc<Instance>) -> Result<(), String> {
     let (runtime, running, join) = {
         let mut g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        // 停止后清空 registry 句柄：避免 stop 后仍能“成功”触发资源更新通知却无人接收。
+        g.registry = None;
         (g.runtime.take(), g.running.take(), g.join.take())
     };
     if let Some(mut running) = running {

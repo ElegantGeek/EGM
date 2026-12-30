@@ -11,7 +11,7 @@
   build-android                 转调 android/gradlew 的测试/AAR/本地 maven 任务
   package                       转调 scripts/package-release.sh
   validate-addresses A... [--json]  校验/规范化 bindAddresses 列表
-  validate-config FILE|- [--json]   校验 EGM JSON 的 network.addresses / bind.address 及 0.10.0 扩展键
+  validate-config FILE|- [--json]   校验 EGM JSON 的 network.addresses / bind.address 及 0.10.1 严格扩展键校验
 
 退出码：0 通过/成功 · 1 校验失败/脚本失败 · 2 用法错误或找不到 EGM 仓库
 """
@@ -45,7 +45,7 @@ REQUIRED_FILES = (
     ".github/workflows/ci.yml",
 ) + DOC_FILES
 
-# 0.10.0 协议兼容 / 健壮性模糊 / 多 ABI 互操作 / 端到端测试文件
+# 0.10.1 协议兼容 / 健壮性模糊 / 多 ABI 互操作 / 端到端测试文件
 TEST_FILES = (
     "egm-core/tests/protocol_compat.rs",
     "egm-core/tests/robustness_fuzz.rs",
@@ -53,20 +53,28 @@ TEST_FILES = (
     "egm-core/tests/features_e2e.rs",
 )
 
-# 0.10.0 能力摘要（供 info 输出；事实以源码为准）
+# 0.10.1 能力摘要（供 info 输出；事实以源码为准）
 CAPABILITIES = (
     "pagination",
     "context-tools",
     "notifications",
-    "legacy-subscriptions",
+    "legacy-subscriptions-isolated",
     "tasks",
+    "task-concurrency-limit",
     "rbac-principals",
+    "rbac-default-deny",
+    "rbac-strict-body",
     "jwt",
     "oauth-protected-resource",
     "tls-mtls",
+    "tls-concurrent-handshake",
     "rate-limit",
     "audit",
+    "audit-persist-path",
     "metrics",
+    "notify-resource-updated",
+    "tools-sorted-by-name",
+    "output-schema-object",
 )
 
 
@@ -398,10 +406,12 @@ def _validate_tasks(p, path):
 def _validate_rate_limit(p, path):
     if not isinstance(p, dict):
         raise ValueError(f"{path} 必须是对象")
-    _check_bool(p, "enabled", path)
+    enabled = _check_bool(p, "enabled", path)
     rps = p.get("requestsPerSecond")
     if rps is not None and (not _is_number(rps) or rps < 0):
         raise ValueError(f"{path}.requestsPerSecond 必须是有限非负数")
+    if enabled and (rps is None or not _is_number(rps) or rps <= 0):
+        raise ValueError(f"{path}.enabled 为 true 时 requestsPerSecond 必须 > 0")
     _check_int(p, "burst", path, minimum=0)
     _check_bool(p, "perToken", path)
 
@@ -416,17 +426,31 @@ def _validate_audit(p, path):
     _check_str(p, "persistPath", path)
 
 
-def _validate_principals(principals, path):
+def _validate_principals(principals, path, base_token=None):
     if not isinstance(principals, list):
         raise ValueError(f"{path} 必须是数组")
+    names = set()
+    tokens = set()
     for i, item in enumerate(principals):
         if not isinstance(item, dict):
             raise ValueError(f"{path}[{i}] 必须是对象")
-        if not isinstance(item.get("name"), str) or not isinstance(item.get("token"), str):
-            raise ValueError(f"{path}[{i}] 必须包含字符串 name 与 token")
+        name = item.get("name")
+        token = item.get("token")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{path}[{i}].name 必须是非空字符串")
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError(f"{path}[{i}].token 必须是非空字符串")
+        if name in names:
+            raise ValueError(f"{path}[{i}].name 重复: {name!r}")
+        if token in tokens:
+            raise ValueError(f"{path}[{i}].token 重复: {token!r}")
+        if base_token is not None and token == base_token:
+            raise ValueError(f"{path}[{i}].token 不得与 auth.token 重复")
+        names.add(name)
+        tokens.add(token)
         scopes = item.get("scopes")
         if scopes is not None and (not isinstance(scopes, list) or not all(isinstance(x, str) for x in scopes)):
-            raise ValueError(f"{path}[{i}].scopes 必须是字符串数组")
+            raise ValueError(f"{path}[{i}].scopes 必须是字符串数组（缺省/空 = 默认拒绝）")
 
 
 def _validate_jwt(p, path):
@@ -436,9 +460,21 @@ def _validate_jwt(p, path):
     alg = p.get("algorithm")
     if alg is not None and alg not in ("HS256", "RS256", "ES256"):
         raise ValueError(f"{path}.algorithm 必须是 HS256/RS256/ES256，实际 '{alg}'")
-    for k in ("secret", "publicKeyPem", "issuer", "audience", "scopeClaim"):
+    secret = p.get("secret")
+    public_key = p.get("publicKeyPem")
+    for k in ("issuer", "audience", "scopeClaim"):
         _check_str(p, k, path)
     _check_int(p, "leewaySecs", path, minimum=0)
+    enabled = p.get("enabled")
+    if enabled is not False:
+        if alg == "HS256":
+            if not isinstance(secret, str) or not secret.strip():
+                raise ValueError(f"{path}.algorithm=HS256 时必须提供 secret")
+            if len(secret.encode("utf-8")) < 32:
+                raise ValueError(f"{path}.secret 至少 32 字节，实际 {len(secret.encode('utf-8'))} 字节")
+        elif alg in ("RS256", "ES256"):
+            if not isinstance(public_key, str) or not public_key.strip():
+                raise ValueError(f"{path}.algorithm={alg} 时必须提供 publicKeyPem")
 
 
 def _validate_oauth(p, path):
@@ -476,7 +512,7 @@ def validate_config_obj(obj):
     if not isinstance(obj, dict):
         raise ValueError("配置 JSON 顶层必须是对象")
 
-    # 0.10.0 扩展键校验（未知顶层键按 config.rs 约定忽略）
+    # 0.10.1 扩展键校验（未知顶层键按 config.rs 约定忽略）
     if "pagination" in obj:
         _validate_pagination(obj["pagination"], "pagination")
     if "logging" in obj:
@@ -490,9 +526,14 @@ def validate_config_obj(obj):
     if "audit" in obj:
         _validate_audit(obj["audit"], "audit")
     auth = obj.get("auth")
-    if isinstance(auth, dict):
+    if auth is not None:
+        if not isinstance(auth, dict):
+            raise ValueError("auth 必须是对象")
+        base_token = auth.get("token")
+        if base_token is not None and (not isinstance(base_token, str) or not base_token.strip()):
+            raise ValueError("auth.token 必须是非空字符串")
         if "principals" in auth:
-            _validate_principals(auth["principals"], "auth.principals")
+            _validate_principals(auth["principals"], "auth.principals", base_token)
         if "jwt" in auth:
             _validate_jwt(auth["jwt"], "auth.jwt")
     if "oauth" in obj:

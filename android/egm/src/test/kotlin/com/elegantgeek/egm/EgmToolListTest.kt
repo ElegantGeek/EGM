@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class EgmToolListTest {
@@ -16,13 +17,20 @@ class EgmToolListTest {
     }
 
     @Test
-    fun builderAndServerListToolsReturnMetadataInDeclarationOrder() {
+    fun builderAndServerListToolsReturnMetadataSortedByName() {
         val holder = Tools()
         val builder = EgmServer.Builder().apply { addTool(holder) }
         val fromBuilder = builder.listTools()
-        assertEquals(listOf("note_add", "alpha_ping"), fromBuilder.map { it.name })
+        // 按工具名升序稳定排序：alpha_ping 在前，与声明顺序无关。
+        assertEquals(listOf("alpha_ping", "note_add"), fromBuilder.map { it.name })
 
-        val note = fromBuilder[0]
+        val ping = fromBuilder[0]
+        assertNull(ping.title)
+        assertEquals("ping", ping.description)
+        assertTrue(ping.readOnly)
+        assertFalse(ping.destructive)
+
+        val note = fromBuilder[1]
         assertEquals("写备忘", note.title)
         assertEquals("写一条备忘", note.description)
         assertTrue(note.destructive)
@@ -34,14 +42,36 @@ class EgmToolListTest {
         val required = note.inputSchema["required"] as List<*>
         assertTrue(required.contains("text"))
 
-        val ping = fromBuilder[1]
-        assertNull(ping.title)
-        assertEquals("ping", ping.description)
-        assertTrue(ping.readOnly)
-        assertFalse(ping.destructive)
-
         val server = builder.build()
         assertEquals(fromBuilder, server.listTools())
+    }
+
+    @Test
+    fun toolWithNonObjectOutputSchemaFailsScan() {
+        val scalar = EgmServer.Builder().addTool(ScalarOutputSchemaHolder())
+        try {
+            scalar.listTools()
+            fail("标量 outputSchema 扫描应抛 EgmException")
+        } catch (e: EgmException) {
+            assertTrue(e.message.orEmpty().contains("outputSchema"))
+        }
+        val array = EgmServer.Builder().addTool(ArrayOutputSchemaHolder())
+        try {
+            array.listTools()
+            fail("数组 outputSchema 扫描应抛 EgmException")
+        } catch (e: EgmException) {
+            assertTrue(e.message.orEmpty().contains("outputSchema"))
+        }
+    }
+
+    class ScalarOutputSchemaHolder {
+        @EgmTool(name = "scalar_schema", outputSchema = "\"true\"")
+        fun scalar(): String = "ok"
+    }
+
+    class ArrayOutputSchemaHolder {
+        @EgmTool(name = "array_schema", outputSchema = "[1]")
+        fun array(): String = "ok"
     }
 
     @Test

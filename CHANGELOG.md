@@ -3,6 +3,51 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## skill V4.0.1 (2026-12-30)
+
+- **同步 EGM 0.10.1 事实**：skill 补 TLS 并发握手、Kotlin `notifyResourceUpdated` 与 stop 后句柄清理、任务并发上限、RBAC 严格 fail-closed 与新 scope 表、scopes 默认拒绝、HS256 密钥长度、OAuth 元数据路由层级、`idleTimeoutMs` 预留、`listTools()` 排序与 `outputSchema` 对象要求；`egmctl validate-config` 对齐 0.10.1 严格校验；双副本同步。
+
+## 0.10.1 (2026-12-30)
+
+> **0.10.1 修复集**：TLS 慢握手隔离、任务并发独立配额、RBAC fail-closed、配置严格校验、
+> 审计最外层与元数据路由层级收敛；行为与配置口径以本版为准。
+
+### Added
+
+- **Kotlin 运行期资源通知**：`EgmServer.notifyResourceUpdated(uri)` 公开方法，未运行（句柄为 0 / 非运行态）抛 `EgmException`；native 侧异常包装为 `EgmException`。
+- **Rust 构造器补全 setter**：`EgmServerBuilder` 新增 `logging_enabled` / `elicitation_enabled` / `principals` / `oauth_protected_resource` / `access`；`RunningServer::notify_resource_updated(uri)`；`EgmHandler::set_tls_enabled` 真实写入状态。
+- **测试**：Rust e2e `custom_path_is_auto_allowed_by_policy`、`tasks_respect_max_concurrent_limit`，RBAC 恶意 / 批量体断言、OAuth 元数据策略 + 审计断言、TLS 慢握手不阻塞后续连接；Kotlin 新增 `outputSchema` 非对象、Builder 校验、`notifyResourceUpdated` 生命周期测试。
+- **CI**：`.github/workflows/ci.yml` 追加 `bash scripts/verify.sh` 门禁（Rust fmt / clippy / test / doc + Android JDK 17 之后执行全量验收）。
+
+### Changed / 修复
+
+- **TLS 并发握手**：`TlsListener` 在 TCP accept 后由独立任务并发握手；单连接握手超时 10s，单 listener 最多 64 个在途握手（达到上限暂缓 accept，由内核 backlog 排队）；慢握手不再阻塞其它 TLS 连接。
+- **Kotlin 句柄生命周期**：`stop()` 后销毁 native 句柄并清零（stop 后可重新 `start`，不泄漏旧句柄）；`start()` 创建 / 启动失败统一包装 `EgmException` 并清理；egm-jni stop 同时清空 registry（stop 后再调 `notifyResourceUpdated` 报错）。
+- **任务并发配额**：`tasks.enabled` 且客户端声明 tasks 时，`tools/call` 物化任务前先获取任务并发许可（上限 = `session.maxConcurrent`，独立于 HTTP 并发闸口）；无槽位返回 JSON-RPC `-32603`，消息 `max_concurrent_reached`；任务结束 / 取消 / 失败 / 超时后释放许可。
+- **层序与路由**：请求层级为 `审计 → 访问策略 → 鉴权 → RBAC → 限流 → 并发`；审计位于最外层，策略拒绝（Host / Origin / 路径）也进审计与 HTTP 指标。OAuth 元数据路由 `/.well-known/oauth-protected-resource` 经过策略 + 审计层，不经鉴权 / RBAC / 限流 / 并发；路径白名单自动包含配置的 `bind.path` 与（配置 OAuth 时）元数据路径。
+- **RBAC 严格 fail-closed**：非全权主体的非空请求体必须是 JSON 对象且含字符串 `method`，否则 400 + code `10002 PERMISSION_DENIED`，reason 分别为 `invalid_json_body` / `invalid_request_body`（含 batch 数组）/ `missing_method`。scope 映射更新：`resources/subscribe|unsubscribe` → `resources:read`；`subscriptions/listen` → `subscriptions:listen`；`logging/setLevel` → `logging:set`。
+- **旧协议订阅按会话隔离**：按会话（`peer_info` Arc 地址键）隔离，仅向订阅该 URI 的会话发 `notifications/resources/updated`；`subscriptions/listen` 遇 broadcast `Lagged` 继续循环，仅 `Closed` 退出。
+- **配置严格校验**：根必须是 JSON 对象；`pagination.pageSize` 必须为非负整数（负数 / 字符串 Err）；`auth.jwt` 必须是对象；`auth.principals` 必须是数组、条目 `scopes` 必须全为字符串；主体 `name` / `token` 非空且不重复、`token` 不得与 `auth.token` 重复；**缺省 / 空 `scopes` = 无权限（默认拒绝），显式 `["*"]` 才全权**；JWT HS256 `secret` 至少 32 字节。
+- **其它行为修正**：`Retry-After` 封顶 3600s；审计 `persistPath` 写文件移到锁外；日志级别 `Debug` 与“未设置”区分（`logger_level` 返回 `Some(Debug)`）；`status.security.principals` 含默认主体计数，`rbac` 在 JWT 启用时也为 `true`；`idleTimeoutMs` 明确为预留字段、当前内核不生效（Kotlin `@Deprecated` 保留字段）；`EgmServer.Builder` 新增 `auditPersistPath`；Builder 校验与 Rust 对齐（`rateLimitRps` 启用时必须 >0；JWT 密钥、TLS client CA、OAuth `authorizationServers` 非空、principals 非空 / 重名 / 重复 token）。
+- **工具列表排序与 Schema 校验**：`ToolRegistry.listTools()` 按工具名升序稳定排序（与 Rust 一致）；`@EgmTool(outputSchema=...)` 必须是 JSON 对象，否则扫描期抛 `EgmException`。
+- **已知限制**：带参 `@EgmPrompt` 的 `prompts/get` messages 为空属设计限制（参数全 `String`、无运行期回填），详见 [`docs/ANDROID.md`](docs/ANDROID.md)。
+
+### 兼容性说明
+
+- **0.10.1 为加法式兼容**：Rust / Kotlin 既有 API 与调用方式保持不变，仅新增 `EgmServer.notifyResourceUpdated(uri)`、`Builder.auditPersistPath`、`RunningServer::notify_resource_updated(uri)`、`EgmServerBuilder` 新 setter 等；无移除、无既有签名变更。0.10.0 本身的 Rust 源级迁移与 Kotlin 构造参数变化见上一段 0.10.0 兼容性说明。
+- **安全与校验行为收紧（非 API 破坏，但既有部署需复核）**：RBAC 空 / 省略 `scopes` 默认拒绝（显式 `["*"]` 才全权）；非全权主体的非空请求体必须为 JSON 对象且含字符串 `method`，否则 400；配置严格校验（根对象、`pageSize` 非负整数、`auth.jwt` 对象、`auth.principals` 数组且 scopes 全字符串、主体 name/token 非空且不重复、token 不与 `auth.token` 重复、HS256 secret ≥32 字节）；任务并发独立配额；`Retry-After` 封顶 3600s。
+- **分页行为沿用 0.10.0**：`pagination.pageSize` 默认 50；超过 50 条的列表返回 `nextCursor`，旧客户端需处理游标或显式设 `pageSize=0` 不分页。
+
+### 发布资产（0.10.1）
+
+- `EGM-0.10.1.aar`
+- `EGM-0.10.1-maven.zip`
+- `EGM-0.10.1-src.tar.gz`
+- `EGM-CHANGELOG-v0.10.1.md`
+- `EGM-SHA256SUMS-v0.10.1.txt`
+
+验收命令：`bash scripts/verify.sh`（纯 SDK 全量验收，FAIL=0 为通过）。
+
 ## skill V4.0.0 (2026-12-30)
 
 - **同步 EGM 0.10.0 事实**：skill 补协议完整度（分页 / 上下文工具 / 通知 / 任务扩展）、对等安全（RBAC 主体 / JWT / OAuth 元数据 / TLS / 限流 / 审计）、可观测性（指标 / 状态快照扩展）与 Kotlin 新注解 / 新字段 / `auditTail()` 事实；`egmctl` 增 0.10.0 配置键校验、CI 与新测试文件预检；双副本同步。
@@ -41,7 +86,11 @@
 ### Changed
 
 - 版本全链升 `0.10.0`：Rust workspace 三 crate / `Cargo.lock`、Android AAR / POM、本地 maven、`EgmServer.Builder.version` 默认值、发布脚本与验收脚本。
-- 无 breaking：既有 API 与行为保持不变；`listTools()` / `list_tools()` 与既有配置路径为扩展而非替换。
+- **兼容性（需迁移，非无感升级）**：
+  - **Rust 源级不兼容**：`EgmHandler::new` 由 3 参变为 5 参；`ToolRegistration` / `ToolInfo` / `ToolEntry` 新增公开字段；旧网络 API / 字段已移除。v0.9 按结构体字面量构造 `ToolRegistration` 的代码需迁移到 `ToolRegistration::new(...)` 链式构造器（`.with_title` / `.with_output_schema` / `.with_annotations` / `.with_meta`）。
+  - **Kotlin 源码兼容 / 二进制兼容边界**：既有调用方式与配置路径为扩展而非替换（`listTools()` / `list_tools()`、`EgmClientPrompt.build(..., scheme)` 保留旧重载，`Builder` 仅新增可变字段），按常规 Kotlin SDK 口径视为二进制兼容；但 `EgmToolInfo` / `EgmStatus` 是 data class，新增字段虽有默认值使源码兼容，主构造与 `copy` 描述符仍随字段变化，预编译消费方需随新 AAR 重新编译（非源码不兼容）。
+  - **默认行为变更**：`pagination.pageSize` 默认 `50`；超过 50 条的列表会返回 `nextCursor`，旧客户端需处理游标，或显式设 `pageSize=0` 关闭分页。
+  - 0.10.1 在 0.10.0 基础上为**加法式兼容**（新增 `notifyResourceUpdated(uri)` / `auditPersistPath` / `RunningServer::notify_resource_updated` 等），但其安全与校验行为收紧（RBAC 空 scopes 默认拒绝、非对象请求 400、严格配置校验等），见 0.10.1 段。
 
 ### 发布资产（0.10.0）
 

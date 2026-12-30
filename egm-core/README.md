@@ -45,7 +45,7 @@ let reg = ToolRegistration::new(
 .with_output_schema(serde_json::json!({ "type": "object" }))
 .with_meta(serde_json::json!({ "egm/taskSupport": "optional" }));
 
-let mut builder = EgmServerBuilder::new("egm-embed", "0.10.0", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.10.1", "embedded server")
     .bind_addr("127.0.0.1:0") // 兼容推导为 ["127.0.0.1"]
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
@@ -57,13 +57,15 @@ let _server = builder.build();
 - 装配：`EgmServerBuilder::new` / `.bearer_token` / `.bind_addr` / `.instructions` /
   `.network` / `.bind_addresses` / `.from_config_json` / `.register_tool` /
   `.register_resource` / `.register_template` / `.register_prompt` / `.register_completion` /
-  `.page_size` / `.tasks` / `.rate_limit` / `.audit` / `.jwt` / `.tls` / `.list_tools()` / `.build()`。
+  `.page_size` / `.tasks` / `.rate_limit` / `.audit` / `.jwt` / `.tls` /
+  `.logging_enabled` / `.elicitation_enabled` / `.principals` / `.oauth_protected_resource` / `.access` /
+  `.list_tools()` / `.build()`。
 - 默认网络为 `["127.0.0.1"]`；只绑列出的具体 IPv4（去重、保序、空列表 / 非法项报错）。
 - 工具列表：`EgmServer::list_tools()` / `EgmServerBuilder::list_tools()` / `SharedRegistry::list_tools()`
   返回按名称排序的 `ToolInfo`（不含回调；含 `meta` / `has_context`）。
 - 服务器：`EgmServer`（`handler` / `registry` / `status_json` / `metrics_json` / `audit_tail` /
   `token` / `serve_stdio` / `serve_http` / `start_http`）；运行句柄 `RunningServer`（`addr` / `addrs` /
-  `port` / `token` / `status_json` / `metrics_json` / `audit_tail` / `shutdown` / `wait`）。
+  `port` / `token` / `status_json` / `metrics_json` / `audit_tail` / `notify_resource_updated` / `shutdown` / `wait`）。
 - 登记模型：`ToolRegistration` / `ToolInfo` / `ToolEntry` / `ToolHandler` / `ToolFuture` /
   `ContextToolHandler` / `ContextToolFuture` / `ToolContext` / `ResourceRegistration` /
   `ResourceTemplateRegistration` / `PromptRegistration` / `CompletionRegistration` / `SharedRegistry`。
@@ -81,5 +83,5 @@ let _server = builder.build();
 
 ## 版本与许可证
 
-- 版本 `0.10.0`；许可证 Apache-2.0。
+- 版本 `0.10.1`；许可证 Apache-2.0。
 - 测试与验收以 `bash scripts/verify.sh` 实测为准。

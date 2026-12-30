@@ -87,6 +87,7 @@ class EgmServerConfigJsonTest {
             rateLimitPerToken = false
             auditEnabled = true
             auditCapacity = 32
+            auditPersistPath = "/tmp/egm-audit.jsonl"
             taskPollIntervalMs = 250
             taskTtlMs = 60_000
             tlsEnabled = true
@@ -131,6 +132,7 @@ class EgmServerConfigJsonTest {
         val audit = root.getJSONObject("audit")
         assertTrue(audit.getBoolean("enabled"))
         assertEquals(32, audit.getInt("capacity"))
+        assertEquals("/tmp/egm-audit.jsonl", audit.getString("persistPath"))
 
         val tasks = root.getJSONObject("tasks")
         assertEquals(250, tasks.getInt("pollIntervalMs"))
@@ -163,6 +165,23 @@ class EgmServerConfigJsonTest {
         assertEquals("https://r", pr.getString("resource"))
         assertEquals(listOf("https://auth"), pr.getJSONArray("authorizationServers").toPlainList())
         assertEquals(listOf("openid"), pr.getJSONArray("scopesSupported").toPlainList())
+    }
+
+    @Test
+    fun auditPersistPathOmittedWhenBlankOrNull() {
+        val nullPath = EgmServer.Builder().apply {
+            auditEnabled = true
+            auditPersistPath = null
+        }.build().buildConfigJson("tok")
+        val auditNull = JSONObject(nullPath).getJSONObject("audit")
+        assertFalse(auditNull.has("persistPath"))
+
+        val blankPath = EgmServer.Builder().apply {
+            auditEnabled = true
+            auditPersistPath = "   "
+        }.build().buildConfigJson("tok")
+        val auditBlank = JSONObject(blankPath).getJSONObject("audit")
+        assertFalse(auditBlank.has("persistPath"))
     }
 
     @Test

@@ -8,6 +8,7 @@
 
 use std::net::SocketAddrV4;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::middleware;
@@ -19,8 +20,8 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use serde_json::Value;
 
 use crate::config::{
-    AuditConfig, EgmConfig, EgmServerConfig, JwtConfig, NetworkConfig, RateLimitConfig,
-    TasksConfig, TlsConfig,
+    AccessConfig, AuditConfig, EgmConfig, EgmServerConfig, JwtConfig, NetworkConfig,
+    PrincipalConfig, ProtectedResourceConfig, RateLimitConfig, TasksConfig, TlsConfig,
 };
 use crate::handler::EgmHandler;
 use crate::host::{
@@ -214,6 +215,36 @@ impl EgmServerBuilder {
     /// TLS / mTLS 配置（0.10.0）。
     pub fn tls(mut self, tls: TlsConfig) -> Self {
         self.config.tls = tls;
+        self
+    }
+
+    /// 结构化日志通知开关（0.10.0）。
+    pub fn logging_enabled(mut self, enabled: bool) -> Self {
+        self.config.logging.enabled = enabled;
+        self
+    }
+
+    /// 服务端 elicitation 开关（0.10.0）。
+    pub fn elicitation_enabled(mut self, enabled: bool) -> Self {
+        self.config.elicitation_enabled = enabled;
+        self
+    }
+
+    /// RBAC 静态主体列表（0.10.1；等价的 JSON 路径为 `auth.principals`）。
+    pub fn principals(mut self, principals: impl IntoIterator<Item = PrincipalConfig>) -> Self {
+        self.config.principals = principals.into_iter().collect();
+        self
+    }
+
+    /// OAuth 受保护资源元数据（RFC 9728，0.10.1；等价的 JSON 路径为 `oauth.protectedResource`）。
+    pub fn oauth_protected_resource(mut self, protected_resource: ProtectedResourceConfig) -> Self {
+        self.config.oauth.protected_resource = Some(protected_resource);
+        self
+    }
+
+    /// 访问策略配置（路径/Origin 白名单，0.10.1；Host 白名单仍由实际绑定 IP 推导）。
+    pub fn access(mut self, access: AccessConfig) -> Self {
+        self.config.access = access;
         self
     }
 
@@ -422,8 +453,18 @@ impl EgmServer {
             resource_metadata_path,
             observability: observability.clone(),
         };
+        // 路径白名单始终包含配置的 MCP 端点与 OAuth 元数据端点（默认 /mcp 也自动适配自定义 path）。
+        let mut whitelist_paths = self.config.access.whitelist_paths.clone();
+        if !whitelist_paths.iter().any(|p| p == &self.config.bind_path) {
+            whitelist_paths.push(self.config.bind_path.clone());
+        }
+        const OAUTH_METADATA_PATH: &str = "/.well-known/oauth-protected-resource";
+        let has_oauth_metadata = self.config.oauth.protected_resource.is_some();
+        if has_oauth_metadata && !whitelist_paths.iter().any(|p| p == OAUTH_METADATA_PATH) {
+            whitelist_paths.push(OAUTH_METADATA_PATH.to_string());
+        }
         let policy_state = AccessPolicy::new(AccessPolicyConfig {
-            whitelist_paths: self.config.access.whitelist_paths.clone(),
+            whitelist_paths,
             allowed_origins: self.config.access.allowed_origins.clone(),
             allowed_hosts,
         });
@@ -435,9 +476,9 @@ impl EgmServer {
             observability: observability.clone(),
         };
 
-        // 层序（外 → 内）：访问策略（Host/路径/Origin）→ 审计 → 鉴权 → RBAC → 限流 → 并发闸口 → rmcp 服务。
-        // Host/Origin/路径校验先于鉴权，未通过者不消耗鉴权与并发配额。
-        let mut app = Router::new()
+        // 层序（外 → 内）：审计 → 访问策略（Host/路径/Origin）→ 鉴权 → RBAC → 限流 → 并发闸口 → rmcp 服务。
+        // 审计在最外层，策略拒绝同样进入审计与指标；Host/Origin/路径校验先于鉴权，未通过者不消耗鉴权与并发配额。
+        let app = Router::new()
             .fallback_service(service)
             .layer(middleware::from_fn_with_state(
                 gate_state,
@@ -452,19 +493,36 @@ impl EgmServer {
                 rbac_layer,
             ))
             .layer(middleware::from_fn_with_state(auth_state, auth_layer))
-            .layer(middleware::from_fn_with_state(observability, audit_layer))
-            .layer(middleware::from_fn_with_state(policy_state, policy_layer));
-        // OAuth 受保护资源元数据（RFC 9728）：不经过鉴权/RBAC/限流层。
-        if let Some(pr) = &self.config.oauth.protected_resource {
-            app = app.route(
-                "/.well-known/oauth-protected-resource",
-                get(oauth_protected_resource).with_state(OAuthMetadataState {
-                    resource: pr.resource.clone(),
-                    authorization_servers: pr.authorization_servers.clone(),
-                    scopes_supported: pr.scopes_supported.clone(),
-                }),
-            );
-        }
+            .layer(middleware::from_fn_with_state(
+                policy_state.clone(),
+                policy_layer,
+            ))
+            .layer(middleware::from_fn_with_state(observability, audit_layer));
+        // OAuth 受保护资源元数据（RFC 9728）：经过策略（Host/路径/Origin）与审计层，
+        // 不经过鉴权 / RBAC / 限流 / 并发层。
+        let app = match &self.config.oauth.protected_resource {
+            Some(pr) => {
+                let metadata = Router::new()
+                    .route(
+                        OAUTH_METADATA_PATH,
+                        get(oauth_protected_resource).with_state(OAuthMetadataState {
+                            resource: pr.resource.clone(),
+                            authorization_servers: pr.authorization_servers.clone(),
+                            scopes_supported: pr.scopes_supported.clone(),
+                        }),
+                    )
+                    .layer(middleware::from_fn_with_state(policy_state, policy_layer))
+                    .layer(middleware::from_fn_with_state(
+                        ObservabilityState {
+                            metrics: self.metrics.clone(),
+                            audit: self.audit.clone(),
+                        },
+                        audit_layer,
+                    ));
+                app.merge(metadata)
+            }
+            None => app,
+        };
 
         // 后台通知任务：注册表变更/资源更新 → 旧协议会话的 notifications。
         let notify_handler = self.handler.clone();
@@ -511,16 +569,40 @@ impl EgmServer {
     }
 }
 
-/// 基于 tokio-rustls 的 axum `Listener`：accept 后完成 TLS 握手；握手失败（含客户端证书校验失败）
-/// 仅丢弃该连接，不中断监听循环。
+/// 单个 TLS 连接握手超时；超时后丢弃该连接，避免慢握手长期占用额度。
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// 每个 listener 同时在途的 TLS 握手上限；达到上限后暂缓 accept TCP（由内核 backlog 排队）。
+const MAX_PENDING_TLS_HANDSHAKES: usize = 64;
+
+type TlsReady = Result<
+    (
+        tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+        std::net::SocketAddr,
+    ),
+    (),
+>;
+
+/// 基于 tokio-rustls 的 axum `Listener`：TCP 连接由独立任务并发完成 TLS 握手并带超时，
+/// 握手失败（含客户端证书校验失败/超时）仅丢弃该连接；单连接慢握手不会阻塞 accept 循环。
 struct TlsListener {
     inner: tokio::net::TcpListener,
     acceptor: tokio_rustls::TlsAcceptor,
+    ready_rx: tokio::sync::mpsc::Receiver<TlsReady>,
+    ready_tx: tokio::sync::mpsc::Sender<TlsReady>,
+    active: usize,
 }
 
 impl TlsListener {
     fn new(inner: tokio::net::TcpListener, acceptor: tokio_rustls::TlsAcceptor) -> Self {
-        Self { inner, acceptor }
+        let (ready_tx, ready_rx) =
+            tokio::sync::mpsc::channel::<TlsReady>(MAX_PENDING_TLS_HANDSHAKES);
+        Self {
+            inner,
+            acceptor,
+            ready_rx,
+            ready_tx,
+            active: 0,
+        }
     }
 }
 
@@ -529,13 +611,60 @@ impl axum::serve::Listener for TlsListener {
     type Addr = std::net::SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        let TlsListener {
+            inner,
+            acceptor,
+            ready_rx,
+            ready_tx,
+            active,
+        } = self;
         loop {
-            match self.inner.accept().await {
-                Ok((stream, addr)) => match self.acceptor.accept(stream).await {
-                    Ok(tls) => return (tls, addr),
-                    Err(_) => continue,
-                },
-                Err(_) => continue,
+            if *active < MAX_PENDING_TLS_HANDSHAKES {
+                tokio::select! {
+                    biased;
+                    ready = ready_rx.recv() => {
+                        if let Some(result) = ready {
+                            *active = active.saturating_sub(1);
+                            if let Ok((tls, addr)) = result {
+                                return (tls, addr);
+                            }
+                        }
+                        continue;
+                    }
+                    conn = tokio::net::TcpListener::accept(inner) => {
+                        match conn {
+                            Ok((stream, addr)) => {
+                                *active += 1;
+                                let acceptor = acceptor.clone();
+                                let tx = ready_tx.clone();
+                                tokio::spawn(async move {
+                                    let result = match tokio::time::timeout(
+                                        TLS_HANDSHAKE_TIMEOUT,
+                                        acceptor.accept(stream),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(tls)) => Ok((tls, addr)),
+                                        _ => Err(()),
+                                    };
+                                    // 通道容量与 active 上限一致，send 不会阻塞。
+                                    let _ = tx.send(result).await;
+                                });
+                            }
+                            Err(_) => continue,
+                        }
+                    }
+                }
+            } else {
+                match ready_rx.recv().await {
+                    Some(result) => {
+                        *active = active.saturating_sub(1);
+                        if let Ok((tls, addr)) = result {
+                            return (tls, addr);
+                        }
+                    }
+                    None => continue,
+                }
             }
         }
     }
@@ -598,6 +727,11 @@ impl RunningServer {
     /// 最近 `limit` 条审计记录（按时间正序，旧→新；未启用审计时为空）。
     pub fn audit_tail(&self, limit: usize) -> Vec<crate::host::AuditEntry> {
         self.handler.audit_tail(limit)
+    }
+
+    /// 手动广播资源更新事件（触发订阅者的 `notifications/resources/updated`）。
+    pub fn notify_resource_updated(&self, uri: impl Into<String>) {
+        self.handler.notify_resource_updated(uri);
     }
 
     /// 优雅关闭：通知全部 listener 停止接收、关闭任务管理器并等待端口释放。

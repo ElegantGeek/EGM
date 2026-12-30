@@ -154,6 +154,7 @@ impl Default for AccessConfig {
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
     pub max_concurrent: usize,
+    /// 预留字段：当前内核不实现会话空闲超时，解析/序列化保留但不生效。
     pub idle_timeout_ms: u64,
     pub shutdown_timeout_ms: u64,
 }
@@ -348,6 +349,9 @@ impl EgmConfig {
     /// 未知配置键忽略，不生效；已知键类型/取值非法时返回 Err。
     pub fn from_json_str(json: &str) -> anyhow::Result<Self> {
         let root: Value = serde_json::from_str(json)?;
+        if !root.is_object() {
+            anyhow::bail!("config root must be a JSON object");
+        }
         let mut cfg = EgmConfig::default();
 
         if let Some(t) = get_str(&root, "transport") {
@@ -477,8 +481,14 @@ impl EgmConfig {
 
         // ---- 0.10.0 新增配置 ----
         if let Some(pagination) = obj(&root, "pagination") {
-            if let Some(n) = get_u64(pagination, "pageSize") {
-                cfg.pagination.page_size = n as usize;
+            match pagination.get("pageSize") {
+                Some(v) => {
+                    let n = v.as_u64().ok_or_else(|| {
+                        anyhow::anyhow!("pagination.pageSize must be a non-negative integer")
+                    })?;
+                    cfg.pagination.page_size = n as usize;
+                }
+                None => {}
             }
         }
         if let Some(logging) = obj(&root, "logging") {
@@ -508,66 +518,79 @@ impl EgmConfig {
                 };
             }
         }
-        if let Some(jwt) = obj(&root, "auth")
-            .and_then(|a| a.get("jwt"))
-            .and_then(|j| j.as_object())
-        {
-            cfg.jwt.enabled = get_bool(jwt, "enabled").unwrap_or(false);
-            if let Some(alg) = get_str_from(jwt, "algorithm") {
-                cfg.jwt.algorithm = JwtAlgorithm::parse(alg)
-                    .ok_or_else(|| anyhow::anyhow!("invalid auth.jwt.algorithm '{alg}'"))?;
-            }
-            if let Some(s) = get_str_from(jwt, "secret") {
-                cfg.jwt.secret = Some(s.to_string());
-            }
-            if let Some(p) = get_str_from(jwt, "publicKeyPem") {
-                cfg.jwt.public_key_pem = Some(p.to_string());
-            }
-            if let Some(s) = get_str_from(jwt, "issuer") {
-                cfg.jwt.issuer = Some(s.to_string());
-            }
-            if let Some(s) = get_str_from(jwt, "audience") {
-                cfg.jwt.audience = Some(s.to_string());
-            }
-            if let Some(n) = get_u64(jwt, "leewaySecs") {
-                cfg.jwt.leeway_secs = n;
-            }
-            if let Some(s) = get_str_from(jwt, "scopeClaim") {
-                cfg.jwt.scope_claim = s.to_string();
+        if let Some(auth_obj) = obj(&root, "auth") {
+            if let Some(jwt_val) = auth_obj.get("jwt") {
+                let jwt = jwt_val
+                    .as_object()
+                    .ok_or_else(|| anyhow::anyhow!("auth.jwt must be a JSON object"))?;
+                cfg.jwt.enabled = get_bool(jwt, "enabled").unwrap_or(false);
+                if let Some(alg) = get_str_from(jwt, "algorithm") {
+                    cfg.jwt.algorithm = JwtAlgorithm::parse(alg)
+                        .ok_or_else(|| anyhow::anyhow!("invalid auth.jwt.algorithm '{alg}'"))?;
+                }
+                if let Some(s) = get_str_from(jwt, "secret") {
+                    cfg.jwt.secret = Some(s.to_string());
+                }
+                if let Some(p) = get_str_from(jwt, "publicKeyPem") {
+                    cfg.jwt.public_key_pem = Some(p.to_string());
+                }
+                if let Some(s) = get_str_from(jwt, "issuer") {
+                    cfg.jwt.issuer = Some(s.to_string());
+                }
+                if let Some(s) = get_str_from(jwt, "audience") {
+                    cfg.jwt.audience = Some(s.to_string());
+                }
+                if let Some(n) = get_u64(jwt, "leewaySecs") {
+                    cfg.jwt.leeway_secs = n;
+                }
+                if let Some(s) = get_str_from(jwt, "scopeClaim") {
+                    cfg.jwt.scope_claim = s.to_string();
+                }
             }
         }
-        if let Some(principals) = obj(&root, "auth")
-            .and_then(|a| a.get("principals"))
-            .and_then(|p| p.as_array())
-        {
-            for item in principals {
-                let o = item
-                    .as_object()
-                    .ok_or_else(|| anyhow::anyhow!("auth.principals entries must be objects"))?;
-                let name = get_str_from(o, "name")
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("auth.principals[].name is required"))?;
-                let token = get_str_from(o, "token")
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("auth.principals[].token is required"))?;
-                if cfg.principals.iter().any(|p| p.name == name) {
-                    anyhow::bail!("duplicate auth.principals name: {name}");
-                }
-                let scopes = match o.get("scopes") {
-                    Some(Value::Array(arr)) => arr
-                        .iter()
-                        .filter_map(|s| s.as_str().map(str::to_string))
-                        .collect(),
-                    Some(_) => {
-                        anyhow::bail!("auth.principals[].scopes must be an array of strings")
+        if let Some(auth_obj) = obj(&root, "auth") {
+            if let Some(pr_val) = auth_obj.get("principals") {
+                let principals = pr_val.as_array().ok_or_else(|| {
+                    anyhow::anyhow!("auth.principals must be an array of objects")
+                })?;
+                for item in principals {
+                    let o = item.as_object().ok_or_else(|| {
+                        anyhow::anyhow!("auth.principals entries must be objects")
+                    })?;
+                    let name = get_str_from(o, "name")
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("auth.principals[].name is required"))?;
+                    let token = get_str_from(o, "token")
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("auth.principals[].token is required"))?;
+                    if cfg.principals.iter().any(|p| p.name == name) {
+                        anyhow::bail!("duplicate auth.principals name: {name}");
                     }
-                    None => vec!["*".to_string()],
-                };
-                cfg.principals.push(PrincipalConfig {
-                    name: name.to_string(),
-                    token: token.to_string(),
-                    scopes,
-                });
+                    let scopes = match o.get("scopes") {
+                        Some(Value::Array(arr)) => {
+                            let mut out = Vec::with_capacity(arr.len());
+                            for s in arr {
+                                let s = s.as_str().ok_or_else(|| {
+                                    anyhow::anyhow!(
+                                        "auth.principals[].scopes entries must be strings"
+                                    )
+                                })?;
+                                out.push(s.to_string());
+                            }
+                            out
+                        }
+                        Some(_) => {
+                            anyhow::bail!("auth.principals[].scopes must be an array of strings")
+                        }
+                        // 安全默认：缺省 scopes 为空（默认拒绝）；需要全权必须显式 ["*"]。
+                        None => Vec::new(),
+                    };
+                    cfg.principals.push(PrincipalConfig {
+                        name: name.to_string(),
+                        token: token.to_string(),
+                        scopes,
+                    });
+                }
             }
         }
         if let Some(oauth) = obj(&root, "oauth") {
@@ -635,17 +658,35 @@ impl EgmConfig {
         if self.audit.enabled && self.audit.capacity == 0 {
             anyhow::bail!("audit.capacity must be >= 1 when audit.enabled is true");
         }
+        let mut seen_names = std::collections::HashSet::new();
+        let mut seen_tokens = std::collections::HashSet::new();
+        for p in &self.principals {
+            if !seen_names.insert(p.name.as_str()) {
+                anyhow::bail!("duplicate auth.principals name: {}", p.name);
+            }
+            if !seen_tokens.insert(p.token.as_str()) {
+                anyhow::bail!("duplicate auth.principals token for name: {}", p.name);
+            }
+            if p.token.trim().is_empty() {
+                anyhow::bail!("auth.principals[].token must not be empty: {}", p.name);
+            }
+        }
+        if let Some(default_token) = self.auth.token.as_deref() {
+            if seen_tokens.contains(default_token) {
+                anyhow::bail!("auth.principals[].token must not duplicate auth.token");
+            }
+        }
         if self.jwt.enabled {
             match self.jwt.algorithm {
                 JwtAlgorithm::Hs256 => {
-                    if self
+                    let secret = self
                         .jwt
                         .secret
                         .as_deref()
-                        .map(str::is_empty)
-                        .unwrap_or(true)
-                    {
-                        anyhow::bail!("auth.jwt.secret is required for HS256");
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("auth.jwt.secret is required for HS256"))?;
+                    if secret.len() < 32 {
+                        anyhow::bail!("auth.jwt.secret must be at least 32 bytes for HS256");
                     }
                 }
                 _ => {
@@ -861,7 +902,7 @@ mod tests {
                 "jwt": {
                     "enabled": true,
                     "algorithm": "HS256",
-                    "secret": "s3cret",
+                    "secret": "0123456789abcdef0123456789abcdef",
                     "issuer": "https://issuer.example",
                     "audience": "egm",
                     "leewaySecs": 5,
@@ -898,10 +939,13 @@ mod tests {
         );
         assert_eq!(cfg.principals.len(), 2);
         assert_eq!(cfg.principals[0].name, "reader");
-        assert_eq!(cfg.principals[1].scopes, vec!["*".to_string()]);
+        assert!(cfg.principals[1].scopes.is_empty());
         assert!(cfg.jwt.enabled);
         assert_eq!(cfg.jwt.algorithm, JwtAlgorithm::Hs256);
-        assert_eq!(cfg.jwt.secret.as_deref(), Some("s3cret"));
+        assert_eq!(
+            cfg.jwt.secret.as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
         assert_eq!(cfg.jwt.leeway_secs, 5);
         assert_eq!(cfg.jwt.scope_claim, "scp");
         let pr = cfg
@@ -932,6 +976,17 @@ mod tests {
             r#"{"auth":{"principals":[{"name":"a","token":"t"},{"name":"a","token":"u"}]}}"#,
             r#"{"auth":{"principals":[{"name":"a"}]}}"#,
             r#"{"tasks":{"enabled":true,"pollIntervalMs":0}}"#,
+            r#"[]"#,
+            r#""oops""#,
+            r#"42"#,
+            r#"null"#,
+            r#"{"pagination":{"pageSize":-1}}"#,
+            r#"{"pagination":{"pageSize":"50"}}"#,
+            r#"{"auth":{"jwt":"bad"}}"#,
+            r#"{"auth":{"jwt":{"enabled":true,"algorithm":"HS256","secret":"short"}}}"#,
+            r#"{"auth":{"principals":"bad"}}"#,
+            r#"{"auth":{"principals":[{"name":"a","token":"t","scopes":["ok",1]}]}}"#,
+            r#"{"auth":{"principals":[{"name":"a","token":"t1"},{"name":"b","token":"t1"}]}}"#,
         ];
         for json in bad {
             assert!(

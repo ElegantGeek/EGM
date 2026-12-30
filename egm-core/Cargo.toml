@@ -25,7 +25,7 @@ base64 = "0.22"
 tokio-rustls = { version = "0.26", default-features = false }
 
 # Core 内部模块薄转发 egm-host crate。
-egm-host = { path = "../egm-host", version = "0.10.0" }
+egm-host = { path = "../egm-host", version = "0.10.1" }
 
 [dev-dependencies]
 rmcp = { workspace = true, features = ["client"] }

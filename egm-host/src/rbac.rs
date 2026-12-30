@@ -92,13 +92,13 @@ pub fn required_scope_for_rpc_method(method: &str) -> Option<&'static str> {
         "tools/call" | "tasks/get" | "tasks/update" | "tasks/cancel" => Some("tools:call"),
         "tools/list" => Some("tools:list"),
         "resources/read" => Some("resources:read"),
-        "resources/list"
-        | "resources/templates/list"
-        | "resources/subscribe"
-        | "resources/unsubscribe" => Some("resources:list"),
+        "resources/list" | "resources/templates/list" => Some("resources:list"),
+        "resources/subscribe" | "resources/unsubscribe" => Some("resources:read"),
         "prompts/get" => Some("prompts:get"),
         "prompts/list" => Some("prompts:list"),
         "completion/complete" => Some("completion:complete"),
+        "subscriptions/listen" => Some("subscriptions:listen"),
+        "logging/setLevel" => Some("logging:set"),
         _ => None,
     }
 }
@@ -195,11 +195,19 @@ mod tests {
         );
         assert_eq!(
             required_scope_for_rpc_method("resources/subscribe"),
-            Some("resources:list")
+            Some("resources:read")
         );
         assert_eq!(
             required_scope_for_rpc_method("resources/unsubscribe"),
-            Some("resources:list")
+            Some("resources:read")
+        );
+        assert_eq!(
+            required_scope_for_rpc_method("subscriptions/listen"),
+            Some("subscriptions:listen")
+        );
+        assert_eq!(
+            required_scope_for_rpc_method("logging/setLevel"),
+            Some("logging:set")
         );
         assert_eq!(
             required_scope_for_rpc_method("prompts/get"),
@@ -221,8 +229,6 @@ mod tests {
             required_scope_for_rpc_method("notifications/initialized"),
             None
         );
-        assert_eq!(required_scope_for_rpc_method("subscriptions/listen"), None);
-        assert_eq!(required_scope_for_rpc_method("logging/setLevel"), None);
         assert_eq!(required_scope_for_rpc_method("server/discover"), None);
     }
 }

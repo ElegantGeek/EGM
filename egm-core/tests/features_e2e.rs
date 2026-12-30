@@ -392,6 +392,40 @@ async fn rbac_principals_allow_and_deny() {
     assert_eq!(s_default, 200, "default tools/call: {r_default}");
     assert_eq!(r_default["result"]["isError"], json!(false));
 
+    // 非全权主体提交 JSON-RPC batch 数组 / 非 JSON 体：fail-closed 400。
+    for (body, expect_reason) in [
+        (
+            r#"[{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"echo_tool","arguments":{}}}]"#,
+            "invalid_request_body",
+        ),
+        (r#"{not-json"#, "invalid_json_body"),
+        (r#"{"jsonrpc":"2.0","id":9}"#, "missing_method"),
+    ] {
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nAuthorization: Bearer reader-token\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let (head, body_raw) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        assert!(
+            head.starts_with("HTTP/1.1 400"),
+            "应 400: {head} / {body_raw}"
+        );
+        let parsed = parse_body(body_raw);
+        assert_eq!(
+            parsed["error"]["data"]["reason"],
+            json!(expect_reason),
+            "{parsed}"
+        );
+    }
+
     running.shutdown().await;
 }
 
@@ -740,6 +774,7 @@ async fn audit_records_http_and_tool_events_without_token_leak() {
 async fn oauth_protected_resource_metadata_and_401_challenge() {
     let builder = EgmServerBuilder::from_config_json(
         r#"{
+            "audit": { "enabled": true, "capacity": 64 },
             "oauth": {
                 "protectedResource": {
                     "resource": "http://127.0.0.1/mcp",
@@ -783,6 +818,75 @@ async fn oauth_protected_resource_metadata_and_401_challenge() {
         .expect("401 应带 WWW-Authenticate");
     assert!(www.contains("resource_metadata="), "challenge: {www}");
 
+    // 元数据路由现在经过访问策略：错误 Host 被 403 拒绝，且与正常请求一样进入审计。
+    let bad_host_req = format!(
+        "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: evil.example:{port}\r\nConnection: close\r\n\r\n"
+    );
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream.write_all(bad_host_req.as_bytes()).unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).unwrap();
+    assert!(raw.starts_with("HTTP/1.1 403"), "错误 Host 应 403: {raw}");
+    let entries = running.audit_tail(50);
+    assert!(
+        entries.iter().any(|e| e.kind == "http"
+            && e.path.as_deref() == Some("/.well-known/oauth-protected-resource")
+            && e.status == Some(200)),
+        "元数据成功请求应进入审计: {entries:?}"
+    );
+    assert!(
+        entries.iter().any(|e| e.kind == "http"
+            && e.path.as_deref() == Some("/.well-known/oauth-protected-resource")
+            && e.status == Some(403)
+            && e.outcome == "denied"),
+        "元数据策略拒绝应进入审计: {entries:?}"
+    );
+
+    running.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// 6b. 自定义 path 无需显式 whitelistPaths：策略自动包含端点路径
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn custom_path_is_auto_allowed_by_policy() {
+    let builder = EgmServerBuilder::from_config_json(
+        r#"{ "bind": { "path": "/api/mcp" }, "auth": { "token": "custom-path-token" } }"#,
+    )
+    .unwrap();
+    let mut running = builder.build().start_http().await.unwrap();
+    let port = running.port();
+    let body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "custom-path", "version": "0" }
+        }
+    }))
+    .unwrap();
+    let req = format!(
+        "POST /api/mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nAuthorization: Bearer custom-path-token\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream.write_all(req.as_bytes()).unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).unwrap();
+    let (head, body_raw) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    assert!(
+        head.starts_with("HTTP/1.1 200"),
+        "自定义 path 应放行: {head} / {body_raw}"
+    );
+    assert!(parse_body(body_raw).get("error").is_none());
     running.shutdown().await;
 }
 
@@ -980,12 +1084,23 @@ async fn tls_self_signed_server_and_client_handshake() {
     .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(client_config));
 
+    // 慢握手连接：建立 TCP 后不发送 ClientHello，不得阻塞其他连接的 TLS 握手。
+    let _stalled = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+
     let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap();
     let server_name =
         rustls::pki_types::ServerName::IpAddress(std::net::Ipv4Addr::new(127, 0, 0, 1).into());
-    let mut tls = connector.connect(server_name, stream).await.unwrap();
+    let mut tls = tokio::time::timeout(
+        Duration::from_secs(5),
+        connector.connect(server_name, stream),
+    )
+    .await
+    .expect("慢握手不应阻塞后续 TLS 连接（5s 超时）")
+    .unwrap();
 
     let body = serde_json::to_string(&json!({
         "jsonrpc": "2.0",
@@ -1138,5 +1253,103 @@ async fn tasks_extension_call_poll_and_cancel() {
     }
     assert!(cancelled, "慢任务应在 cancel 后到达 cancelled");
 
+    running.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// 11. 任务路径纳入 maxConcurrent 上限
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tasks_respect_max_concurrent_limit() {
+    let builder = EgmServerBuilder::from_config_json(
+        r#"{ "session": { "maxConcurrent": 1 }, "tasks": { "enabled": true, "pollIntervalMs": 50, "ttlMs": 5000 } }"#,
+    )
+    .unwrap()
+    .bearer_token(DEFAULT_TOKEN);
+    let mut builder = builder;
+    let slow: ContextToolHandler = Arc::new(move |_args: Value, ctx: ToolContext| {
+        let cancel = ctx.cancelled();
+        Box::pin(async move {
+            tokio::select! {
+                _ = cancel.cancelled() => Ok(CallToolResult::error(vec![ContentBlock::text("cancelled")]).into()),
+                _ = tokio::time::sleep(Duration::from_secs(30)) => Ok(CallToolResult::structured(json!({ "slow": true })).into()),
+            }
+        })
+    });
+    builder
+        .register_tool(ToolRegistration::with_context(
+            "slow_tool",
+            "slow",
+            json!({ "type": "object" }),
+            slow,
+        ))
+        .unwrap();
+    let mut running = builder.build().start_http().await.unwrap();
+    let port = running.port();
+    let caps = json!({ "extensions": { "io.modelcontextprotocol/tasks": {} } });
+    let session = initialize(port, Some(DEFAULT_TOKEN), caps);
+
+    // 第一个任务占满唯一任务槽位。
+    let (s1, _, r1) = rpc(
+        port,
+        Some(DEFAULT_TOKEN),
+        session.as_deref(),
+        Some(2),
+        "tools/call",
+        json!({ "name": "slow_tool", "arguments": {} }),
+    );
+    assert_eq!(s1, 200, "first task: {r1}");
+    assert_eq!(r1["result"]["resultType"], json!("task"));
+    let task_id = r1["result"]["taskId"].as_str().unwrap().to_string();
+
+    // 第二个任务应被 maxConcurrent 上限拒绝（error -32603 max_concurrent_reached）。
+    let (s2, _, r2) = rpc(
+        port,
+        Some(DEFAULT_TOKEN),
+        session.as_deref(),
+        Some(3),
+        "tools/call",
+        json!({ "name": "slow_tool", "arguments": {} }),
+    );
+    assert_eq!(s2, 200, "second task response: {r2}");
+    assert_eq!(r2["error"]["code"], json!(-32603), "second task: {r2}");
+    assert!(
+        r2["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("max_concurrent_reached"),
+        "second task reason: {r2}"
+    );
+
+    // 取消第一个任务后释放槽位，再次创建任务应成功。
+    let (sc, _, rc) = rpc(
+        port,
+        Some(DEFAULT_TOKEN),
+        session.as_deref(),
+        Some(4),
+        "tasks/cancel",
+        json!({ "taskId": task_id }),
+    );
+    assert_eq!(sc, 200, "cancel: {rc}");
+    let mut slot_freed = false;
+    for i in 0..40 {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let (s, _, r) = rpc(
+            port,
+            Some(DEFAULT_TOKEN),
+            session.as_deref(),
+            Some(10 + i),
+            "tools/call",
+            json!({ "name": "slow_tool", "arguments": {} }),
+        );
+        if r.get("result").is_some() {
+            assert_eq!(r["result"]["resultType"], json!("task"), "retry task: {r}");
+            slot_freed = true;
+            break;
+        }
+        assert_eq!(s, 200);
+    }
+    assert!(slot_freed, "取消任务后应释放并发槽位");
     running.shutdown().await;
 }

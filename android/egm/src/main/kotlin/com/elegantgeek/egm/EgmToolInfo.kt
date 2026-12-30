@@ -15,9 +15,9 @@ import org.json.JSONObject
  * @property idempotent 幂等提示（annotations.idempotentHint）。
  * @property openWorld 开放世界提示（annotations.openWorldHint）。
  * @property outputSchema 输出 JSON Schema（任意 JSON 对象/数组；未设置时为 null）。
- *   0.10.0 新增，带默认值以保持二进制/源码兼容。
+ *   0.10.0 新增，带默认值以保持源码兼容（data class 主构造/copy 描述符随新增字段变化，预编译消费方需随新 AAR 重编译）。
  * @property meta MCP `Tool._meta` 扩展元数据（对象；未设置时为 null）。
- *   0.10.0 新增，带默认值以保持二进制/源码兼容。
+ *   0.10.0 新增，带默认值以保持源码兼容（data class 主构造/copy 描述符随新增字段变化，预编译消费方需随新 AAR 重编译）。
  */
 data class EgmToolInfo(
     val name: String,

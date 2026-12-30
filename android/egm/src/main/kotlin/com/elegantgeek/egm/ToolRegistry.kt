@@ -84,8 +84,10 @@ internal class ToolRegistry {
     val promptDescriptors: List<String>
         get() = prompts.values.map { it.descriptorJson }
 
-    /** 已注册工具列表（声明顺序），供宿主展示/校验。 */
-    fun toolInfos(): List<EgmToolInfo> = tools.values.map { infoFromDescriptor(it.descriptorJson) }
+    /** 已注册工具列表（按工具名升序稳定排序），供宿主展示/校验。 */
+    fun toolInfos(): List<EgmToolInfo> = tools.values
+        .map { infoFromDescriptor(it.descriptorJson) }
+        .sortedBy { it.name }
 
     /** 回调分发：按工具名找到方法，解析入参，反射调用，序列化返回值。 */
     fun invoke(toolName: String, argumentsJson: String): String {
@@ -271,7 +273,7 @@ internal class ToolRegistry {
             .put("destructiveHint", ann.destructive)
             .put("idempotentHint", ann.idempotent)
             .put("openWorldHint", ann.openWorld)
-        val outputSchema = parseJsonAnnotation(ann.outputSchema, "outputSchema")
+        val outputSchema = parseOutputSchemaAnnotation(ann.outputSchema, name)
         val meta = parseMetaAnnotation(ann.meta)
         return JSONObject()
             .put("name", name)
@@ -284,25 +286,17 @@ internal class ToolRegistry {
             .toString()
     }
 
-    /** 解析注解上的 JSON 字符串；留空返回 [JSONObject.NULL]。outputSchema 允许任意 JSON。 */
-    private fun parseJsonAnnotation(raw: String, field: String): Any? {
+    /**
+     * 解析 `@EgmTool.outputSchema` 注解：必须是 JSON 对象；留空返回 [JSONObject.NULL]。
+     * 标量 / 数组 / 字符串等非对象 JSON 在扫描期抛 [EgmException]。
+     */
+    private fun parseOutputSchemaAnnotation(raw: String, toolName: String): Any? {
         val t = raw.trim()
         if (t.isEmpty()) return JSONObject.NULL
         return try {
             JSONObject(t)
-        } catch (_: Throwable) {
-            try {
-                JSONArray(t)
-            } catch (_: Throwable) {
-                when (t) {
-                    "true" -> true
-                    "false" -> false
-                    "null" -> JSONObject.NULL
-                    else -> t.toDoubleOrNull() ?: t.toLongOrNull() ?: throw EgmException(
-                        "工具注解 $field 不是合法 JSON: $raw",
-                    )
-                }
-            }
+        } catch (e: Throwable) {
+            throw EgmException("工具 '$toolName' outputSchema 必须是 JSON 对象: $raw", e)
         }
     }
 

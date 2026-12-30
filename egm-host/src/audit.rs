@@ -119,21 +119,25 @@ impl AuditLog {
     ///
     /// 返回分配到的序号。未启用时序号仍递增分配，但记录不入队、不落盘。
     pub fn record(&self, mut entry: AuditEntry) -> u64 {
-        let mut inner = self.inner.lock().unwrap();
-        inner.seq += 1;
-        entry.seq = inner.seq;
-        entry.ts_ms = now_ms();
-        let seq = entry.seq;
-
-        if inner.cfg.enabled && inner.cfg.capacity > 0 {
-            while inner.entries.len() >= inner.cfg.capacity {
-                inner.entries.pop_front();
+        let (seq, persist_path) = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.seq += 1;
+            entry.seq = inner.seq;
+            entry.ts_ms = now_ms();
+            let seq = entry.seq;
+            let mut persist_path = None;
+            if inner.cfg.enabled && inner.cfg.capacity > 0 {
+                while inner.entries.len() >= inner.cfg.capacity {
+                    inner.entries.pop_front();
+                }
+                inner.entries.push_back(entry.clone());
+                persist_path = inner.cfg.persist_path.clone();
             }
-            inner.entries.push_back(entry.clone());
-            if let Some(path) = &inner.cfg.persist_path {
-                // 落盘失败不影响主流程，静默忽略。
-                let _ = append_jsonl(path, &entry);
-            }
+            (seq, persist_path)
+        };
+        // 落盘放在锁外，避免磁盘慢 I/O 串行阻塞所有请求；失败不影响主流程，静默忽略。
+        if let Some(path) = persist_path {
+            let _ = append_jsonl(&path, &entry);
         }
         seq
     }

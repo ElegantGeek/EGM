@@ -8,7 +8,8 @@ import org.json.JSONObject
  *
  * @property name 主体名（同一服务器内唯一）。
  * @property token 明文 Bearer token（仅用于构造时算摘要）。
- * @property scopes 作用域列表；空列表视为全权 `*`。
+ * @property scopes 作用域列表；空列表/省略表示无 scope（默认拒绝，不再默认全权 `*`；
+ *   显式传入 `*` 才表示全权）。
  */
 data class EgmPrincipal(
     val name: String,
@@ -82,7 +83,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
     fun status(): EgmStatus? = synchronized(lock) { status }
 
     /**
-     * 返回已登记工具的完整列表（按声明顺序，含 name/title/description/inputSchema/annotations/outputSchema/meta）。
+     * 返回已登记工具的完整列表（按工具名升序稳定排序，含 name/title/description/inputSchema/annotations/outputSchema/meta）。
      * 只扫描 Builder 的工具持有类，不启动服务、不发起网络请求；可随时调用（未启动也可用）。
      */
     fun listTools(): List<EgmToolInfo> = ToolRegistry().scan(builder.toolHolders()).toolInfos()
@@ -100,7 +101,12 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
             val token = resolveToken()
             val cfg = buildConfigJson(token)
             val cb = RegistryCallback(registry)
-            val h = EgmNative.create(cfg, cb)
+            val h = try {
+                EgmNative.create(cfg, cb)
+            } catch (t: Throwable) {
+                // native create 抛原始异常：统一包装为 EgmException，不向上泄漏 RuntimeException。
+                throw EgmException("egm server create failed: ${t.message}", t)
+            }
             if (h == 0L) throw EgmException("native create failed")
             handle = h
             callback = cb
@@ -130,11 +136,18 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         }
     }
 
-    /** 停止服务并释放端口；未启动时静默返回。线程安全、幂等。 */
+    /**
+     * 停止服务并释放端口，随后释放 native 句柄与 JNI 全局回调引用；未启动时静默返回。
+     * 线程安全、幂等：重复调用安全；[start] 在 stop 后可重新创建新句柄，旧句柄不泄漏。
+     */
     fun stop() {
         synchronized(lock) {
-            if (!isRunning) return
-            if (handle != 0L) runCatching { EgmNative.stop(handle) }
+            if (handle != 0L) {
+                if (isRunning) runCatching { EgmNative.stop(handle) }
+                runCatching { EgmNative.destroy(handle) }
+                handle = 0L
+                callback = null
+            }
             isRunning = false
             status = null
             port = null
@@ -147,12 +160,22 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
     override fun close() = stop()
 
     /** 停止并释放 native 句柄/JNI 全局引用。幂等；进程退出前建议调用。 */
-    fun destroy() = synchronized(lock) {
-        stop()
-        if (handle != 0L) {
-            runCatching { EgmNative.destroy(handle) }
-            handle = 0L
-            callback = null
+    fun destroy() = stop()
+
+    /**
+     * 运行期广播某资源已更新（`notifications/resources/updated`）。
+     * 未运行（handle==0 / isRunning=false）时抛 [EgmException]；native 侧异常包装为 [EgmException]。
+     */
+    fun notifyResourceUpdated(uri: String) {
+        synchronized(lock) {
+            if (!isRunning || handle == 0L) {
+                throw EgmException("egm server 未运行，无法通知资源更新: $uri")
+            }
+            try {
+                EgmNative.notifyResourceUpdated(handle, uri)
+            } catch (t: Throwable) {
+                throw EgmException("notifyResourceUpdated 失败: ${t.message}", t)
+            }
         }
     }
 
@@ -266,7 +289,9 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
             root.put("rateLimit", rateLimit)
         }
         if (builder.auditEnabled) {
-            root.put("audit", JSONObject().put("enabled", true).put("capacity", builder.auditCapacity))
+            val audit = JSONObject().put("enabled", true).put("capacity", builder.auditCapacity)
+            builder.auditPersistPath?.takeIf { it.isNotBlank() }?.let { audit.put("persistPath", it) }
+            root.put("audit", audit)
         }
         if (builder.tlsEnabled) {
             val tls = JSONObject().put("enabled", true).put("clientAuth", builder.tlsClientAuth)
@@ -293,7 +318,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var name: String = "egm-android"
 
         /** MCP 实现版本（`serverInfo.version`）。 */
-        var version: String = "0.10.0"
+        var version: String = "0.10.1"
 
         /** 发给客户端的使用说明；可空。 */
         var instructions: String? = null
@@ -337,7 +362,11 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         /** 是否启用结构化日志通知（默认启用）。 */
         var loggingEnabled: Boolean = true
 
-        /** 会话空闲超时（毫秒）；null = 取 core 默认 300000。 */
+        /**
+         * 会话空闲超时（毫秒）；**预留字段，当前内核不生效**。字段保留以维持 0.10.0 源码兼容，
+         * 请勿依赖该配置改变行为。
+         */
+        @Deprecated("预留字段，当前内核不生效")
         var idleTimeoutMs: Int? = null
 
         /** CORS 允许来源列表（默认空 = 不附加 Origin 白名单）。 */
@@ -363,6 +392,9 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
 
         /** 审计环形队列容量（>= 1）；默认 256。 */
         var auditCapacity: Int = 256
+
+        /** 审计落盘文件路径；null/空白 = 不落盘。仅 [auditEnabled] 为 true 且非空时写入 `persistPath`。 */
+        var auditPersistPath: String? = null
 
         /** Tasks：建议客户端轮询间隔（毫秒，> 0）。 */
         var taskPollIntervalMs: Int = 1000
@@ -432,7 +464,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
             return this
         }
 
-        /** 返回当前已添加工具的完整列表（按添加/声明顺序；不启动服务）。 */
+        /** 返回当前已添加工具的完整列表（按工具名升序稳定排序；不启动服务）。 */
         fun listTools(): List<EgmToolInfo> = ToolRegistry().scan(tools).toolInfos()
 
         /** 装配 [EgmServer]；尚未启动，调用 [EgmServer.start] 后监听。 */
@@ -456,6 +488,9 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
             if (!rateLimitRps.isFinite() || rateLimitRps < 0.0) {
                 throw EgmException("builder.rateLimitRps 必须是有限非负数，实际 $rateLimitRps")
             }
+            if (rateLimitEnabled && rateLimitRps <= 0.0) {
+                throw EgmException("builder.rateLimitEnabled 为 true 时 rateLimitRps 必须是有限正数，实际 $rateLimitRps")
+            }
             if (auditCapacity < 1) throw EgmException("builder.auditCapacity 必须 >= 1，实际 $auditCapacity")
             if (taskPollIntervalMs <= 0) throw EgmException("builder.taskPollIntervalMs 必须为正整数（毫秒），实际 $taskPollIntervalMs")
             if (taskTtlMs <= 0) throw EgmException("builder.taskTtlMs 必须为正整数（毫秒），实际 $taskTtlMs")
@@ -471,10 +506,40 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
                 if (tlsKeyPath.isNullOrBlank()) {
                     throw EgmException("builder.tlsEnabled 为 true 时必须提供 tlsKeyPath")
                 }
+                if (tlsClientAuth.lowercase() != "none" && tlsClientCaPath.isNullOrBlank()) {
+                    throw EgmException("builder.tlsClientAuth 为 '$tlsClientAuth' 时必须提供 tlsClientCaPath")
+                }
             }
             val allowedAlg = setOf("HS256", "RS256", "ES256")
             if (jwtAlgorithm.uppercase() !in allowedAlg) {
                 throw EgmException("builder.jwtAlgorithm 必须是 HS256/RS256/ES256，实际 '$jwtAlgorithm'")
+            }
+            if (jwtEnabled) {
+                if (jwtAlgorithm.uppercase() == "HS256") {
+                    if (jwtSecret.isNullOrBlank()) {
+                        throw EgmException("builder.jwtEnabled 为 true 且 HS256 时必须提供 jwtSecret")
+                    }
+                } else if (jwtPublicKeyPem.isNullOrBlank()) {
+                    throw EgmException("builder.jwtEnabled 为 true 且 ${jwtAlgorithm.uppercase()} 时必须提供 jwtPublicKeyPem")
+                }
+            }
+
+            oauthProtectedResource?.let { pr ->
+                if (pr.resource.isBlank()) {
+                    throw EgmException("builder.oauthProtectedResource.resource 不能为空")
+                }
+                if (pr.authorizationServers.isEmpty()) {
+                    throw EgmException("builder.oauthProtectedResource 非空时 authorizationServers 必须非空")
+                }
+            }
+
+            val seenNames = mutableSetOf<String>()
+            val seenTokens = mutableSetOf<String>()
+            principals.forEach { p ->
+                if (p.name.isBlank()) throw EgmException("builder.principals 条目 name 不能为空")
+                if (p.token.isBlank()) throw EgmException("builder.principals 主体 '${p.name}' token 不能为空")
+                if (!seenNames.add(p.name)) throw EgmException("builder.principals 主体 name 重复: ${p.name}")
+                if (!seenTokens.add(p.token)) throw EgmException("builder.principals 主体 token 重复: ${p.name}")
             }
         }
     }

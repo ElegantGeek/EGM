@@ -98,6 +98,82 @@ class EgmServerValidationTest {
         assertStartRejected({ jwtAlgorithm = "NOPE" }, "jwtAlgorithm")
     }
 
+    // ---- 0.10.1 对齐 Rust 校验 ----
+
+    @Test
+    fun startRejectsRateLimitEnabledWithoutPositiveRps() {
+        assertStartRejected({ rateLimitEnabled = true; rateLimitRps = 0.0 }, "rateLimitRps")
+    }
+
+    @Test
+    fun startRejectsJwtHs256WithoutSecret() {
+        assertStartRejected({ jwtEnabled = true; jwtAlgorithm = "HS256" }, "jwtSecret")
+    }
+
+    @Test
+    fun startRejectsJwtAsymmetricWithoutPublicKey() {
+        assertStartRejected(
+            { jwtEnabled = true; jwtAlgorithm = "RS256"; jwtPublicKeyPem = null },
+            "jwtPublicKeyPem",
+        )
+    }
+
+    @Test
+    fun startRejectsTlsClientAuthWithoutClientCa() {
+        assertStartRejected(
+            {
+                tlsEnabled = true
+                tlsCertPath = "/certs/cert.pem"
+                tlsKeyPath = "/certs/key.pem"
+                tlsClientAuth = "require"
+                tlsClientCaPath = null
+            },
+            "tlsClientCaPath",
+        )
+    }
+
+    @Test
+    fun startRejectsOauthProtectedResourceWithoutAuthorizationServers() {
+        assertStartRejected(
+            { oauthProtectedResource = EgmOAuthProtectedResource("https://r", emptyList()) },
+            "authorizationServers",
+        )
+    }
+
+    @Test
+    fun startRejectsBlankPrincipalNameAndToken() {
+        assertStartRejected(
+            { principals = mutableListOf(EgmPrincipal("  ", "tok-a")) },
+            "name",
+        )
+        assertStartRejected(
+            { principals = mutableListOf(EgmPrincipal("alice", "  ")) },
+            "token",
+        )
+    }
+
+    @Test
+    fun startRejectsDuplicatePrincipalNameAndToken() {
+        assertStartRejected(
+            {
+                principals = mutableListOf(
+                    EgmPrincipal("alice", "tok-a"),
+                    EgmPrincipal("alice", "tok-b"),
+                )
+            },
+            "name",
+        )
+        assertStartRejected(
+            {
+                principals = mutableListOf(
+                    EgmPrincipal("alice", "tok-a"),
+                    EgmPrincipal("bob", "tok-a"),
+                )
+            },
+            "token",
+        )
+    }
+
     @Test
     fun auditTailReturnsEmptyBeforeStart() {
         val server = EgmServer.Builder().build()

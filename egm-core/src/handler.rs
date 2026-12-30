@@ -9,9 +9,9 @@
 //! 工具结果一律返回原生 MCP `CallToolResult`（或 `input_required` / `task` 结果），
 //! 宿主状态通过 [`EgmHandler::status_json`] 查询，不以协议工具暴露。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddrV4;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -35,6 +35,7 @@ use rmcp::service::{
 };
 use rmcp::task_manager::{TaskContext, TaskExit, TaskManager, TaskOptions};
 use serde_json::{Map, Value, json};
+use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::EgmConfig;
@@ -156,6 +157,13 @@ impl CallInfo {
     }
 }
 
+/// 旧协议会话登记项：`peer_info` Arc 地址作为会话键 + peer 句柄。
+type PeerEntry = (usize, Peer<RoleServer>);
+
+fn peer_key(peer: &Peer<RoleServer>) -> Option<usize> {
+    peer.peer_info().map(|info| Arc::as_ptr(&info) as usize)
+}
+
 /// EGM 协议处理器。
 pub struct EgmHandler {
     config: Arc<EgmConfig>,
@@ -167,11 +175,13 @@ pub struct EgmHandler {
     tasks: TaskManager,
     metrics: Arc<ServerMetrics>,
     audit: Arc<AuditLog>,
-    peers: Arc<Mutex<Vec<Peer<RoleServer>>>>,
-    /// 旧协议 `resources/subscribe` 订阅的 URI 集合（全局广播）。
-    legacy_subscriptions: Arc<Mutex<HashSet<String>>>,
+    peers: Arc<Mutex<Vec<PeerEntry>>>,
+    /// 旧协议按会话键隔离的 `resources/subscribe` 订阅 URI 集合。
+    legacy_subscriptions: Arc<Mutex<HashMap<usize, HashSet<String>>>>,
+    /// 任务路径的独立并发闸口，上限与 `session.maxConcurrent` 一致。
+    task_gate: Arc<ConcurrencyGate>,
     /// 审计/状态用的可选服务端运行时信息（tls 等）。
-    tls_enabled: bool,
+    tls_enabled: AtomicBool,
     rbac_enabled: bool,
 }
 
@@ -184,9 +194,10 @@ impl EgmHandler {
         metrics: Arc<ServerMetrics>,
         audit: Arc<AuditLog>,
     ) -> Self {
-        let rbac_enabled = !config.principals.is_empty();
+        let rbac_enabled = !config.principals.is_empty() || config.jwt.enabled;
+        let task_gate = Arc::new(ConcurrencyGate::new(config.session.max_concurrent));
         Self {
-            tls_enabled: config.tls.enabled,
+            tls_enabled: AtomicBool::new(config.tls.enabled),
             config,
             registry,
             gate,
@@ -197,7 +208,8 @@ impl EgmHandler {
             metrics,
             audit,
             peers: Arc::new(Mutex::new(Vec::new())),
-            legacy_subscriptions: Arc::new(Mutex::new(HashSet::new())),
+            legacy_subscriptions: Arc::new(Mutex::new(HashMap::new())),
+            task_gate,
             rbac_enabled,
         }
     }
@@ -219,8 +231,7 @@ impl EgmHandler {
 
     /// 标记 TLS 实际启用状态（由 server 启动路径写入，用于 status 展示）。
     pub fn set_tls_enabled(&self, enabled: bool) {
-        // tls_enabled 在构造时按配置初始化；实际启用失败会在启动阶段报错，这里保持配置值。
-        let _ = enabled;
+        self.tls_enabled.store(enabled, Ordering::Relaxed);
     }
 
     /// 关闭任务管理器（取消所有在途任务）。
@@ -275,7 +286,7 @@ impl EgmHandler {
                 .collect()
         };
         let tools = self.registry.tool_names();
-        let tls_on = self.tls_enabled && self.config.tls.enabled;
+        let tls_on = self.tls_enabled.load(Ordering::Relaxed) && self.config.tls.enabled;
         json!({
             "status": "running",
             "running": true,
@@ -324,7 +335,7 @@ impl EgmHandler {
                 "capacity": self.audit.capacity(),
             },
             "security": {
-                "principals": self.config.principals.len() + usize::from(self.config.auth.token.is_some()),
+                "principals": self.config.principals.len() + usize::from(self.config.auth.enabled),
                 "rbac": self.rbac_enabled,
                 "jwt": self.config.jwt.enabled,
                 "jwtAlgorithm": self.config.jwt.algorithm.as_str(),
@@ -364,21 +375,32 @@ impl EgmHandler {
 
     /// 记录已连接会话（`notifications/initialized` 后登记，上限 64，超出丢弃最旧）。
     fn register_peer(&self, peer: &Peer<RoleServer>) {
+        let Some(key) = peer_key(peer) else {
+            return;
+        };
         let mut peers = self.peers.lock().expect("peers lock poisoned");
-        if peers.len() >= 64 {
-            peers.remove(0);
+        if let Some(pos) = peers.iter().position(|(k, _)| *k == key) {
+            peers[pos] = (key, peer.clone());
+            return;
         }
-        peers.push(peer.clone());
+        if peers.len() >= 64 {
+            let (evicted, _) = peers.remove(0);
+            self.legacy_subscriptions
+                .lock()
+                .expect("subscriptions lock poisoned")
+                .remove(&evicted);
+        }
+        peers.push((key, peer.clone()));
     }
 
     /// 向所有已登记旧协议会话广播一次列表变更。
     async fn broadcast_list_changed(&self, change: RegistryChange) {
-        let peers: Vec<Peer<RoleServer>> = self.peers.lock().expect("peers lock poisoned").clone();
+        let peers: Vec<PeerEntry> = self.peers.lock().expect("peers lock poisoned").clone();
         if peers.is_empty() {
             return;
         }
-        let mut alive: Vec<Peer<RoleServer>> = Vec::with_capacity(peers.len());
-        for peer in peers {
+        let mut alive: Vec<PeerEntry> = Vec::with_capacity(peers.len());
+        for (key, peer) in peers {
             let result = match change {
                 RegistryChange::Tools => peer.notify_tool_list_changed().await,
                 RegistryChange::Resources => peer.notify_resource_list_changed().await,
@@ -386,26 +408,32 @@ impl EgmHandler {
             };
             if result.is_ok() {
                 self.metrics.record_notification_sent();
-                alive.push(peer);
+                alive.push((key, peer));
             }
         }
         let mut guard = self.peers.lock().expect("peers lock poisoned");
         *guard = alive;
     }
 
-    /// 向所有已登记旧协议会话广播资源更新（仅发送给订阅了该 URI 的会话）。
+    /// 向订阅了该 URI 的旧协议会话广播资源更新（按会话隔离，不打扰未订阅会话）。
     async fn broadcast_resource_updated(&self, uri: &str) {
-        let subscribed = self
-            .legacy_subscriptions
-            .lock()
-            .expect("subscriptions lock poisoned")
-            .contains(uri);
-        if !subscribed {
+        let matched: Vec<PeerEntry> = {
+            let peers = self.peers.lock().expect("peers lock poisoned");
+            let subs = self
+                .legacy_subscriptions
+                .lock()
+                .expect("subscriptions lock poisoned");
+            peers
+                .iter()
+                .filter(|(key, _)| subs.get(key).is_some_and(|uris| uris.contains(uri)))
+                .cloned()
+                .collect()
+        };
+        if matched.is_empty() {
             return;
         }
-        let peers: Vec<Peer<RoleServer>> = self.peers.lock().expect("peers lock poisoned").clone();
-        let mut alive: Vec<Peer<RoleServer>> = Vec::with_capacity(peers.len());
-        for peer in peers {
+        let mut dead: Vec<usize> = Vec::new();
+        for (key, peer) in matched {
             let result = peer
                 .notify_resource_updated(rmcp::model::ResourceUpdatedNotificationParam::new(
                     uri.to_string(),
@@ -413,17 +441,28 @@ impl EgmHandler {
                 .await;
             if result.is_ok() {
                 self.metrics.record_notification_sent();
-                alive.push(peer);
+            } else {
+                dead.push(key);
             }
         }
-        let mut guard = self.peers.lock().expect("peers lock poisoned");
-        *guard = alive;
+        if !dead.is_empty() {
+            self.peers
+                .lock()
+                .expect("peers lock poisoned")
+                .retain(|(key, _)| !dead.contains(key));
+            let mut subs = self
+                .legacy_subscriptions
+                .lock()
+                .expect("subscriptions lock poisoned");
+            for key in dead {
+                subs.remove(&key);
+            }
+        }
     }
 
     /// 后台通知任务：把注册表列表变更与资源更新转发到已登记旧协议会话
     /// （由 `start_http` / `serve_stdio` 派生；2026-07-28 会话走 `subscriptions/listen`）。
     pub(crate) async fn run_notifier(&self) {
-        use tokio::sync::broadcast::error::RecvError;
         let mut changes = self.registry.subscribe_changes();
         let mut updates = self.registry.subscribe_resource_updates();
         loop {
@@ -641,6 +680,11 @@ impl ServerHandler for EgmHandler {
 
         // ---- 任务路径：tasks.enabled 且客户端声明 tasks 能力时，把本次 tools/call 物化为任务 ----
         if self.config.tasks.enabled && client_supports_tasks {
+            // 任务执行同样受 maxConcurrent 上限约束；无可用任务槽位时拒绝创建任务。
+            let task_permit = self
+                .task_gate
+                .try_acquire()
+                .map_err(|()| McpError::internal_error("max_concurrent_reached", None))?;
             let registry_entry = entry.clone();
             let args_for_task = args.clone();
             let info_for_task = Arc::new(info);
@@ -652,6 +696,8 @@ impl ServerHandler for EgmHandler {
                 .with_ttl_ms(self.config.tasks.ttl_ms);
             let task = self.tasks.spawn(options, move |task_ctx: TaskContext| {
                 Box::pin(async move {
+                    // 许可随任务未来存活，任务结束（完成/失败/取消/超时）后释放。
+                    let _permit = task_permit;
                     let task_id = task_ctx.task_id().to_string();
                     let cancel = CancellationToken::new();
                     let ctx_for_tool = info_for_task.make_ctx(
@@ -944,15 +990,16 @@ impl ServerHandler for EgmHandler {
         request: SetLevelRequestParams,
         _ctx: RequestContext<RoleServer>,
     ) -> Result<(), McpError> {
+        // 0 = 未设置；1..=8 对应 Debug..=Emergency（避免 Debug=0 与未设置混淆）。
         self.log_level
-            .store(level_rank(&request.level), Ordering::Relaxed);
+            .store(level_rank(&request.level) + 1, Ordering::Relaxed);
         Ok(())
     }
 
     async fn subscribe(
         &self,
         request: SubscribeRequestParams,
-        _ctx: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<(), McpError> {
         if self.registry.read_resource(&request.uri).is_none() {
             return Err(McpError::invalid_params(
@@ -960,9 +1007,14 @@ impl ServerHandler for EgmHandler {
                 None,
             ));
         }
+        let Some(key) = peer_key(&ctx.peer) else {
+            return Err(McpError::internal_error("session_unavailable", None));
+        };
         self.legacy_subscriptions
             .lock()
             .expect("subscriptions lock poisoned")
+            .entry(key)
+            .or_default()
             .insert(request.uri);
         Ok(())
     }
@@ -970,12 +1022,21 @@ impl ServerHandler for EgmHandler {
     async fn unsubscribe(
         &self,
         request: UnsubscribeRequestParams,
-        _ctx: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<(), McpError> {
-        self.legacy_subscriptions
+        let Some(key) = peer_key(&ctx.peer) else {
+            return Ok(());
+        };
+        let mut subs = self
+            .legacy_subscriptions
             .lock()
-            .expect("subscriptions lock poisoned")
-            .remove(&request.uri);
+            .expect("subscriptions lock poisoned");
+        if let Some(uris) = subs.get_mut(&key) {
+            uris.remove(&request.uri);
+            if uris.is_empty() {
+                subs.remove(&key);
+            }
+        }
         Ok(())
     }
 
@@ -1006,7 +1067,11 @@ impl ServerHandler for EgmHandler {
             tokio::select! {
                 _ = context.cancelled() => return Ok(()),
                 change = changes.recv() => {
-                    let Ok(change) = change else { return Ok(()); };
+                    let change = match change {
+                        Ok(change) => change,
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => return Ok(()),
+                    };
                     let result = match change {
                         RegistryChange::Tools => sink.notify_tool_list_changed().await,
                         RegistryChange::Prompts => sink.notify_prompt_list_changed().await,
@@ -1019,7 +1084,11 @@ impl ServerHandler for EgmHandler {
                     }
                 }
                 uri = updates.recv() => {
-                    let Ok(uri) = uri else { return Ok(()); };
+                    let uri = match uri {
+                        Ok(uri) => uri,
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => return Ok(()),
+                    };
                     let subscribed = sink
                         .accepted()
                         .resource_subscriptions
@@ -1098,12 +1167,13 @@ impl EgmHandler {
         match self.log_level.load(Ordering::Relaxed) {
             0 => None,
             rank => Some(match rank {
-                1 => rmcp::model::LoggingLevel::Info,
-                2 => rmcp::model::LoggingLevel::Notice,
-                3 => rmcp::model::LoggingLevel::Warning,
-                4 => rmcp::model::LoggingLevel::Error,
-                5 => rmcp::model::LoggingLevel::Critical,
-                6 => rmcp::model::LoggingLevel::Alert,
+                1 => rmcp::model::LoggingLevel::Debug,
+                2 => rmcp::model::LoggingLevel::Info,
+                3 => rmcp::model::LoggingLevel::Notice,
+                4 => rmcp::model::LoggingLevel::Warning,
+                5 => rmcp::model::LoggingLevel::Error,
+                6 => rmcp::model::LoggingLevel::Critical,
+                7 => rmcp::model::LoggingLevel::Alert,
                 _ => rmcp::model::LoggingLevel::Emergency,
             }),
         }

@@ -22,19 +22,19 @@ for arg in "$@"; do
   esac
 done
 
-# ---------- 0.10.0 基线快照（2026-12-30：协议完整度 / 安全 / 可观测性 / Kotlin-Rust 对等） ----------
-VERSION="0.10.0"
+# ---------- 0.10.1 基线快照（2026-12-30：0.10.0 review 修复） ----------
+VERSION="0.10.1"
 SKILL_VERSION="$(sed -n 's/^  version: "\(.*\)"/\1/p' skills/egm/SKILL.md | head -1)"
 [ -n "$SKILL_VERSION" ] || { echo "ERROR: 无法从 skills/egm/SKILL.md 读取 version" >&2; exit 2; }
-BASE_AAR_SIZE=3770761
-BASE_AAR_SHA="34d4b271108c89b45d747e8dab4d940529bb9653b7bfa782780c88c9ab406caa"
+BASE_AAR_SIZE=3805980
+BASE_AAR_SHA="959f83a498de1429516409f8c1ad656ac4d012ecee3e0aa7491897943de39c89"
 BASE_POM_SIZE=1088
-BASE_POM_SHA="72bec035b195e888a287a3efb925e0a5bcafb2507eaef254bbb34f11ca9c6882"
-BASE_SO_SIZE=12046800
-BASE_SO_SHA="05107c2cf68d2650f36d82ade68a6a38be4912365b47fcfeac4f9b45fc5930ab"
+BASE_POM_SHA="69c8492b9a1eedb44888d5d750016620deed44d383bfc57ed1f9a5c854187ec0"
+BASE_SO_SIZE=12156168
+BASE_SO_SHA="f4aee6b868f60750dc79a6757ccceeefb5725a59aaeef0e93e46a50ab4495c42"
 BASE_TESTS_UNIT_MIN=116
 BASE_DOCTEST_MIN=3
-BASE_JVM_TESTS_MIN=68
+BASE_JVM_TESTS_MIN=77
 
 PASS=0
 FAIL=0

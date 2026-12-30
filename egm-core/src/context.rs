@@ -234,8 +234,9 @@ impl ToolContext {
         if !self.inner.logging_enabled {
             return false;
         }
+        // 0 = 未设置（全部放行）；1..=8 对应 Debug..=Emergency。
         let threshold = self.inner.log_level.load(Ordering::Relaxed);
-        if level_rank(&level) < threshold {
+        if level_rank(&level) + 1 < threshold {
             return false;
         }
         let Some(peer) = &self.inner.peer else {

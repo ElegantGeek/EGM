@@ -12,8 +12,8 @@ package com.elegantgeek.egm
  * @property destructive 破坏性提示（annotations.destructiveHint）。
  * @property idempotent 幂等提示（annotations.idempotentHint）。
  * @property openWorld 开放世界提示（annotations.openWorldHint）。
- * @property outputSchema 输出 JSON Schema 的 JSON 字符串（如 `{"type":"string"}`）；留空表示不声明。
- *   0.10.0 新增。
+ * @property outputSchema 输出 JSON Schema 的 JSON 对象字符串（如 `{"type":"string"}`）；留空表示不声明。
+ *   必须是 JSON 对象；扫描期解析为非对象（标量 / 数组 / 字符串）抛 [EgmException]。0.10.0 新增。
  * @property meta 工具扩展元数据的 JSON 对象字符串（如 `{"egm/taskSupport":"optional"}`）；留空表示不声明。
  *   必须是 JSON 对象；扫描期解析失败抛 [EgmException]。0.10.0 新增。
  */
