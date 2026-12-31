@@ -43,7 +43,7 @@ Bearer 令牌保险库、并发在途闸门，以及可选企业模块（令牌�
 
 ```toml
 [dependencies]
-egm-host = { path = "../egm-host", version = "0.11.0" }
+egm-host = { path = "../egm-host", version = "0.12.0" }
 tokio = { version = "1", features = ["net", "sync"] }
 ```
 
@@ -70,5 +70,5 @@ assert!(vault.verify("egm_local_token"));
 
 ## 版本与许可证
 
-版本 `0.11.0`；许可证 Apache-2.0。测试以 `cargo test -p egm-host` 与 `bash scripts/verify.sh`
+版本 `0.12.0`；许可证 Apache-2.0。测试以 `cargo test -p egm-host` 与 `bash scripts/verify.sh`
 实测为准。

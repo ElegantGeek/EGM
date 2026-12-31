@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | 0.11.0（2026-12-30） |
+| 版本 | 0.12.0（2026-12-31） |
 | 定位 | 纯粹、通用的 Android / JVM / Rust **MCP Server SDK**（Streamable HTTP + stdio），无任何 UI |
 | 协议基线 | MCP 规范 2026-07-28，兼容 2025-11-25；JSON-RPC 2.0 |
 | 内核底座 | 官方 Rust SDK `rmcp` 3.16（server 侧），不自研协议 / Schema / 传输栈 |
@@ -40,6 +40,7 @@
   Kotlin `EgmClientPrompt` 极简 AI 接入提示词（纯文本，无 UI）：固定头 + 端点 + 单独一行
   `端口：<port>` + Authorization，端口行全局恰好一次（端点 URL 内端口保留），端点严格按实际
   绑定的具体 IPv4 地址输出，无额外说明文字。
+- **0.12.0 宿主契约修正**：`bindAddresses` 支持多选 / 全选 / 清空（空列表合法 = 0 项）；`validateBindAddresses([])` 返回 `[]`；`Builder` / `validate` / `build` / JSON `network.addresses=[]` 均合法；空列表 `start()` 不监听、保持停止、不报错；保存空列表由宿主自动停止 EGM（释放监听与运行态、不弹窗、不阻止保存）；补充宿主 UI 指导（网络地址选择 / 工具栏 / MCP 工具列表均折叠在二级页面）。
 - **0.11.0 去冗余收口（架构审计见 [`AUDIT-ARCHITECTURE.md`](AUDIT-ARCHITECTURE.md)）**：
   - 协议层继续直接复用 rmcp 模型/实现（`ServerHandler`、`List*Result`、`CallToolResponse`、`TaskManager`、
     `SubscriptionContext`、MRTR `input_responses`、进度/取消、Streamable HTTP / stdio），EGM 只保留注册表桥接、
@@ -97,12 +98,18 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 ## 4. 网络与鉴权概览
 
 - 纯 IPv4，只绑定 `network.addresses` 列出的具体 IPv4 地址（Kotlin `bindAddresses`），默认
-  `["127.0.0.1"]`；多选、去重、保持顺序，不自动叠加地址；空列表与非法项报错。校验拒绝通配地址、
-  IPv6、方括号、主机名、链路本地、组播、广播与非法 IPv4。
+  `["127.0.0.1"]`；多选 / 全选 / 清空，去重、保持顺序，不自动叠加地址、不自动回填；**空列表合法（真正 0 项）**，
+  Builder / validate / build / JSON `network.addresses=[]` 均通过。校验拒绝通配地址、IPv6、方括号、主机名、
+  链路本地、组播、广播与非法 IPv4。
 - 地址枚举：`EgmNetworks.list()` 返回按网卡分组的可选 IPv4（含 `127.0.0.1`、全局去重、异常回退含 `127.0.0.1`）。
-- 保存前校验：`EgmNetworks.validateBindAddresses(raw)` 调用 native `validateConfig`（Rust 唯一入口）校验并去重保序；空列表 / 非法项抛 `EgmException`，与 Builder 报错一致。
-- 宿主契约（SDK 不提供 UI）：单一多选 IPv4 列表；清空即 0 项；宿主提供保存按钮（未保存不生效），
-  空列表保存必须先调用 `validateBindAddresses` 并弹窗报错、阻止保存 / 重启。SDK 只提供枚举与校验 API。
+- 保存前校验：`EgmNetworks.validateBindAddresses(raw)` 调用 native `validateConfig`（Rust 唯一入口）校验并去重保序；
+  `validateBindAddresses([])` 返回 `[]` 不抛错；仅非法项抛 `EgmException`，与 Builder 报错一致。
+- 宿主契约（SDK 不提供 UI）：
+  - 地址选择：`EgmNetworks.list()` 提供检测到的全部 IPv4（含 `127.0.0.1` 普通项）作为可选项；单一多选列表，支持多选 / 全选 / 清空。
+  - 清空即真正 0 项，不自动回填；默认 `["127.0.0.1"]` 仅初始配置；保存后才生效（未保存不写配置、不重启）。
+  - 若保存后的地址列表为空：必须自动关闭 / 停止 EGM（释放监听与运行态，`running=false` / `isRunning=false`），不弹窗报错、不阻止保存。
+  - 空列表 `start()`：不监听、保持停止、不抛异常；非空列表按保存后的地址列表启动 / 重启。
+  - 宿主 UI 指导：网络地址选择放在二级页面折叠展示；工具栏折叠在二级页面；MCP 工具列表折叠在二级页面。
 - 强制 Bearer 鉴权：匿名配置被拒绝；token 留空自动生成 `egm_` + base64url(32B)；状态 JSON 与日志
   不回显明文 token。Host / 路径 / Origin 白名单；Host 白名单由实际绑定 IP 推导，仅绑定含
   `127.0.0.1` 时额外允许 `localhost`。请求体上限 4 MiB（413）；多地址绑定任一失败则整组回滚。
@@ -125,7 +132,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 | `transport` | `streamable-http`（默认）/ `stdio` / `worker` | 传输类型。 |
 | `server{name,version,instructions}` | 对象 | 服务信息与使用说明。 |
 | `bind{address,port,path}` | 对象 | `address` 仅作缺省网络推导；`port` / `path` 为端口与端点路径（默认 `/mcp`）。 |
-| `network{addresses}` | 字符串数组，默认 `["127.0.0.1"]` | 具体 IPv4 列表；空数组 / 非法项报错。 |
+| `network{addresses}` | 字符串数组，默认 `["127.0.0.1"]` | 具体 IPv4 列表；空数组合法（0 项，不监听、服务保持停止）；非法项报错。 |
 | `auth{enabled,token,tokenTtlMs,gracePeriodMs,allowAnonymous,principals,jwt}` | 对象 | Bearer 鉴权；强制 Bearer，匿名启动直接拒绝。 |
 | `auth.principals[]` | `{name,token,scopes[]}` | RBAC 静态主体；`name` / `token` 必填、非空且不重复，`token` 不得与 `auth.token` 重复；**缺省 / 空 `scopes` = 默认拒绝，显式 `["*"]` 才全权**。 |
 | `auth.jwt{enabled,algorithm,secret,publicKeyPem,issuer,audience,leewaySecs,scopeClaim}` | 对象 | JWT 校验；`algorithm` ∈ HS256 / RS256 / ES256；HS256 `secret` ≥ 32 字节；`leewaySecs` 默认 30，`scopeClaim` 默认 `scope`。 |
@@ -140,7 +147,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 | `audit{enabled,capacity,persistPath}` | 对象 | 默认 `false` / 256 / 无；启用时 `capacity ≥ 1`；`persistPath` 为 JSONL 追加落盘路径。 |
 | `tls{enabled,certPath,keyPath,clientCaPath,clientAuth}` | 对象 | TLS；启用需 `certPath` + `keyPath`；`clientAuth` ∈ none / optional / require，非 none 需 `clientCaPath`。 |
 
-- 网络配置唯一键：`network.addresses`（具体 IPv4 字符串数组，非空；`{"network":{}}` 用默认 `["127.0.0.1"]`）。
+- 网络配置唯一键：`network.addresses`（具体 IPv4 字符串数组；空数组合法 = 不监听；`{"network":{}}` 用默认 `["127.0.0.1"]`）。
 - 缺省 `network` 时支持 `bind.address` 推导：`""` / `127.0.0.1` / `localhost` → `["127.0.0.1"]`，
   其他具体 IPv4 → `[该地址]`，非法项报错。
 - 具体键值与 Rust / Kotlin 类型见 [`CORE-API.md`](CORE-API.md) 与 [`ANDROID.md`](ANDROID.md)。
@@ -168,7 +175,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 ## 8. 验收与状态
 
 - 验收以 `bash scripts/verify.sh` 实测为准（FAIL=0 为通过）；测试计数、产物大小与校验和以脚本输出为准。
-- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.11.0.aar`、
-  `EGM-0.11.0-maven.zip`、`EGM-0.11.0-src.tar.gz`、`EGM-CHANGELOG-v0.11.0.md`、
-  `EGM-SHA256SUMS-v0.11.0.txt`。
+- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.12.0.aar`、
+  `EGM-0.12.0-maven.zip`、`EGM-0.12.0-src.tar.gz`、`EGM-CHANGELOG-v0.12.0.md`、
+  `EGM-SHA256SUMS-v0.12.0.txt`。
 - 真机连通与强制 token 真机链路以实测为准。

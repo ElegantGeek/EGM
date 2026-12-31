@@ -44,7 +44,7 @@ class EgmServerConfigJsonTest {
     }
 
     @Test
-    fun wildcardAndEmptyAddressesAreRejectedByNativeAtBuild() {
+    fun wildcardIsRejectedByNativeAtBuildButEmptyIsAllowed() {
         val zero = try {
             EgmServer.Builder().apply { bindAddresses = mutableListOf("127.0.0.1", "0.0.0.0") }.build()
             null
@@ -52,13 +52,13 @@ class EgmServerConfigJsonTest {
             e
         }
         assertTrue("0.0.0.0 应被拒绝: ${zero?.message}", zero != null && zero.message.orEmpty().contains("0.0.0.0"))
-        val empty = try {
-            EgmServer.Builder().apply { bindAddresses = mutableListOf() }.build()
-            null
-        } catch (e: EgmException) {
-            e
-        }
-        assertTrue("空列表应被拒绝: ${empty?.message}", empty != null && empty.message.orEmpty().contains("addresses"))
+
+        // 0.12.0：空列表合法（真正 0 项，不自动回填 127.0.0.1），JSON 保持 []。
+        val emptyBuilder = EgmServer.Builder().apply { bindAddresses = mutableListOf() }
+        emptyBuilder.validate()
+        val json = emptyBuilder.build().buildConfigJson("tok")
+        val addresses = JSONObject(json).getJSONObject("network").getJSONArray("addresses")
+        assertEquals(0, addresses.length())
     }
 
     @Test

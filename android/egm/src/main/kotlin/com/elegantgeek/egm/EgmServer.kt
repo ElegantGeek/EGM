@@ -72,6 +72,8 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
     /**
      * 扫描工具、资源、提示，创建 native 实例、登记工具/资源/提示并启动监听。
      * 重复调用不重复启动；启动失败会销毁已创建的 native 句柄并抛 [EgmException]。
+     * 若保存后的 `bindAddresses` 为空（合法）：不监听、保持停止（[isRunning] 为 false、[status] 为 null），
+     * 不抛异常、不自动回填 `127.0.0.1`。
      */
     fun start() {
         synchronized(lock) {
@@ -96,6 +98,18 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
                 for (desc in registry.promptDescriptors) EgmNative.registerPrompt(h, desc)
                 EgmNative.start(h)
                 val parsed = EgmStatus.fromJson(EgmNative.status(h))
+                if (!parsed.running) {
+                    // 0.12.0：空 bindAddresses 合法——不监听、保持停止（不抛异常、不自动回填/绑定）。
+                    runCatching { EgmNative.destroy(h) }
+                    handle = 0L
+                    callback = null
+                    status = null
+                    port = null
+                    addr = null
+                    addrs = null
+                    isRunning = false
+                    return
+                }
                 status = parsed
                 port = parsed.port
                 addr = parsed.addr
@@ -231,7 +245,7 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var name: String = "egm-android"
 
         /** MCP 实现版本（`serverInfo.version`）。 */
-        var version: String = "0.11.0"
+        var version: String = "0.12.0"
 
         /** 发给客户端的使用说明；可空。 */
         var instructions: String? = null
@@ -240,7 +254,8 @@ class EgmServer private constructor(private val builder: Builder) : AutoCloseabl
         var token: String? = null
 
         /**
-         * 要绑定的具体 IPv4 地址列表（多选、去重、保持顺序），默认 `["127.0.0.1"]`。
+         * 要绑定的具体 IPv4 地址列表（多选/全选/清空；去重、保持顺序），默认 `["127.0.0.1"]`。
+         * 空列表合法 = 0 项（不监听，`start()` 保持停止且不报错），不自动回填。
          * 规则由 native 统一校验（拒绝 0.0.0.0、IPv6、方括号、主机名、链路本地、组播、广播与非法 IPv4）。
          */
         var bindAddresses: MutableList<String> = mutableListOf("127.0.0.1")

@@ -117,11 +117,8 @@ class EgmNetworksTest {
     }
 
     @Test
-    fun validateBindAddressesRejectsEmptyListWithBuilderMessage() {
-        val ex = assertThrows(EgmException::class.java) { EgmNetworks.validateBindAddresses(emptyList()) }
-        val msg = ex.message.orEmpty()
-        assertTrue("消息缺字段名: $msg", msg.contains("network.addresses"))
-        assertTrue("消息缺空列表提示: $msg", msg.contains("must not be empty"))
+    fun validateBindAddressesAllowsEmptyListAsZeroSelection() {
+        assertEquals(emptyList<String>(), EgmNetworks.validateBindAddresses(emptyList()))
     }
 
     @Test
@@ -143,12 +140,12 @@ class EgmNetworksTest {
     }
 
     @Test
-    fun builderEmptyListErrorMatchesValidateBindAddresses() {
-        val fromApi = assertThrows(EgmException::class.java) { EgmNetworks.validateBindAddresses(emptyList()) }.message
-        val fromBuilder = assertThrows(EgmException::class.java) {
-            EgmServer.Builder().apply { bindAddresses = mutableListOf() }.build()
-        }.message
-        assertEquals("Builder 与 validateBindAddresses 空列表报错文案应一致", fromApi, fromBuilder)
+    fun builderAllowsEmptyListWithoutRefillingDefault() {
+        val builder = EgmServer.Builder().apply { bindAddresses = mutableListOf() }
+        builder.validate()
+        val server = builder.build()
+        assertEquals(emptyList<String>(), server.bindAddresses)
+        assertFalse("空列表 build 不应置为运行中", server.isRunning)
     }
 
     @Test

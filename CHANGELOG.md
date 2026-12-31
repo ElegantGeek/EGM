@@ -3,6 +3,44 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## skill V5.1.0 (2026-12-31)
+
+- **同步 EGM 0.12.0 宿主契约修正**：`bindAddresses` 支持多选 / 全选 / 清空，空列表合法 = 真正 0 项不自动回填；`EgmNetworks.validateBindAddresses([])` 返回 `[]` 不抛错；`Builder` / `validate()` / `build()` / JSON `network.addresses=[]` 均合法；空列表 `start()` 不监听、保持停止、不抛异常；宿主保存空列表必须自动停止 EGM（释放监听与运行态、`running=false`、不弹窗、不阻止保存）；补充宿主 UI 指导（网络地址选择 / 工具栏 / MCP 工具列表均折叠在二级页面）；工具列表 API 不弱化；`egmctl validate-addresses` 空参数合法返回 `[]`；双副本同步。
+
+## 0.12.0 (2026-12-31)
+
+> **0.12.0 宿主契约修正**：纠正 0.11.0 把空 `bindAddresses` 当校验错误并弹窗阻止保存的错误口径。
+> 空列表合法且表示真正 0 项（不自动回填）；保存空列表由宿主自动停止 EGM，不弹窗、不阻止保存；
+> 空列表 `start()` 不监听、保持停止、不报错；工具列表 API 保持不变。
+
+### Added
+
+- **宿主 UI 指导（SDK 无 UI，宿主接入必须遵守）**：网络地址选择放在二级页面折叠展示；工具栏折叠在二级页面；MCP 工具列表折叠在二级页面。
+- **空列表测试**：Rust `config` / `server` / `robustness_fuzz` 与 Kotlin `EgmNetworksTest` / `EgmServerConfigJsonTest` / `EgmServerValidationTest` / `RegistryReflectionTest` 覆盖 `validateBindAddresses([])==[]`、Builder/validate/build/JSON `network.addresses=[]`、空列表 `start()` 保持停止（`running=false` / `isRunning=false`、`status()=null`、`port=null`、`addrs=null`）、`advancedConfigJson` 空地址、stop/destroy 幂等。
+
+### Changed / 修复
+
+- **Rust 配置校验**：`normalize_bind_addresses([])` 返回 `Ok(vec![])`；`EgmConfig::from_json_str` 接受 `{"network":{"addresses":[]}}`；`resolve_listen_ips()` 返回空集合；非法地址（`0.0.0.0`、IPv6、主机名、链路本地/组播/广播等）继续报错；`{"network":{}}` 仍默认 `["127.0.0.1"]`。
+- **Rust 服务生命周期**：`start_http()` 空地址列表不创建 listener / 任务，返回 inactive `RunningServer`（`port()==0`、`addrs()==[]`、`status_json()` 为 `status:"stopped"`、`running:false`、`addr:""`、`port:0`、`addrs:[]`、`uptimeMs:0`）；`shutdown()` / `wait()` 安全返回；非空绑定后 `active=true`。
+- **Kotlin 行为**：`EgmNetworks.validateBindAddresses([])` 返回空列表；`EgmServer.start()` 在 native 启动后若状态非运行（空列表）则销毁句柄、清空状态（`isRunning=false`、`status/port/addr/addrs=null`）并正常返回，不抛异常；Builder 默认 `["127.0.0.1"]` 仅初始配置；`stop()` / `destroy()` 释放运行态。
+- **宿主契约**：`EgmNetworks.list()` 提供检测到的全部 IPv4（含 `127.0.0.1` 普通项）；`bindAddresses` 多选 / 全选 / 清空，保存后才生效；保存后地址列表为空必须自动关闭/停止 EGM（释放监听与运行态、`running=false`），不弹窗报错、不阻止保存。
+- **egmctl / verify / 文档**：`egmctl validate-addresses` 空参数合法返回 `[]`；README / SPEC / ANDROID / NETWORK-ACCESS / CORE-API / 各 README 与 skill 同步；`egmctl` 能力摘要与校验入口复用 Rust `egm-validate`。
+
+### 兼容性说明（如实）
+
+- **行为修正（非 API breaking）**：0.11.0 会拒绝空 `bindAddresses`；0.12.0 改为合法（0 项），依赖旧报错的宿主校验/弹窗逻辑需移除；`0.0.0.0` / IPv6 / 主机名等非法项仍报错。
+- **生命周期**：空列表启动不再报错但也不监听；`start()` 返回后 `isRunning=false`、`status()==null`；宿主保存空列表时应主动 `stop()` / `destroy()` 释放既有监听与运行态。
+- **工具列表能力未弱化**：Kotlin `EgmServer.listTools()` / `Builder.listTools()` / `EgmToolInfo`、Rust `list_tools()` / `ToolInfo`、MCP `tools/list` 及元数据/分页全部保留并测试。
+- **配置/JNI 兼容**：JNI 10 符号与 JSON 字段不新增/不删除；仅空 `network.addresses` 校验结果变化。
+
+### 发布资产（0.12.0）
+
+- `EGM-0.12.0.aar`
+- `EGM-0.12.0-maven.zip`
+- `EGM-0.12.0-src.tar.gz`
+- `EGM-CHANGELOG-v0.12.0.md`
+- `EGM-SHA256SUMS-v0.12.0.txt`
+
 ## skill V5.0.0 (2026-12-30)
 
 - **同步 EGM 0.11.0 去冗余收口**：配置校验单一真源（Rust → JNI `validateConfig` / CLI `egm-validate` → Kotlin / egmctl）、企业模块可选 Cargo feature、Kotlin 企业 Builder 字段与 `auditTail` / `EgmStatus` 扩展 map 收敛为 `advancedConfigJson` + 核心字段、删除死配置 `idleTimeoutMs`/`shutdownTimeoutMs`、工具列表能力保持；`egmctl` 校验命令改为调用 Rust 唯一入口；双副本同步。

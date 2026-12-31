@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# EGM（Elegant Geek MCP Server SDK）0.11.0 纯 SDK 验收脚本。
+# EGM（Elegant Geek MCP Server SDK）0.12.0 纯 SDK 验收脚本。
 # 步骤：Rust build / test（计数基线）/ doc / fmt+clippy / package；
 # Android AAR 与本地 maven（POM、校验和、metadata、AAR 公共类收敛、.so ELF/JNI 符号）；
 # Android JVM 测试结果；纯 SDK 发布集与 SHA-256 校验单；文档 / 版本 / skill 双副本一致性。
@@ -22,19 +22,19 @@ for arg in "$@"; do
   esac
 done
 
-# ---------- 0.11.0 基线快照（2026-12-30：去冗余收口） ----------
-VERSION="0.11.0"
+# ---------- 0.12.0 基线快照（2026-12-31：空地址列表契约修正） ----------
+VERSION="0.12.0"
 SKILL_VERSION="$(sed -n 's/^  version: "\(.*\)"/\1/p' skills/egm/SKILL.md | head -1)"
 [ -n "$SKILL_VERSION" ] || { echo "ERROR: 无法从 skills/egm/SKILL.md 读取 version" >&2; exit 2; }
-BASE_AAR_SIZE=3792223
-BASE_AAR_SHA="4caef7dc0802e963d2bf524b4014b9a4fdee16c7cd17f989fc40d2cdf49f5168"
+BASE_AAR_SIZE=3796672
+BASE_AAR_SHA="a50d8114b8c5a1b50e90a26f4292b7f1b41d4f7bd3a5c7d9867db433f7373c5c"
 BASE_POM_SIZE=1088
-BASE_POM_SHA="7098e55583f8f2ffe3dc15a75e97ee5c3235d66c5d959d558dd44fe28de79bd9"
-BASE_SO_SIZE=12154144
-BASE_SO_SHA="3000905f77006316e34d7aabbc3860e4eafc3a915cabebc7868c469cf9b67f7b"
+BASE_POM_SHA="8fcac1866ca584bc82d683ff4f418d2c0c2cbdea9ee9ea97e7e53b6ee8bb0733"
+BASE_SO_SIZE=12174912
+BASE_SO_SHA="ee769c05eb1ae5265386abedab7db66087a534f29b4942c2c08e782fdd9a9359"
 BASE_TESTS_UNIT_MIN=123
 BASE_DOCTEST_MIN=3
-BASE_JVM_TESTS_MIN=64
+BASE_JVM_TESTS_MIN=66
 
 PASS=0
 FAIL=0
@@ -568,6 +568,20 @@ else
   bad "对外文档 / skill 仍含过期网络模式/旧字段/回环专用标记引用："
   echo "$REMOVED_HITS" | head -20
 fi
+
+# 0.12.0 宿主契约修正守卫：空地址列表合法（0 项、不自动回填）、保存空列表自动停止且不弹窗阻塞、UI 二级页面折叠指导。
+HOST_CONTRACT_DOCS=(README.md docs/SPEC.md docs/ANDROID.md docs/NETWORK-ACCESS.md android/egm/README.md skills/egm/SKILL.md)
+host_contract_ok=1
+for f in "${HOST_CONTRACT_DOCS[@]}"; do
+  for needle in '空列表' '二级页面' '不弹窗报错、不阻止保存' 'validateBindAddresses([])' ; do
+    if ! grep -qF "$needle" "$f"; then
+      bad "宿主契约文档 $f 缺少 0.12.0 关键口径: $needle"
+      host_contract_ok=0
+    fi
+  done
+done
+# validateBindAddresses([]) 的确切写法在部分文档中写作“空列表返回 []”，但关键行为词必须齐全。
+[ "$host_contract_ok" -eq 1 ] && ok "0.12.0 宿主契约文档口径齐全（空列表合法 / 保存空自动停止不弹窗 / UI 二级页面折叠）"
 
 if grep -q "^version = \"$VERSION\"" Cargo.toml \
   && grep -q "version = \"$VERSION\"" android/egm/build.gradle.kts \

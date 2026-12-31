@@ -1,15 +1,15 @@
 # 网络接入与访问控制（NETWORK-ACCESS）
 
-> 适用版本 0.11.0。纯 IPv4；只绑定 `network.addresses` 列出的具体 IPv4 地址（默认 `["127.0.0.1"]`，
+> 适用版本 0.12.0。纯 IPv4；只绑定 `network.addresses` 列出的具体 IPv4 地址（默认 `["127.0.0.1"]`，
 > 多选、去重保序）；强制 Bearer 鉴权。
 
 ## 1. 地址列表绑定
 
 | 项 | 说明 |
 | --- | --- |
-| 绑定范围 | 仅 `bindAddresses` 列出的具体 IPv4 地址；多选、去重、保持输入顺序。 |
+| 绑定范围 | 仅 `bindAddresses` 列出的具体 IPv4 地址；多选 / 全选 / 清空，去重、保持输入顺序；空列表 = 0 项（不监听）。 |
 | 地址默认 | `["127.0.0.1"]` 只是初始 / 未配置默认；不自动叠加地址，未列出的地址不开端口。 |
-| 非法取值 | 空列表、`0.0.0.0`、IPv6、方括号、主机名、链路本地 / 组播 / 广播及非法 IPv4 均报错。 |
+| 非法取值 | `0.0.0.0`、IPv6、方括号、主机名、链路本地 / 组播 / 广播及非法 IPv4 均报错；**空列表合法**。 |
 
 - **Kotlin**：`EgmServer.Builder.bindAddresses: MutableList<String>`（默认 `mutableListOf("127.0.0.1")`）；
   `EgmServer.bindAddresses: List<String>` 只读返回原始输入。`build()` / `start()` / `buildConfigJson()`
@@ -28,15 +28,17 @@
 - `list(): List<EgmNetworkInterface>`：按网卡分组枚举 up 接口的具体 IPv4（含 `127.0.0.1`、全局按地址去重；
   枚举异常时回退为含 `127.0.0.1` 的列表）。
 - `validateIpLiteral(raw): String`：严格 IPv4 校验与规范化；错误字段名为 `builder.bindAddresses`。
-- `validateBindAddresses(raw: List<String>): List<String>`：保存前校验，逐项校验、去重保序；空列表抛
-  `EgmException`（文案与 Builder 一致：`builder.bindAddresses 不能为空：至少需要一个具体 IPv4 地址，实际 [...]`）。
+- `validateBindAddresses(raw: List<String>): List<String>`：保存前校验，逐项校验、去重保序；**`validateBindAddresses([])` 返回 `[]`、不抛错**；
+  仅非法项抛 `EgmException`（Rust 校验入口文案，与 Builder 一致）。
 
 **宿主接入契约（SDK 不提供 UI）**：
 
-- 单一多选 IPv4 列表（宿主把 `EgmNetworks.list()` 展平）；`127.0.0.1` 与其它地址同构。
-- 清空即 0 项；SDK 不自动回填 `127.0.0.1`，默认值仅用于初始配置。
-- 宿主提供保存按钮（未保存不生效）；空列表保存必须先调用 `validateBindAddresses`，捕获 `EgmException`
-  弹窗报错并阻止保存 / 重启。SDK 不提供 UI、保存按钮或弹窗。
+- 可选地址：`EgmNetworks.list()` 提供检测到的全部 IPv4（含 `127.0.0.1` 普通项）；单一多选列表（宿主展平），支持多选 / 全选 / 清空；`127.0.0.1` 与其它地址同构。
+- 清空即真正 0 项；SDK 不自动回填 `127.0.0.1`，默认值仅用于初始配置。
+- 保存后才生效：未保存不写配置、不重启；保存按钮由宿主提供。
+- 若保存后的地址列表为空：必须自动关闭 / 停止 EGM（释放监听与运行态，`running=false` / `isRunning=false`），
+  不弹窗报错、不阻止保存；空列表 `start()` 也不监听、保持停止、不抛异常。
+- 宿主 UI 指导：网络地址选择放在二级页面折叠展示；工具栏折叠在二级页面；MCP 工具列表折叠在二级页面。
 
 ### 配置 JSON
 
@@ -44,7 +46,7 @@
 
 - `{"network":{"addresses":["127.0.0.1","192.168.1.5"]}}`：显式列表，解析时规范化、去重保序。
 - `{"network":{}}`：省略 `addresses` 时沿用默认 `["127.0.0.1"]`。
-- `{"network":{"addresses":[]}}` 或含非法项：报错。
+- `{"network":{"addresses":[]}}`：合法，表示 0 项（不监听、服务保持停止）；含非法项报错。
 - 未配置 `network` 时可由 `bind.address` 推导：`""` / `127.0.0.1` / `localhost` → `["127.0.0.1"]`，
   其他具体 IPv4 → `[该地址]`，非法项报错；非法 / 过期网络键返回明确错误并提示 `network.addresses`。
 

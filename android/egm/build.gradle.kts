@@ -54,7 +54,7 @@ publishing {
         create<MavenPublication>("release") {
             groupId = "com.elegantgeek.egm"
             artifactId = "egm"
-            version = "0.11.0"
+            version = "0.12.0"
             artifact(aarReleasePath) {
                 extension = "aar"
             }

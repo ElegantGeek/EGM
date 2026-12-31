@@ -147,8 +147,8 @@ impl EgmServerBuilder {
     }
 
     /// 设置要绑定的具体 IPv4 地址列表（多选、去重、保持顺序；默认 `["127.0.0.1"]`）。
-    /// 空列表、`0.0.0.0`、IPv6、方括号、主机名、链路本地、多播、广播均在配置/启动校验时报错；
-    /// 未列出的 IP 端口不开，不自动叠加 `127.0.0.1`。
+    /// 空列表合法：不监听、启动保持停止；`0.0.0.0`、IPv6、方括号、主机名、链路本地、多播、
+    /// 广播在配置/启动校验时报错；未列出的 IP 端口不开，不自动叠加 `127.0.0.1`。
     pub fn bind_addresses<I, S>(mut self, ips: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -417,9 +417,10 @@ impl EgmServer {
     /// 启动 HTTP 服务并返回运行句柄（端口 `0` 由系统分配并回读）。
     ///
     /// - 强制 Bearer 鉴权：`auth.enabled=false` 或 `auth.allowAnonymous=true` 直接报错，不允许匿名启动。
-    /// - 一次性绑定 `network.addresses` 列出的全部具体 IPv4 地址到统一端口（去重、空列表报错、
-    ///   不自动叠加回环；`0.0.0.0` 等非法地址明确报错）；任一地址失败即回滚已绑监听并返回带
-    ///   `ip:port` 的错误。
+    /// - 一次性绑定 `network.addresses` 列出的全部具体 IPv4 地址到统一端口（去重、不自动叠加回环；
+    ///   `0.0.0.0` 等非法地址明确报错）；任一地址失败即回滚已绑监听并返回带 `ip:port` 的错误。
+    /// - 空地址列表合法：不创建监听、不启动后台任务，返回处于停止态的运行句柄
+    ///   （`status_json()["running"] == false`、`addrs` 为空、`port == 0`）。
     /// - Host 白名单始终由实际绑定 IP 推导（防 DNS rebinding；仅当绑定含 `127.0.0.1`
     ///   时允许 `localhost`），不存在关闭白名单的特例。
     pub async fn start_http(self) -> anyhow::Result<RunningServer> {
@@ -441,7 +442,19 @@ impl EgmServer {
             None::<()>
         };
         let ips = self.config.resolve_listen_ips()?;
+        if ips.is_empty() {
+            // 空列表合法：不监听、保持停止，不分配端口也不启动后台任务。
+            self.handler.set_actual_addrs(Vec::new());
+            return Ok(RunningServer {
+                handler: self.handler.clone(),
+                token: self.token.clone(),
+                shutdown_tx: None,
+                tasks: Vec::new(),
+                notify_task: None,
+            });
+        }
         let bound = bind_http_listeners(&ips, self.config.bind_port, 5).await?;
+        self.handler.set_active(true);
 
         let mut addrs: Vec<SocketAddrV4> = Vec::with_capacity(bound.listeners.len());
         for (ip, listener) in &bound.listeners {
@@ -839,6 +852,7 @@ impl RunningServer {
         if let Some(task) = self.notify_task.take() {
             task.abort();
         }
+        self.handler.set_active(false);
         self.handler.shutdown();
         for task in self.tasks.drain(..) {
             let _ = task.await;
@@ -859,6 +873,7 @@ impl RunningServer {
         if let Some(task) = notify_task {
             task.abort();
         }
+        handler.set_active(false);
         handler.shutdown();
         for task in tasks.drain(..) {
             let _ = task.await;
@@ -951,8 +966,9 @@ mod tests {
             assert!(b.config.resolve_listen_ips().is_err(), "应拒绝 {bad}");
         }
         let b = EgmServerBuilder::new("t", "0.9.0", "d").bind_addresses(Vec::<String>::new());
-        let err = b.config.resolve_listen_ips().unwrap_err().to_string();
-        assert!(err.contains("empty"), "err={err}");
+        assert!(b.config.resolve_listen_ips().unwrap().is_empty());
+        assert!(b.config.validate().is_ok());
+        assert!(b.build().status_json()["running"] == false);
     }
 
     /// 最小 HTTP/1.1 POST 探针（仅测试用）：返回完整响应文本。
@@ -1290,14 +1306,20 @@ mod tests {
         let err = server.start_http().await.err().expect("应拒绝 0.0.0.0");
         assert!(err.to_string().contains("0.0.0.0"), "err={err}");
 
-        // 空列表报错，不退化为仅回环。
+        // 空列表合法：不监听、保持停止、不报错、不退化为仅回环。
         let server = EgmServerBuilder::new("t", "0.9.0", "d")
             .bearer_token("t")
             .bind_addresses(Vec::<String>::new())
             .build();
-        let err = server.start_http().await.err().expect("空列表应报错");
-        assert!(err.to_string().contains("addresses"), "err={err}");
-        assert!(err.to_string().contains("empty"), "err={err}");
+        let mut stopped = server.start_http().await.expect("空列表启动不应报错");
+        let status = stopped.status_json();
+        assert_eq!(status["status"], "stopped");
+        assert_eq!(status["running"], false);
+        assert_eq!(status["addrs"], serde_json::json!([]));
+        assert_eq!(status["port"], 0);
+        assert_eq!(stopped.port(), 0);
+        assert!(stopped.addrs().is_empty());
+        stopped.shutdown().await;
 
         let server = EgmServerBuilder::new("t", "0.9.0", "d")
             .bearer_token("t")

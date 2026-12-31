@@ -47,7 +47,7 @@ let reg = ToolRegistration::new(
 .with_output_schema(serde_json::json!({ "type": "object" }))
 .with_meta(serde_json::json!({ "egm/taskSupport": "optional" }));
 
-let mut builder = EgmServerBuilder::new("egm-embed", "0.11.0", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.12.0", "embedded server")
     .bind_addr("127.0.0.1:0") // 兼容推导为 ["127.0.0.1"]
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
@@ -62,7 +62,7 @@ let _server = builder.build();
   `.page_size` / `.tasks` / `.rate_limit` / `.audit` / `.jwt` / `.tls` /
   `.logging_enabled` / `.elicitation_enabled` / `.principals` / `.oauth_protected_resource` / `.access` /
   `.list_tools()` / `.build()`。
-- 默认网络为 `["127.0.0.1"]`；只绑列出的具体 IPv4（去重、保序、空列表 / 非法项报错）。
+- 默认网络为 `["127.0.0.1"]`；只绑列出的具体 IPv4（去重、保序、非法项报错）；空列表合法：不监听、启动保持停止（`status_json()["running"] == false`）。
 - 工具列表：`EgmServer::list_tools()` / `EgmServerBuilder::list_tools()` / `SharedRegistry::list_tools()`
   返回按名称排序的 `ToolInfo`（不含回调；含 `meta` / `has_context`）。
 - 服务器：`EgmServer`（`handler` / `registry` / `status_json` / `metrics_json` / `audit_tail` /
@@ -86,5 +86,5 @@ let _server = builder.build();
 
 ## 版本与许可证
 
-- 版本 `0.11.0`；许可证 Apache-2.0。
+- 版本 `0.12.0`；许可证 Apache-2.0。
 - 测试与验收以 `bash scripts/verify.sh` 实测为准。

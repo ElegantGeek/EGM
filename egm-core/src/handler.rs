@@ -194,6 +194,8 @@ pub struct EgmHandler {
     task_gate: Arc<ConcurrencyGate>,
     /// 审计/状态用的可选服务端运行时信息（tls 等）。
     tls_enabled: AtomicBool,
+    /// 是否已实际启动监听（空绑定地址列表启动时保持 false）。
+    active: AtomicBool,
     rbac_enabled: bool,
 }
 
@@ -211,6 +213,7 @@ impl EgmHandler {
         let task_gate = Arc::new(ConcurrencyGate::new(config.session.max_concurrent));
         Self {
             tls_enabled: AtomicBool::new(config.tls.enabled),
+            active: AtomicBool::new(false),
             config,
             registry,
             gate,
@@ -253,6 +256,11 @@ impl EgmHandler {
         self.tls_enabled.store(enabled, Ordering::Relaxed);
     }
 
+    /// 标记监听是否实际启动（由 server 启动/关闭路径写入，用于 status 展示）。
+    pub fn set_active(&self, active: bool) {
+        self.active.store(active, Ordering::Release);
+    }
+
     /// 关闭任务管理器（取消所有在途任务）。
     pub fn shutdown(&self) {
         #[cfg(feature = "tasks")]
@@ -265,6 +273,7 @@ impl EgmHandler {
     /// IPv4 便利字段）、`port` 与 `path`；不输出网络模式，绝不出现 `0.0.0.0`。
     /// 0.10.0 追加：`scheme`、`pagination`、`tasks`、`audit`、`metrics`、`security`、`capabilities` 扩展。
     pub fn status_json(&self) -> Value {
+        let active = self.active.load(Ordering::Acquire);
         let addrs = self
             .actual_addrs
             .lock()
@@ -282,10 +291,14 @@ impl EgmHandler {
                     .map(|ip| ip.to_string())
             })
             .unwrap_or_else(|| "127.0.0.1".to_string());
-        let (mut host, port) = addrs
-            .first()
-            .map(|a| (a.ip().to_string(), a.port()))
-            .unwrap_or((fallback_host, self.config.bind_port));
+        let (mut host, port) = if active {
+            addrs
+                .first()
+                .map(|a| (a.ip().to_string(), a.port()))
+                .unwrap_or((fallback_host, self.config.bind_port))
+        } else {
+            (String::new(), 0)
+        };
         if host
             .parse::<std::net::Ipv4Addr>()
             .map(|ip| ip.is_unspecified())
@@ -293,7 +306,9 @@ impl EgmHandler {
         {
             host = "127.0.0.1".to_string();
         }
-        let addr_list: Vec<String> = if addrs.is_empty() {
+        let addr_list: Vec<String> = if !active {
+            Vec::new()
+        } else if addrs.is_empty() {
             match host.parse::<std::net::Ipv4Addr>() {
                 Ok(ip) if !ip.is_unspecified() => vec![host::format_socket(ip, port)],
                 _ => Vec::new(),
@@ -307,8 +322,8 @@ impl EgmHandler {
         let tools = self.registry.tool_names();
         let tls_on = self.tls_enabled.load(Ordering::Relaxed) && self.config.tls.enabled;
         let mut status = json!({
-            "status": "running",
-            "running": true,
+            "status": if active { "running" } else { "stopped" },
+            "running": active,
             "name": self.config.name,
             "version": self.config.version,
             "transport": self.config.transport.as_str(),
@@ -321,7 +336,7 @@ impl EgmHandler {
             "toolCount": tools.len(),
             "concurrentRequests": self.gate.in_flight(),
             "maxConcurrent": self.gate.max(),
-            "uptimeMs": self.started_at.elapsed().as_millis() as u64,
+            "uptimeMs": if active { self.started_at.elapsed().as_millis() as u64 } else { 0 },
             "capabilities": {
                 "tools": true,
                 "resources": true,

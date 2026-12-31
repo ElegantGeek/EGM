@@ -353,11 +353,10 @@ const BAD_CONFIGS: &[&str] = &[
     r#"{"oauth":{"protectedResource":{},"authorizationServers":["https://as.example/"]}}"#,
     // OAuth：授权服务器列表为空
     r#"{"oauth":{"protectedResource":{"resource":"https://api.example/"},"authorizationServers":[]}}"#,
-    // network.addresses：0.0.0.0 / IPv6 / 主机名 / 空列表
+    // network.addresses：0.0.0.0 / IPv6 / 主机名（空列表在 0.12.0 起合法，见 GOOD_CONFIGS）
     r#"{"network":{"addresses":["0.0.0.0"]}}"#,
     r#"{"network":{"addresses":["::1"]}}"#,
     r#"{"network":{"addresses":["example.com"]}}"#,
-    r#"{"network":{"addresses":[]}}"#,
     // principals（auth.principals）：重名 / 缺 token / scopes 非数组
     r#"{"auth":{"principals":[{"name":"a","token":"t1"},{"name":"a","token":"t2"}]}}"#,
     r#"{"auth":{"principals":[{"name":"a"}]}}"#,
@@ -371,6 +370,8 @@ const GOOD_CONFIGS: &[&str] = &[
     r#"{"rateLimit":{"enabled":true,"requestsPerSecond":10,"burst":20}}"#,
     r#"{"audit":{"enabled":true,"capacity":1000}}"#,
     r#"{"auth":{"principals":[{"name":"a","token":"t1","scopes":["read"]}]}}"#,
+    // 0.12.0：空 bindAddresses 合法（不监听，服务保持停止）。
+    r#"{"network":{"addresses":[]}}"#,
 ];
 
 #[test]

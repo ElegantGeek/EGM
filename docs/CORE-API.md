@@ -1,6 +1,6 @@
 # egm-core 公共 API 参考
 
-> 包名 `egm-core`（crate 名 `egm_core`），版本 `0.11.0`，许可证 Apache-2.0。
+> 包名 `egm-core`（crate 名 `egm_core`），版本 `0.12.0`，许可证 Apache-2.0。
 > 网络口径：纯 IPv4，只绑定 `NetworkConfig.addresses` 列出的具体 IPv4（默认 `["127.0.0.1"]`）。
 
 ## 1. 定位与边界
@@ -38,7 +38,7 @@ let reg = ToolRegistration::new(
 .with_output_schema(serde_json::json!({ "type": "object" }))
 .with_meta(serde_json::json!({ "egm/taskSupport": "optional" }));
 
-let mut builder = EgmServerBuilder::new("egm-embed", "0.11.0", "embedded server")
+let mut builder = EgmServerBuilder::new("egm-embed", "0.12.0", "embedded server")
     .bind_addr("127.0.0.1:0")
     .bearer_token("egm_local_token");
 builder.register_tool(reg)?;
@@ -91,7 +91,7 @@ let _server = builder.build();
 | `.bearer_token(token)` | 设置静态 Bearer token；强制 Bearer，不允许匿名。 |
 | `.instructions(text)` | 设置服务说明。 |
 | `.network(NetworkConfig)` | 显式设置网络配置（只设 `addresses` 具体 IPv4 列表）。 |
-| `.bind_addresses(ips)` | 绑定一组具体 IPv4（多选、去重保序）；空列表 / 非法项在启动前报错。 |
+| `.bind_addresses(ips)` | 绑定一组具体 IPv4（多选 / 全选 / 清空，去重保序）；空列表合法（不监听、启动保持停止、不报错）；非法项报错。 |
 | `.from_config_json(json)` | 从配置 JSON 构造；非法配置返回 `Err`。 |
 | `.register_tool(reg)` | 登记工具；重名 / 非法名 / meta 非 JSON 对象返回 `Err`。 |
 | `.register_resource(reg)` / `.register_template(reg)` / `.register_prompt(reg)` / `.register_completion(reg)` | 登记资源 / 模板 / 提示 / 补全。 |
@@ -185,13 +185,13 @@ JSON-RPC `-32603` `max_concurrent_reached`，任务结束 / 取消 / 失败 / �
 ## 9. 网络与配置类型
 
 - `NetworkConfig { addresses: Vec<String> }`；默认 `["127.0.0.1"]`。只绑定列出的具体 IPv4；
-  空列表与非法项在启动前报错。
+  空列表合法并解析为空监听集合（启动不监听、保持停止、`status_json()["running"] == false`）；非法项报错。
 - `validate_bind_address(raw) -> Result<Ipv4Addr>`：严格 IPv4 校验；拒绝 IPv6、方括号、主机名、
   `0.0.0.0`、链路本地、组播、广播。
-- `normalize_bind_addresses<S: AsRef<str>>(raw: &[S]) -> Result<Vec<String>>`：逐项校验、去重保序；空列表报错。
-- `EgmConfig::from_json_str`：网络唯一键为 `network.addresses`；非法配置（空数组、`0.0.0.0`、
-  旧网络键或 `bind.address=0.0.0.0`）返回明确错误；`{"network":{}}` 用默认；未配置 `network` 时可由
-  `bind.address` 推导地址列表。
+- `normalize_bind_addresses<S: AsRef<str>>(raw: &[S]) -> Result<Vec<String>>`：逐项校验、去重保序；空列表合法并返回 `[]`。
+- `EgmConfig::from_json_str`：网络唯一键为 `network.addresses`；非法配置（`0.0.0.0`、旧网络键或
+  `bind.address=0.0.0.0`）返回明确错误；`network.addresses=[]` 合法（0 项，不监听）；`{"network":{}}` 用默认；
+  未配置 `network` 时可由 `bind.address` 推导地址列表。
 - **严格校验（0.11.0 单一真源）**：根必须为 JSON 对象；`bind.port` 必须是 0..=65535 整数；`bind.path`
   非空且以 `/` 开头；`session.maxConcurrent` 正整数；`pagination.pageSize` 非负整数；布尔/字符串数组/数值
   类型非法均报错；`auth.jwt` 必须为对象；`auth.principals` 必须为数组、条目 `scopes` 全为字符串；主体

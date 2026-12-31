@@ -32,7 +32,7 @@ impl Transport {
 
 /// 网络接入配置：只绑定一组具体 IPv4 地址（去重、保持顺序；默认 `["127.0.0.1"]`）。
 ///
-/// 不存在通配 / `0.0.0.0` 监听模式；未列出的地址端口不开，空列表非法。
+/// 不存在通配 / `0.0.0.0` 监听模式；未列出的地址端口不开；空列表合法，表示不监听（服务保持停止）。
 #[derive(Debug, Clone)]
 pub struct NetworkConfig {
     /// 要绑定的具体 IPv4 字面量（不含方括号）；默认 `["127.0.0.1"]`。
@@ -95,7 +95,7 @@ pub fn validate_bind_address(raw: &str) -> anyhow::Result<std::net::Ipv4Addr> {
     Ok(ip)
 }
 
-/// 校验并规范化地址列表：逐项校验、去重并保持首次出现顺序；空列表报错。
+/// 校验并规范化地址列表：逐项校验、去重并保持首次出现顺序；空列表合法，原样返回空列表。
 pub fn normalize_bind_addresses<S: AsRef<str>>(raw: &[S]) -> anyhow::Result<Vec<String>> {
     let mut out: Vec<String> = Vec::with_capacity(raw.len());
     for item in raw {
@@ -103,11 +103,6 @@ pub fn normalize_bind_addresses<S: AsRef<str>>(raw: &[S]) -> anyhow::Result<Vec<
         if !out.contains(&ip) {
             out.push(ip);
         }
-    }
-    if out.is_empty() {
-        anyhow::bail!(
-            "network.addresses must not be empty: at least one concrete IPv4 address is required (default [\"127.0.0.1\"])"
-        );
     }
     Ok(out)
 }
@@ -851,7 +846,7 @@ impl EgmConfig {
     /// 解析本次启动实际要绑定的具体 IPv4 列表（逐项校验、去重、保持顺序）。
     ///
     /// 只绑定列出的具体 IPv4 地址，**不自动叠加 `127.0.0.1`**；
-    /// 空列表、`0.0.0.0` 或其它非法 IP 直接报错（启动前校验）。
+    /// 空列表合法并返回空集合（表示不监听、服务保持停止）；`0.0.0.0` 或其它非法 IP 报错。
     pub fn resolve_listen_ips(&self) -> anyhow::Result<Vec<std::net::Ipv4Addr>> {
         use std::net::Ipv4Addr;
         let normalized = normalize_bind_addresses(&self.network.addresses)?;
@@ -1163,19 +1158,17 @@ mod tests {
             .to_string();
         assert!(err.contains("0.0.0.0"), "err={err}");
 
-        // 空地址列表非法。
-        let err = EgmConfig::from_json_str(r#"{"network":{"addresses":[]}}"#)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("addresses"), "err={err}");
-        assert!(err.contains("empty"), "err={err}");
+        // 空地址列表合法：表示不监听（服务保持停止）。
+        let cfg = EgmConfig::from_json_str(r#"{"network":{"addresses":[]}}"#).unwrap();
+        assert!(cfg.network.addresses.is_empty());
+        assert!(cfg.resolve_listen_ips().unwrap().is_empty());
 
-        // 手工构造空地址列表在解析监听地址时同样被拒绝。
+        // 手工构造空地址列表同样可解析为空监听集合。
         let mut cfg = EgmConfig::default();
         cfg.network = NetworkConfig {
             addresses: Vec::new(),
         };
-        assert!(cfg.resolve_listen_ips().is_err());
+        assert!(cfg.resolve_listen_ips().unwrap().is_empty());
     }
 
     #[test]
@@ -1264,5 +1257,9 @@ mod tests {
             serde_json::json!(["127.0.0.1"])
         );
         assert!(validate_config_summary(r#"{"bind":{"port":70000}}"#).is_err());
+
+        let empty = validate_config_summary(r#"{"network":{"addresses":[]}}"#).unwrap();
+        assert_eq!(empty["valid"], serde_json::json!(true));
+        assert_eq!(empty["network"]["addresses"], serde_json::json!([]));
     }
 }

@@ -199,16 +199,15 @@ class RegistryReflectionTest {
     }
 
     @Test
-    fun bindAddressesRejectsInvalidIpsAndEmptyList() {
+    fun bindAddressesRejectsInvalidIpsAndAllowsEmptyList() {
         for (bad in listOf("0.0.0.0", "::1", "[::1]", "2001:db8::1", "localhost", "169.254.1.1", "224.0.0.1", "255.255.255.255", "not-an-ip")) {
             assertThrows("应拒绝 $bad", EgmException::class.java) {
                 EgmServer.Builder().apply { bindAddresses = mutableListOf(bad) }.build()
             }
         }
-        val emptyErr = assertThrows(EgmException::class.java) {
-            EgmServer.Builder().apply { bindAddresses = mutableListOf() }.build()
-        }
-        assertTrue("空列表报错信息不清: ${emptyErr.message}", emptyErr.message?.contains("must not be empty") == true)
+        // 0.12.0：空列表合法（真正 0 项），build 不报错且不自动回填。
+        val emptyServer = EgmServer.Builder().apply { bindAddresses = mutableListOf() }.build()
+        assertEquals(emptyList<String>(), emptyServer.bindAddresses)
     }
 
     @Test

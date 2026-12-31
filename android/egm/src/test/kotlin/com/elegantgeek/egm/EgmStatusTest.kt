@@ -10,7 +10,7 @@ class EgmStatusTest {
 
     @Test
     fun runningStatusParsesCoreFields() {
-        val raw = """{"status":"running","running":true,"name":"t","version":"0.11.0","transport":"streamable-http","addr":"127.0.0.1","port":39293,"addrs":["127.0.0.1:39293","192.168.1.5:39293"],"path":"/mcp","tools":["echo"],"concurrentRequests":0}"""
+        val raw = """{"status":"running","running":true,"name":"t","version":"0.12.0","transport":"streamable-http","addr":"127.0.0.1","port":39293,"addrs":["127.0.0.1:39293","192.168.1.5:39293"],"path":"/mcp","tools":["echo"],"concurrentRequests":0}"""
         val st = EgmStatus.fromJson(raw)
         assertTrue(st.running)
         assertEquals("127.0.0.1", st.addr)

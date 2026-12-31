@@ -52,7 +52,8 @@ data class EgmNetworkInterface(
  * - 唯一地址枚举入口为 [list]：返回全部可选 IPv4 地址（含本机 `127.0.0.1` 选项，按地址去重、不重复）；
  *   `127.0.0.1` 只是普通可选项，没有任何回环专用字段、开关或入口，也不在别处隐式追加回环地址。
  * - SDK 只提供「可选 IPv4 列表 + 选中地址校验/绑定」；宿主自行把 [list] 展平成单一多选列表，
- *   并由宿主实现全选 / 清空等列表操作（SDK 无 UI，也不提供单独的 `127.0.0.1` 回环开关或专用 API）。
+ *   并由宿主实现全选 / 清空等列表操作；网络地址选择 UI 按宿主契约放在二级页面折叠展示
+ *   （SDK 无 UI，也不提供单独的 `127.0.0.1` 回环开关或专用 API）。
  * - 枚举基于 [NetworkInterface]，不发起任何 DNS 查询。
  * - 仅枚举 IPv4 地址；跳过未启用、未指定、链路本地、组播、广播地址；保留 `127.0.0.1`
  *   以及 Wi-Fi / 热点 / 蜂窝 / VPN / EasyTier 等 tun 虚拟接口上的 IPv4 地址。
@@ -133,10 +134,10 @@ object EgmNetworks {
      * 保存前校验一组待绑定的 IPv4 地址（委托 native `validateConfig` 的唯一规则源）。
      *
      * 规则：逐项具体 IPv4 字面量（拒绝 `0.0.0.0`、IPv6、方括号、主机名、链路本地、组播、广播），
-     * 结果去重并保持输入顺序；空列表失败。
+     * 结果去重并保持输入顺序；空列表合法并原样返回 `[]`（清空 = 真正 0 项，不自动回填）。
      *
-     * @throws EgmException 空列表或任一项非法。
-     * @return 规范化后的 IPv4 字面量列表（去重、保序）。
+     * @throws EgmException 任一项非法。
+     * @return 规范化后的 IPv4 字面量列表（去重、保序；无地址时为空列表）。
      */
     fun validateBindAddresses(raw: List<String>): List<String> {
         val addresses = JSONArray()

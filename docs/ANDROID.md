@@ -1,6 +1,6 @@
 # Android 层（Kotlin AAR）说明
 
-> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.11.0`。SDK 为纯 SDK：
+> 包 `com.elegantgeek.egm`，AAR 坐标 `com.elegantgeek.egm:egm:0.12.0`。SDK 为纯 SDK：
 > **无任何 UI / Compose 组件**，启停与地址选择界面由宿主自行实现。
 
 ## 1. 基线要求
@@ -13,12 +13,12 @@
 
 ```kotlin
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.11.0")
+    implementation("com.elegantgeek.egm:egm:0.12.0")
 }
 
 // 或直接引用本地 AAR
 dependencies {
-    implementation(files("libs/egm-0.11.0.aar"))
+    implementation(files("libs/egm-0.12.0.aar"))
 }
 ```
 
@@ -69,7 +69,7 @@ val toolsAfterBuild = server.listTools() // 同样可在未启动时读取
 并实现 `AutoCloseable`（`close()` 等价 `stop()`）。
 
 - `validate()`：经 JNI `validateConfig` 调用 Rust schema + validate 唯一校验入口，非法抛 `EgmException`。
-- `start()`：启动前重新执行 native 唯一校验；扫描工具 / 资源 / 提示、创建 native 实例、登记并启动监听；重复调用不重复启动；创建或启动失败统一包装 `EgmException` 并清理句柄。
+- `start()`：启动前重新执行 native 唯一校验；扫描工具 / 资源 / 提示、创建 native 实例、登记并启动监听；重复调用不重复启动；创建或启动失败统一包装 `EgmException` 并清理句柄。若 `bindAddresses` 为空（合法）：不监听、保持停止（`isRunning=false`、`status()=null`、`port=null`），不抛异常、不自动回填 `127.0.0.1`。
 - `stop()`：停止服务；销毁 native 句柄并清零 handle，stop 后可重新 `start()`，不泄漏旧句柄。
 - `destroy()`：释放端口 / native 句柄；线程安全、幂等。
 - `status()`：最近一次状态快照；未启动为 null。
@@ -83,10 +83,10 @@ val toolsAfterBuild = server.listTools() // 同样可在未启动时读取
 | 属性 | 说明 |
 | --- | --- |
 | `name` | MCP 实现名称（`serverInfo.name`），默认 `egm-android`。 |
-| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.11.0`。 |
+| `version` | MCP 实现版本（`serverInfo.version`），默认 `0.12.0`。 |
 | `instructions` | 发给客户端的使用说明，可空。 |
 | `token` | 静态 Bearer token；留空则启动时自动生成 `egm_` + Base64Url(32B)。强制 Bearer。 |
-| `bindAddresses` | 待绑定的具体 IPv4 地址列表（`MutableList<String>`），默认 `mutableListOf("127.0.0.1")`；规则由 native 校验。 |
+| `bindAddresses` | 待绑定的具体 IPv4 地址列表（`MutableList<String>`，多选 / 全选 / 清空），默认 `mutableListOf("127.0.0.1")`；空列表合法 = 0 项（不监听、`start()` 保持停止）；规则由 native 校验。 |
 | `port` | 绑定端口；`0` = 系统分配空闲端口（实际端口回读 `EgmServer.port`）。 |
 | `path` | MCP 端点路径，默认 `/mcp`。 |
 | `maxConcurrent` | 在途并发请求上限，默认 `16`。 |
@@ -136,14 +136,15 @@ advancedConfigJson = """
 - `EgmNetworks.list()`：按网卡分组枚举 up 接口的具体 IPv4（含 `127.0.0.1`、全局去重；异常回退含 `127.0.0.1`）。
 - `EgmNetworks.validateIpLiteral(raw)`：调用 native `validateConfig` 校验并规范化 IPv4 字面量（规则单一真源）。
 - `EgmNetworks.validateBindAddresses(raw: List<String>): List<String>`：调用 native `validateConfig` 校验/去重保序；
-  空列表或非法项抛 `EgmException`（消息来自 Rust 校验入口，与 Builder 完全一致）。
+  `validateBindAddresses([])` 返回 `[]`（不抛错）；仅非法项抛 `EgmException`（消息来自 Rust 校验入口，与 Builder 完全一致）。
 
 **宿主接入契约（SDK 不提供 UI）**：
 
-- 地址选择为单一多选 IPv4 列表；`127.0.0.1` 与其它地址同构。
-- `bindAddresses` 默认 `["127.0.0.1"]` 只用于初始配置；清空 = 0 项（真正的空列表），SDK 不自动回填。
-- 宿主应提供保存按钮（未保存不生效）；空列表保存前调用 `validateBindAddresses`，捕获 `EgmException`
-  弹窗报错并阻止保存 / 重启。SDK 不提供 UI / 保存按钮 / 弹窗。
+- 可选地址：`EgmNetworks.list()` 提供检测到的全部 IPv4（含 `127.0.0.1` 普通项）；单一多选列表，支持多选 / 全选 / 清空；`127.0.0.1` 与其它地址同构。
+- `bindAddresses` 默认 `["127.0.0.1"]` 只用于初始配置；清空 = 真正 0 项，SDK 不自动回填。
+- 保存后才生效：宿主提供保存按钮（未保存不写配置、不重启）。
+- 若保存后的地址列表为空：必须自动关闭 / 停止 EGM（`stop()` / `destroy()` 释放监听与运行态，`isRunning=false`、`status()=null`），**不弹窗报错、不阻止保存**；空列表 `start()` 也不监听、保持停止、不抛异常。
+- 宿主 UI 指导（SDK 无 UI，宿主必须遵守）：网络地址选择放在二级页面折叠展示；工具栏折叠在二级页面；MCP 工具列表折叠在二级页面。
 
 ### 极简 AI 接入提示词：`EgmClientPrompt`
 

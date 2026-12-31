@@ -54,10 +54,12 @@ TEST_FILES = (
     "egm-core/tests/features_e2e.rs",
 )
 
-# 0.11.0 能力摘要（供 info 输出；事实以源码为准）
+# 0.12.0 能力摘要（供 info 输出；事实以源码为准）
 CAPABILITIES = (
     "config-single-source",
     "validate-config-native",
+    "empty-bind-addresses-allowed",
+    "empty-list-stays-stopped",
     "optional-enterprise-features",
     "advanced-config-json",
     "pagination",
@@ -406,7 +408,7 @@ def build_parser():
 
     sp = sub.add_parser("validate-addresses", help="校验/规范化 bindAddresses 列表")
     add_repo(sp)
-    sp.add_argument("addresses", nargs="*", help="具体 IPv4 列表；空列表会报错")
+    sp.add_argument("addresses", nargs="*", help="具体 IPv4 列表；空列表合法并返回 []（不监听、不报错）")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_validate_addresses)
 

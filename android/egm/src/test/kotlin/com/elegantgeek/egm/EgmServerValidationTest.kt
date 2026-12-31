@@ -40,11 +40,46 @@ class EgmServerValidationTest {
 
     @Test
     fun startRejectsInvalidBindAddressesAndConcurrency() {
-        assertStartRejected({ bindAddresses = mutableListOf() }, "addresses")
         assertStartRejected({ bindAddresses = mutableListOf("0.0.0.0") }, "0.0.0.0")
         assertStartRejected({ bindAddresses = mutableListOf("::1") }, "IPv4")
         assertStartRejected({ bindAddresses = mutableListOf("localhost") }, "IPv4")
         assertStartRejected({ maxConcurrent = 0 }, "maxConcurrent")
+    }
+
+    @Test
+    fun emptyBindAddressesValidateAndStartStaysStoppedWithoutError() {
+        val builder = EgmServer.Builder().apply {
+            token = "test-token"
+            bindAddresses = mutableListOf()
+        }
+        // validate / build 合法（空列表 = 0 项，不自动回填）。
+        builder.validate()
+        val server = builder.build()
+        assertEquals(emptyList<String>(), server.bindAddresses)
+        // 空列表 start 不监听、不抛异常、保持停止。
+        server.start()
+        assertFalse("空 bindAddresses 启动后必须保持停止", server.isRunning)
+        assertEquals(null, server.status())
+        assertEquals(null, server.port)
+        assertEquals(null, server.addr)
+        assertEquals(null, server.addrs)
+        // 停止态调用 stop/destroy 幂等安全；工具列表仍可读取。
+        server.stop()
+        server.destroy()
+        assertFalse(server.isRunning)
+    }
+
+    @Test
+    fun advancedConfigEmptyAddressesAlsoStaysStopped() {
+        val builder = EgmServer.Builder().apply {
+            token = "test-token"
+            advancedConfigJson = """{"network":{"addresses":[]}}"""
+        }
+        val server = builder.build()
+        server.start()
+        assertFalse("advancedConfigJson 覆盖为空地址列表也必须保持停止", server.isRunning)
+        assertEquals(null, server.status())
+        server.destroy()
     }
 
     @Test
