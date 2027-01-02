@@ -5,7 +5,8 @@ package com.elegantgeek.egm
  *
  * 方法会被 [EgmServer.Builder.addTool] 传入的持有类反射扫描，描述 JSON 经 JNI 注册进 egm-core。
  *
- * @property name 工具名；留空则取方法名。需在同一服务器内唯一，建议 `domain_action` 形式。
+ * @property name 工具名；留空则取方法名。需在同一服务器内唯一；规则由 native 单点校验：
+ *   长度 1–64，字符仅 `[A-Za-z0-9_.-]`，首字符须为 ASCII 字母或数字（允许 `domain.action`、`a-b.c` 等）。
  * @property title 人类可读标题（可空）。
  * @property description 工具说明，写入 tools/list 的 description。
  * @property readOnly 只读提示（annotations.readOnlyHint）。

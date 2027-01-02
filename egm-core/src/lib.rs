@@ -77,6 +77,6 @@ pub use host::{AccessPolicy, AccessPolicyConfig, ConcurrencyGate, PolicyDeny, To
 pub use registry::{
     CompletionRegistration, PromptRegistration, RegistryChange, ResourceRegistration,
     ResourceTemplateRegistration, SharedRegistry, ToolEntry, ToolFuture, ToolHandler, ToolInfo,
-    ToolRegistration,
+    ToolRegistration, ToolUpsertOutcome,
 };
 pub use server::{EgmServer, EgmServerBuilder, RunningServer};

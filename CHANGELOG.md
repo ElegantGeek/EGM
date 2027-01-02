@@ -3,6 +3,57 @@
 本文件记录 EGM（Elegant Geek MCP Server SDK）各版本的变更。版本号遵循语义化版本（SemVer）；
 许可证 Apache-2.0。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## skill V5.2.0 (2027-01-02)
+
+- **同步 EGM 0.13.0 动态工具重构**：`EgmDynamicTool` / `EgmToolHandler`、`upsertTool` / `unregisterTool` / `setToolEnabled`、`EgmToolInfo.enabled`、`EgmStatus.disabledTools`、运行中 `listTools()` 读 native / `status()` 实时刷新、工具名 `[A-Za-z0-9_.-]`、`tool_disabled` 错误结果、动态工具不持久化；补充 0.12.0 review 遗留修复口径（运行中保存空地址自动停服与严格清理、严格配置类型、空地址跳过 TLS、Kotlin 区分预期停止与 native 异常、JNI stopped 态、active 回滚）；`egmctl` 能力摘要与新测试文件；双副本同步。
+
+## 0.13.0 (2027-01-02)
+
+> **0.13.0 动态工具重构**：在既有 rmcp/axum 薄适配边界内为工具注册表增加运行期动态能力与工具级 enabled 开关，
+> 并一并修复 0.12.0 只读 review 遗留项；保留 0.12.0 宿主契约与工具列表 API 不弱化；不碰 Hub/UI/EGK，
+> 不新增 Hub 路由、打包格式或业务工具代码。
+
+### Added
+
+- **动态工具注册表（Rust `SharedRegistry`）**：`ToolInfo.enabled`（恒序列化）、条目级 enabled 状态；
+  新增 `upsert_tool` / `unregister_tool` / `set_tool_enabled` / `tool_enabled` / `list_enabled_tools`；
+  `ToolUpsertOutcome::{Inserted,Replaced}`；`register_tool` 保持静态严格重名拒绝。
+- **工具名与描述符校验**：名称放宽为长度 1–64、字符 `[A-Za-z0-9_.-]`、首字符 ASCII 字母或数字（支持 `com.example.echo` / `a-b.c`；拒绝空、空格、`/`、`:`、`.`/`-` 开头、65 长度）；`input_schema` 必须是对象，`output_schema`/`annotations`/`meta` 非 null 时必须为对象；校验失败不修改原条目、不广播。
+- **动态语义与协议行为**：`upsert_tool` 同名替换保留旧 enabled 并替换 handler；`tools/list` 过滤禁用工具后按启用集合分页；禁用工具 `tools/call` 返回原生错误结果 `tool_disabled: <name>`（在任务物化之前拦截，不创建任务）；有效变更（插入/替换/启用/禁用/卸载）广播 `notifications/tools/list_changed`，同值 toggle / 无效卸载不广播；已准入在途调用始终使用进入时 handler 快照；`list_tools()` 返回宿主视图（含禁用项），`list_enabled_tools()` 返回启用集合；`status_json()` 的 `tools`/`toolCount` 为启用口径，新增 `disabledTools`/`registeredToolCount`。
+- **RunningServer 入口**：`RunningServer::registry()` / `upsert_tool()` / `unregister_tool()` / `set_tool_enabled()`；`EgmServer::list_enabled_tools()`。
+- **JNI（总 14 个导出）**：新增 `upsertTool` / `unregisterTool` / `setToolEnabled` / `listTools`；动态 handler 使用独立 `GlobalRef`（不持 `Instance` 锁回调，异常转错误结果）；`listTools` 返回 `ToolInfo` JSON 数组（snake_case，含 enabled）；未运行/空地址 stopped 统一报未运行。
+- **Kotlin SDK（0.13.0）**：`fun interface EgmToolHandler { fun call(argumentsJson: String): String }`；`EgmDynamicTool(name, description, inputSchemaJson, handler, title?, outputSchemaJson?, annotationsJson?, metaJson?)`（Kotlin 只组装 descriptor JSON 并检查可选字段为 JSON 对象，语义由 native 校验）；`EgmToolInfo.enabled: Boolean = true`；`EgmStatus.disabledTools: List<String> = emptyList()`；`EgmServer.upsertTool/unregisterTool/setToolEnabled`（未运行抛 `EgmException`）；运行中 `listTools()` 读 native 注册表、`status()` 实时刷新；动态工具不持久化（stop/start 后需重新注册）；`Builder.version` 默认 `0.13.0`；AAR consumer 规则保留新公共类型与 handler `call`。
+- **测试**：Rust 注册表/协议级 `egm-core/tests/dynamic_tools.rs`（HTTP + Bearer + 动态生命周期、禁用/恢复、替换、卸载、分页仅启用集合、在途快照、状态字段、空地址跳过 TLS、禁用工具不创建任务）；Kotlin `EgmDynamicToolTest` / `DynamicToolSmokeTest`（JNI + HTTP 全生命周期与异常/在途/重启静态恢复）及运行中保存空地址自动停服测试；配置严格类型与全 workspace 回归。
+
+### Fixed（0.12.0 review 遗留）
+
+- **运行中保存空 `bindAddresses` 自动停服**：`EgmServer.start()` 检测生效配置（含 `advancedConfigJson` 深度合并后 `network.addresses=[]`）为空时，先严格 `stop()` 旧实例并释放旧监听与 native 句柄，保持停止且不抛异常；清理失败不静默（抛 `EgmException`）。空地址 `start()` 跳过 TLS 证书加载；JNI 空列表 stopped 态不保留运行注册表，`status` 返回 `stopped` + `registered`。
+- **严格配置校验类型补全**：`transport`、`server{name,version,instructions}`、`bind{address,port,path}`、`network` 对象/`addresses` 数组、`auth{token,tokenTtlMs,gracePeriodMs}`、`access`/`session`/`tasks`/`elicitation`/`pagination`/`logging`/`rateLimit`/`audit.persistPath`、`auth.jwt` 全字段、`auth.principals` 条目 `name/token/scopes`、`oauth.protectedResource` 及 `tls` 路径/`clientAuth` 均严格类型校验；例如 `{"auth":{"token":123}}`、`{"network":[]}`、`{"server":{"name":123}}` 现在校验失败。
+- **Kotlin 启动/停止错误语义**：`start()` 区分预期空地址停止与 native 状态异常（检查 status `error` 字段、非空生效地址却返回 stopped 抛 `EgmException`；JSON 解析失败也抛错）；`stop()`/`destroy()`/启动失败清理不再静默，仍清空本地状态后抛 `EgmException`（启动失败时合并清理失败信息）。
+- **Rust 绑定回滚**：`start_http()` 在全部 listener 创建成功后才置 active；任一地址绑定失败释放已绑定监听并返回错误（补部分绑定失败回滚测试）。
+
+### Changed
+
+- `EgmStatus.tools` / `status_json().tools` 口径为**启用工具**（禁用工具列于 `disabledTools`）；`status_json().toolCount` 为启用数量，新增 `registeredToolCount` 为全部登记数量。
+- 工具名允许 `.`（如 `com.example.echo`）与 `-`/`_`，仍拒绝非法字符/首字符/超长；`register_tool` 与 `upsert_tool` 共用同一校验源。
+- 文档/skill/egmctl/verify：README、SPEC、ANDROID、CORE-API、NETWORK-ACCESS、AUDIT-ARCHITECTURE、各 crate/Android README、skill V5.2.0 同步动态工具、严格校验、空地址生命周期与宿主 UI 契约；`egmctl` 能力摘要新增 `dynamic-tools`/`tool-enabled-toggle`/`tool-disabled-error`/`runtime-list-tools`/`strict-config-types`/`empty-address-skip-tls`；verify 基线更新为 0.13.0、14 JNI 符号、动态公共类/方法守卫与测试计数。
+
+### 兼容性说明（如实）
+
+- **JNI/AAR 二进制兼容**：JNI 导出由 10 增至 14，AAR 必须整体升级（旧 `.so` 与 0.13.0 Kotlin 不兼容）；Kotlin data class 末尾新增带默认值的字段 `EgmToolInfo.enabled` / `EgmStatus.disabledTools`，源码级兼容但主构造/copy 描述符变化，预编译依赖方需随新 AAR 重编译。
+- **行为/口径**：`ToolInfo` JSON 恒新增 `enabled` 字段；`status().tools`/`status_json().tools` 为启用口径（不使用新禁用 API 时与旧版等价），`disabledTools`/`registeredToolCount` 为新增字段；静态工具支持被 `setToolEnabled(false)` 禁用后协议隐藏并返回 `tool_disabled`。
+- **配置严格化**：此前被宽松解析/忽略的非法类型配置（如 `auth.token` 为数字、`network` 为数组、`server.name` 为数字）在 0.13.0 会被校验拒绝；旧 0.12.0 合法配置不受影响。
+- **生命周期**：空地址 `start()` 不加载 TLS、不监听、保持停止；运行中保存生效空配置会真正停止旧实例（释放旧监听与句柄）；`stop()`/`destroy()`/启动清理失败不再是静默忽略而是抛 `EgmException`（同时本地状态已清空）。
+- **动态工具不持久化**：仅运行期内存存在，stop/destroy 后消失；重新 start 只恢复 Builder 静态工具，宿主需重新 `upsertTool`。
+
+### 发布资产（0.13.0）
+
+- `EGM-0.13.0.aar`
+- `EGM-0.13.0-maven.zip`
+- `EGM-0.13.0-src.tar.gz`
+- `EGM-CHANGELOG-v0.13.0.md`
+- `EGM-SHA256SUMS-v0.13.0.txt`
+
 ## skill V5.1.0 (2026-12-31)
 
 - **同步 EGM 0.12.0 宿主契约修正**：`bindAddresses` 支持多选 / 全选 / 清空，空列表合法 = 真正 0 项不自动回填；`EgmNetworks.validateBindAddresses([])` 返回 `[]` 不抛错；`Builder` / `validate()` / `build()` / JSON `network.addresses=[]` 均合法；空列表 `start()` 不监听、保持停止、不抛异常；宿主保存空列表必须自动停止 EGM（释放监听与运行态、`running=false`、不弹窗、不阻止保存）；补充宿主 UI 指导（网络地址选择 / 工具栏 / MCP 工具列表均折叠在二级页面）；工具列表 API 不弱化；`egmctl validate-addresses` 空参数合法返回 `[]`；双副本同步。

@@ -1,11 +1,13 @@
 package com.elegantgeek.egm
 
 /**
- * JNI 桥面对象。符号契约：
+ * JNI 桥面对象。符号契约（14 个导出）：
  * `Java_com_elegantgeek_egm_EgmNative_{create,registerTool,registerResource,registerPrompt,
- * notifyResourceUpdated,validateConfig,start,stop,status,destroy}`。
+ * notifyResourceUpdated,validateConfig,upsertTool,unregisterTool,setToolEnabled,listTools,
+ * start,stop,status,destroy}`。
  *
- * 跨边界只传 UTF-8 JSON 字符串 + 不透明 jlong 句柄；无 Kotlin/Java 对象引用跨边界泄漏。
+ * 跨边界只传 UTF-8 JSON 字符串 + 不透明 jlong 句柄；动态工具 handler 由 native 独立持有 GlobalRef，
+ * 生命周期随 native 实例/工具条目释放，不经过静态 `RegistryCallback` 按名查表。
  */
 internal object EgmNative {
     init {
@@ -24,6 +26,18 @@ internal object EgmNative {
 
     /** 注册静态提示描述（descriptorJson）。须在 start 之前调用。 */
     external fun registerPrompt(handle: Long, descriptorJson: String)
+
+    /** 运行期插入或替换动态工具（descriptorJson + handler 回调）；未启动或校验失败抛异常。 */
+    external fun upsertTool(handle: Long, descriptorJson: String, handler: EgmToolHandler)
+
+    /** 运行期卸载工具；true=已移除，false=不存在；未启动抛异常。 */
+    external fun unregisterTool(handle: Long, name: String): Boolean
+
+    /** 运行期设置工具启用状态；true=工具存在且状态已设置，false=不存在；未启动抛异常。 */
+    external fun setToolEnabled(handle: Long, name: String, enabled: Boolean): Boolean
+
+    /** 返回运行中注册表全部工具（含禁用项）的 `ToolInfo` JSON 数组（snake_case，按 name 排序）；未启动抛异常。 */
+    external fun listTools(handle: Long): String
 
     /** 运行期广播某资源已更新（notifications/resources/updated）；未启动时抛异常。 */
     external fun notifyResourceUpdated(handle: Long, uri: String)

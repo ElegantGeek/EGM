@@ -256,6 +256,7 @@ internal class ToolRegistry {
             openWorld = annotations?.optBoolean("openWorldHint", false) ?: false,
             outputSchema = obj.optJSONObject("outputSchema")?.toPlainMap(),
             meta = obj.optJSONObject("meta")?.toPlainMap(),
+            enabled = obj.optBoolean("enabled", true),
         )
     }
 

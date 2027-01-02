@@ -292,20 +292,42 @@ impl Default for EgmConfig {
     }
 }
 
-fn obj<'a>(v: &'a Value, key: &str) -> Option<&'a serde_json::Map<String, Value>> {
-    v.get(key)?.as_object()
+fn strict_root_obj<'a>(
+    root: &'a Value,
+    key: &str,
+    path: &str,
+) -> anyhow::Result<Option<&'a serde_json::Map<String, Value>>> {
+    match root.get(key) {
+        None => Ok(None),
+        Some(Value::Object(o)) => Ok(Some(o)),
+        Some(_) => anyhow::bail!("{path} must be a JSON object"),
+    }
 }
 
-fn get_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v.get(key)?.as_str()
+fn strict_opt_str<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+    key: &str,
+    path: &str,
+) -> anyhow::Result<Option<&'a str>> {
+    match obj.get(key) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => anyhow::bail!("{path} must be a string"),
+    }
 }
 
-fn get_u64(v: &serde_json::Map<String, Value>, key: &str) -> Option<u64> {
-    v.get(key)?.as_u64()
-}
-
-fn get_str_from<'a>(v: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
-    v.get(key)?.as_str()
+fn strict_opt_u64(
+    obj: &serde_json::Map<String, Value>,
+    key: &str,
+    path: &str,
+) -> anyhow::Result<Option<u64>> {
+    match obj.get(key) {
+        None => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| anyhow::anyhow!("{path} must be a non-negative integer")),
+    }
 }
 
 fn strict_bool(
@@ -361,7 +383,7 @@ impl EgmConfig {
     /// `auth{enabled,token,tokenTtlMs,gracePeriodMs,allowAnonymous,principals,jwt}`、
     /// `oauth{protectedResource{resource,authorizationServers,scopesSupported}}`、
     /// `access{whitelistPaths,allowedOrigins}`、
-    /// `session{maxConcurrent}`（旧 idleTimeoutMs / shutdownTimeoutMs 已删除并忽略）、
+    /// `session{maxConcurrent}`（旧 idleTimeoutMs / shutdownTimeoutMs 已删除并明确报错）、
     /// `tasks{enabled,pollIntervalMs,ttlMs}`、`elicitation{enabled}`、
     /// `pagination{pageSize}`、`logging{enabled}`、
     /// `rateLimit{enabled,requestsPerSecond,burst,perToken}`、
@@ -376,7 +398,12 @@ impl EgmConfig {
         }
         let mut cfg = EgmConfig::default();
 
-        if let Some(t) = get_str(&root, "transport") {
+        let transport = match root.get("transport") {
+            None => None,
+            Some(Value::String(t)) => Some(t.as_str()),
+            Some(_) => anyhow::bail!("transport must be a string"),
+        };
+        if let Some(t) = transport {
             cfg.transport = match t {
                 "stdio" => Transport::Stdio,
                 "worker" => Transport::Worker,
@@ -384,21 +411,21 @@ impl EgmConfig {
             };
         }
 
-        if let Some(server) = obj(&root, "server") {
-            if let Some(name) = server.get("name").and_then(|v| v.as_str()) {
+        if let Some(server) = strict_root_obj(&root, "server", "server")? {
+            if let Some(name) = strict_opt_str(server, "name", "server.name")? {
                 cfg.name = name.to_string();
             }
-            if let Some(version) = server.get("version").and_then(|v| v.as_str()) {
+            if let Some(version) = strict_opt_str(server, "version", "server.version")? {
                 cfg.version = version.to_string();
             }
-            if let Some(inst) = server.get("instructions").and_then(|v| v.as_str()) {
+            if let Some(inst) = strict_opt_str(server, "instructions", "server.instructions")? {
                 cfg.instructions = Some(inst.to_string());
             }
         }
 
         let mut legacy_address: Option<String> = None;
-        if let Some(bind) = obj(&root, "bind") {
-            if let Some(a) = bind.get("address").and_then(|v| v.as_str()) {
+        if let Some(bind) = strict_root_obj(&root, "bind", "bind")? {
+            if let Some(a) = strict_opt_str(bind, "address", "bind.address")? {
                 legacy_address = Some(a.to_string());
             }
             if let Some(v) = bind.get("port") {
@@ -408,16 +435,13 @@ impl EgmConfig {
                 cfg.bind_port = u16::try_from(n)
                     .map_err(|_| anyhow::anyhow!("bind.port must be in 0..=65535"))?;
             }
-            if let Some(v) = bind.get("path") {
-                let p = v
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("bind.path must be a string"))?;
+            if let Some(p) = strict_opt_str(bind, "path", "bind.path")? {
                 cfg.bind_path = p.to_string();
             }
         }
 
         // 网络配置只接受 `network.addresses`；其它网络键明确报错。
-        if let Some(net) = obj(&root, "network") {
+        if let Some(net) = strict_root_obj(&root, "network", "network")? {
             if net.contains_key("mode") {
                 anyhow::bail!("network.mode is not supported: {NETWORK_MIGRATION_HINT}");
             }
@@ -450,20 +474,21 @@ impl EgmConfig {
             cfg.network.addresses = normalize_bind_addresses(&cfg.network.addresses)?;
         }
 
-        if let Some(auth) = obj(&root, "auth") {
+        if let Some(auth) = strict_root_obj(&root, "auth", "auth")? {
             cfg.auth.enabled =
                 strict_bool(auth, "enabled", "auth.enabled")?.unwrap_or(cfg.auth.enabled);
-            if let Some(t) = auth.get("token").and_then(|v| v.as_str()) {
+            if let Some(t) = strict_opt_str(auth, "token", "auth.token")? {
                 cfg.auth.token = Some(t.to_string());
             }
-            cfg.auth.token_ttl_ms = get_u64(auth, "tokenTtlMs");
-            cfg.auth.grace_period_ms =
-                get_u64(auth, "gracePeriodMs").unwrap_or(cfg.auth.grace_period_ms);
+            cfg.auth.token_ttl_ms = strict_opt_u64(auth, "tokenTtlMs", "auth.tokenTtlMs")?;
+            if let Some(ms) = strict_opt_u64(auth, "gracePeriodMs", "auth.gracePeriodMs")? {
+                cfg.auth.grace_period_ms = ms;
+            }
             cfg.auth.allow_anonymous = strict_bool(auth, "allowAnonymous", "auth.allowAnonymous")?
                 .unwrap_or(cfg.auth.allow_anonymous);
         }
 
-        if let Some(access) = obj(&root, "access") {
+        if let Some(access) = strict_root_obj(&root, "access", "access")? {
             if let Some(v) = access.get("whitelistPaths") {
                 cfg.access.whitelist_paths = strict_str_array(v, "access.whitelistPaths")?;
             }
@@ -472,7 +497,7 @@ impl EgmConfig {
             }
         }
 
-        if let Some(session) = obj(&root, "session") {
+        if let Some(session) = strict_root_obj(&root, "session", "session")? {
             if session.contains_key("idleTimeoutMs") || session.contains_key("shutdownTimeoutMs") {
                 anyhow::bail!(
                     "session.idleTimeoutMs and session.shutdownTimeoutMs were removed in 0.11.0 (dead config); delete these keys"
@@ -490,7 +515,7 @@ impl EgmConfig {
             }
         }
 
-        if let Some(tasks) = obj(&root, "tasks") {
+        if let Some(tasks) = strict_root_obj(&root, "tasks", "tasks")? {
             cfg.tasks.enabled = strict_bool(tasks, "enabled", "tasks.enabled")?.unwrap_or(false);
             if let Some(v) = tasks.get("pollIntervalMs") {
                 let n = v.as_u64().ok_or_else(|| {
@@ -511,13 +536,13 @@ impl EgmConfig {
                 cfg.tasks.ttl_ms = n;
             }
         }
-        if let Some(elic) = obj(&root, "elicitation") {
+        if let Some(elic) = strict_root_obj(&root, "elicitation", "elicitation")? {
             cfg.elicitation_enabled =
                 strict_bool(elic, "enabled", "elicitation.enabled")?.unwrap_or(true);
         }
 
         // ---- 0.10.0 新增配置 ----
-        if let Some(pagination) = obj(&root, "pagination") {
+        if let Some(pagination) = strict_root_obj(&root, "pagination", "pagination")? {
             match pagination.get("pageSize") {
                 Some(v) => {
                     let n = v.as_u64().ok_or_else(|| {
@@ -529,11 +554,11 @@ impl EgmConfig {
                 None => {}
             }
         }
-        if let Some(logging) = obj(&root, "logging") {
+        if let Some(logging) = strict_root_obj(&root, "logging", "logging")? {
             cfg.logging.enabled =
                 strict_bool(logging, "enabled", "logging.enabled")?.unwrap_or(true);
         }
-        if let Some(rl) = obj(&root, "rateLimit") {
+        if let Some(rl) = strict_root_obj(&root, "rateLimit", "rateLimit")? {
             cfg.rate_limit.enabled =
                 strict_bool(rl, "enabled", "rateLimit.enabled")?.unwrap_or(false);
             if let Some(v) = rl.get("requestsPerSecond") {
@@ -555,7 +580,7 @@ impl EgmConfig {
             cfg.rate_limit_per_token =
                 strict_bool(rl, "perToken", "rateLimit.perToken")?.unwrap_or(true);
         }
-        if let Some(audit) = obj(&root, "audit") {
+        if let Some(audit) = strict_root_obj(&root, "audit", "audit")? {
             cfg.audit.enabled = strict_bool(audit, "enabled", "audit.enabled")?.unwrap_or(false);
             if let Some(v) = audit.get("capacity") {
                 let n = v.as_u64().ok_or_else(|| {
@@ -567,7 +592,7 @@ impl EgmConfig {
                 cfg.audit.capacity = usize::try_from(n)
                     .map_err(|_| anyhow::anyhow!("audit.capacity is too large"))?;
             }
-            if let Some(p) = get_str_from(audit, "persistPath") {
+            if let Some(p) = strict_opt_str(audit, "persistPath", "audit.persistPath")? {
                 cfg.audit.persist_path = if p.trim().is_empty() {
                     None
                 } else {
@@ -575,37 +600,37 @@ impl EgmConfig {
                 };
             }
         }
-        if let Some(auth_obj) = obj(&root, "auth") {
+        if let Some(auth_obj) = strict_root_obj(&root, "auth", "auth")? {
             if let Some(jwt_val) = auth_obj.get("jwt") {
                 let jwt = jwt_val
                     .as_object()
                     .ok_or_else(|| anyhow::anyhow!("auth.jwt must be a JSON object"))?;
                 cfg.jwt.enabled = strict_bool(jwt, "enabled", "auth.jwt.enabled")?.unwrap_or(false);
-                if let Some(alg) = get_str_from(jwt, "algorithm") {
+                if let Some(alg) = strict_opt_str(jwt, "algorithm", "auth.jwt.algorithm")? {
                     cfg.jwt.algorithm = JwtAlgorithm::parse(alg)
                         .ok_or_else(|| anyhow::anyhow!("invalid auth.jwt.algorithm '{alg}'"))?;
                 }
-                if let Some(s) = get_str_from(jwt, "secret") {
+                if let Some(s) = strict_opt_str(jwt, "secret", "auth.jwt.secret")? {
                     cfg.jwt.secret = Some(s.to_string());
                 }
-                if let Some(p) = get_str_from(jwt, "publicKeyPem") {
+                if let Some(p) = strict_opt_str(jwt, "publicKeyPem", "auth.jwt.publicKeyPem")? {
                     cfg.jwt.public_key_pem = Some(p.to_string());
                 }
-                if let Some(s) = get_str_from(jwt, "issuer") {
+                if let Some(s) = strict_opt_str(jwt, "issuer", "auth.jwt.issuer")? {
                     cfg.jwt.issuer = Some(s.to_string());
                 }
-                if let Some(s) = get_str_from(jwt, "audience") {
+                if let Some(s) = strict_opt_str(jwt, "audience", "auth.jwt.audience")? {
                     cfg.jwt.audience = Some(s.to_string());
                 }
-                if let Some(n) = get_u64(jwt, "leewaySecs") {
+                if let Some(n) = strict_opt_u64(jwt, "leewaySecs", "auth.jwt.leewaySecs")? {
                     cfg.jwt.leeway_secs = n;
                 }
-                if let Some(s) = get_str_from(jwt, "scopeClaim") {
+                if let Some(s) = strict_opt_str(jwt, "scopeClaim", "auth.jwt.scopeClaim")? {
                     cfg.jwt.scope_claim = s.to_string();
                 }
             }
         }
-        if let Some(auth_obj) = obj(&root, "auth") {
+        if let Some(auth_obj) = strict_root_obj(&root, "auth", "auth")? {
             if let Some(pr_val) = auth_obj.get("principals") {
                 let principals = pr_val.as_array().ok_or_else(|| {
                     anyhow::anyhow!("auth.principals must be an array of objects")
@@ -614,10 +639,10 @@ impl EgmConfig {
                     let o = item.as_object().ok_or_else(|| {
                         anyhow::anyhow!("auth.principals entries must be objects")
                     })?;
-                    let name = get_str_from(o, "name")
+                    let name = strict_opt_str(o, "name", "auth.principals[].name")?
                         .filter(|s| !s.trim().is_empty())
                         .ok_or_else(|| anyhow::anyhow!("auth.principals[].name is required"))?;
-                    let token = get_str_from(o, "token")
+                    let token = strict_opt_str(o, "token", "auth.principals[].token")?
                         .filter(|s| !s.trim().is_empty())
                         .ok_or_else(|| anyhow::anyhow!("auth.principals[].token is required"))?;
                     if cfg.principals.iter().any(|p| p.name == name) {
@@ -650,33 +675,28 @@ impl EgmConfig {
                 }
             }
         }
-        if let Some(oauth) = obj(&root, "oauth") {
-            if let Some(pr) = oauth.get("protectedResource").and_then(|v| v.as_object()) {
-                let resource = get_str_from(pr, "resource")
+        if let Some(oauth) = strict_root_obj(&root, "oauth", "oauth")? {
+            let pr_opt = match oauth.get("protectedResource") {
+                None => None,
+                Some(Value::Object(o)) => Some(o),
+                Some(_) => anyhow::bail!("oauth.protectedResource must be a JSON object"),
+            };
+            if let Some(pr) = pr_opt {
+                let resource = strict_opt_str(pr, "resource", "oauth.protectedResource.resource")?
                     .filter(|s| !s.trim().is_empty())
                     .ok_or_else(|| anyhow::anyhow!("oauth.protectedResource.resource is required"))?
                     .to_string();
-                let authorization_servers: Vec<String> = pr
-                    .get("authorizationServers")
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let authorization_servers = match pr.get("authorizationServers") {
+                    Some(v) => strict_str_array(v, "oauth.protectedResource.authorizationServers")?,
+                    None => Vec::new(),
+                };
                 if authorization_servers.is_empty() {
                     anyhow::bail!("oauth.protectedResource.authorizationServers must not be empty");
                 }
-                let scopes_supported = pr
-                    .get("scopesSupported")
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let scopes_supported = match pr.get("scopesSupported") {
+                    Some(v) => strict_str_array(v, "oauth.protectedResource.scopesSupported")?,
+                    None => Vec::new(),
+                };
                 cfg.oauth.protected_resource = Some(ProtectedResourceConfig {
                     resource,
                     authorization_servers,
@@ -684,12 +704,14 @@ impl EgmConfig {
                 });
             }
         }
-        if let Some(tls) = obj(&root, "tls") {
+        if let Some(tls) = strict_root_obj(&root, "tls", "tls")? {
             cfg.tls.enabled = strict_bool(tls, "enabled", "tls.enabled")?.unwrap_or(false);
-            cfg.tls.cert_path = get_str_from(tls, "certPath").map(str::to_string);
-            cfg.tls.key_path = get_str_from(tls, "keyPath").map(str::to_string);
-            cfg.tls.client_ca_path = get_str_from(tls, "clientCaPath").map(str::to_string);
-            if let Some(mode) = get_str_from(tls, "clientAuth") {
+            cfg.tls.cert_path =
+                strict_opt_str(tls, "certPath", "tls.certPath")?.map(str::to_string);
+            cfg.tls.key_path = strict_opt_str(tls, "keyPath", "tls.keyPath")?.map(str::to_string);
+            cfg.tls.client_ca_path =
+                strict_opt_str(tls, "clientCaPath", "tls.clientCaPath")?.map(str::to_string);
+            if let Some(mode) = strict_opt_str(tls, "clientAuth", "tls.clientAuth")? {
                 cfg.tls.client_auth = ClientAuthMode::parse(mode).ok_or_else(|| {
                     anyhow::anyhow!(
                         "invalid tls.clientAuth '{mode}' (expected none|optional|require)"
@@ -1228,10 +1250,57 @@ mod tests {
             ),
             (r#"{"auth":{"enabled":"yes"}}"#, "auth.enabled"),
             (r#"{"access":{"whitelistPaths":"/mcp"}}"#, "whitelistPaths"),
+            (r#"{"auth":{"token":123}}"#, "auth.token"),
+            (r#"{"auth":{"tokenTtlMs":"1000"}}"#, "auth.tokenTtlMs"),
+            (r#"{"auth":{"gracePeriodMs":false}}"#, "auth.gracePeriodMs"),
+            (r#"{"auth":[]}"#, "auth"),
+            (r#"{"auth":{"jwt":"x"}}"#, "auth.jwt"),
+            (
+                r#"{"auth":{"jwt":{"algorithm":123}}}"#,
+                "auth.jwt.algorithm",
+            ),
+            (
+                r#"{"auth":{"jwt":{"leewaySecs":"1"}}}"#,
+                "auth.jwt.leewaySecs",
+            ),
+            (r#"{"network":[]}"#, "network"),
+            (r#"{"network":"127.0.0.1"}"#, "network"),
+            (r#"{"server":[]}"#, "server"),
+            (r#"{"server":{"name":123}}"#, "server.name"),
+            (r#"{"server":{"version":false}}"#, "server.version"),
+            (r#"{"server":{"instructions":[]}}"#, "server.instructions"),
+            (r#"{"bind":[]}"#, "bind"),
+            (r#"{"bind":{"address":123}}"#, "bind.address"),
+            (r#"{"bind":{"path":123}}"#, "bind.path"),
+            (r#"{"transport":123}"#, "transport"),
+            (r#"{"tls":{"certPath":123}}"#, "tls.certPath"),
+            (r#"{"tls":{"clientAuth":123}}"#, "tls.clientAuth"),
+            (r#"{"oauth":[]}"#, "oauth"),
+            (
+                r#"{"oauth":{"protectedResource":[]}}"#,
+                "oauth.protectedResource",
+            ),
+            (
+                r#"{"oauth":{"protectedResource":{"resource":"r","authorizationServers":"x"}}}"#,
+                "authorizationServers",
+            ),
+            (
+                r#"{"oauth":{"protectedResource":{"resource":"r","authorizationServers":["a"],"scopesSupported":"x"}}}"#,
+                "scopesSupported",
+            ),
+            (r#"{"audit":{"persistPath":123}}"#, "audit.persistPath"),
+            (r#"{"audit":{"enabled":"yes"}}"#, "audit.enabled"),
+            (r#"{"tasks":{"enabled":"yes"}}"#, "tasks.enabled"),
+            (r#"{"logging":{"enabled":1}}"#, "logging.enabled"),
         ] {
             let err = EgmConfig::from_json_str(json).unwrap_err().to_string();
             assert!(err.contains(key), "json={json} err={err}");
         }
+        // 合法字段类型仍应通过（回归保护）。
+        assert!(EgmConfig::from_json_str(
+            r#"{"server":{"name":"n"},"auth":{"token":"t","tokenTtlMs":1000},"network":{"addresses":[]},"transport":"stdio"}"#
+        )
+        .is_ok());
     }
 
     #[test]

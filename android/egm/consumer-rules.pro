@@ -25,6 +25,11 @@
 -keep class com.elegantgeek.egm.EgmToken { public *; }
 -keep class com.elegantgeek.egm.EgmClientPrompt { public *; }
 -keep class com.elegantgeek.egm.EgmToolInfo { *; }
+-keep class com.elegantgeek.egm.EgmDynamicTool { *; }
+-keep interface com.elegantgeek.egm.EgmToolHandler { *; }
+-keepclassmembers class * implements com.elegantgeek.egm.EgmToolHandler {
+    public java.lang.String call(java.lang.String);
+}
 
 # JNI 桥面对象：native 符号按类名 + 方法名绑定，禁止剥离/混淆
 -keep class com.elegantgeek.egm.EgmNative { *; }

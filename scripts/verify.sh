@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# EGM（Elegant Geek MCP Server SDK）0.12.0 纯 SDK 验收脚本。
+# EGM（Elegant Geek MCP Server SDK）0.13.0 纯 SDK 验收脚本。
 # 步骤：Rust build / test（计数基线）/ doc / fmt+clippy / package；
 # Android AAR 与本地 maven（POM、校验和、metadata、AAR 公共类收敛、.so ELF/JNI 符号）；
 # Android JVM 测试结果；纯 SDK 发布集与 SHA-256 校验单；文档 / 版本 / skill 双副本一致性。
@@ -22,19 +22,19 @@ for arg in "$@"; do
   esac
 done
 
-# ---------- 0.12.0 基线快照（2026-12-31：空地址列表契约修正） ----------
-VERSION="0.12.0"
+# ---------- 0.13.0 基线快照（2027-01-02：动态工具重构 + 0.12 review 遗留修复） ----------
+VERSION="0.13.0"
 SKILL_VERSION="$(sed -n 's/^  version: "\(.*\)"/\1/p' skills/egm/SKILL.md | head -1)"
 [ -n "$SKILL_VERSION" ] || { echo "ERROR: 无法从 skills/egm/SKILL.md 读取 version" >&2; exit 2; }
-BASE_AAR_SIZE=3796672
-BASE_AAR_SHA="a50d8114b8c5a1b50e90a26f4292b7f1b41d4f7bd3a5c7d9867db433f7373c5c"
+BASE_AAR_SIZE=3824351
+BASE_AAR_SHA="abc7eba34aac146cbab22d6f54dac9251c966461465713e8b85c7d3539cb51e5"
 BASE_POM_SIZE=1088
-BASE_POM_SHA="8fcac1866ca584bc82d683ff4f418d2c0c2cbdea9ee9ea97e7e53b6ee8bb0733"
-BASE_SO_SIZE=12174912
-BASE_SO_SHA="ee769c05eb1ae5265386abedab7db66087a534f29b4942c2c08e782fdd9a9359"
-BASE_TESTS_UNIT_MIN=123
+BASE_POM_SHA="450fbdf75320d40ca060ced4b9ffac27391e18d990a7907da4ea587f6924406f"
+BASE_SO_SIZE=12245696
+BASE_SO_SHA="893f846843e3f118eae85717745e494aaab5f62a1a02cd8547d69f11721d0802"
+BASE_TESTS_UNIT_MIN=134
 BASE_DOCTEST_MIN=3
-BASE_JVM_TESTS_MIN=66
+BASE_JVM_TESTS_MIN=75
 
 PASS=0
 FAIL=0
@@ -213,8 +213,8 @@ else
     [ "$elf_machine" = "AArch64" ] || { bad "$label .so Machine=$elf_machine（期望 AArch64）"; return 1; }
     [ "$elf_type" = "DYN" ]      || { bad "$label .so Type=$elf_type（期望 DYN）"; return 1; }
     symbols="$(nm -D --defined-only "$so" | grep -c 'Java_com_elegantgeek_egm_EgmNative_' || true)"
-    [ "$symbols" -eq 10 ] || { bad "$label .so JNI 符号数 $symbols ≠ 10"; return 1; }
-    ok "$label .so：$size B，ELF64 / AArch64 / DYN，10 个 JNI 符号导出"
+    [ "$symbols" -eq 14 ] || { bad "$label .so JNI 符号数 $symbols ≠ 14"; return 1; }
+    ok "$label .so：$size B，ELF64 / AArch64 / DYN，14 个 JNI 符号导出"
   }
 
   extract_so() {
@@ -224,7 +224,7 @@ else
   check_aar_classes() { # $1=classes.jar $2=label
     local jar="$1" label="$2" c missing=0
     unzip -Z1 "$jar" > "$TMP_DIR/classes.txt"
-    for c in EgmServer EgmServer\$Builder EgmNetworks EgmNetworkAddress EgmNetworkInterface EgmClientPrompt EgmStatus EgmToken EgmToolInfo ToolRegistry EgmTool EgmToolParam EgmResource EgmPrompt; do
+    for c in EgmServer EgmServer\$Builder EgmNetworks EgmNetworkAddress EgmNetworkInterface EgmClientPrompt EgmStatus EgmToken EgmToolInfo EgmDynamicTool EgmToolHandler ToolRegistry EgmTool EgmToolParam EgmResource EgmPrompt; do
       if grep -qx "com/elegantgeek/egm/$c.class" "$TMP_DIR/classes.txt"; then
         :
       else
@@ -262,6 +262,13 @@ else
     else
       bad "$label EgmServer 缺 0.11.0 配置校验方法 validate"
     fi
+    for m in upsertTool unregisterTool setToolEnabled; do
+      if unzip -p "$jar" com/elegantgeek/egm/EgmServer.class 2>/dev/null | grep -aq "$m"; then
+        ok "$label EgmServer 含 0.13.0 动态工具方法 $m"
+      else
+        bad "$label EgmServer 缺 0.13.0 动态工具方法 $m"
+      fi
+    done
     if unzip -p "$jar" com/elegantgeek/egm/EgmServer.class 2>/dev/null | grep -aq "auditTail"; then
       bad "$label EgmServer 仍含已移除方法 auditTail"
     else
@@ -292,10 +299,27 @@ else
     else
       ok "$label EgmNative 已移除 auditTail JNI 入口"
     fi
+    for m in upsertTool unregisterTool setToolEnabled listTools; do
+      if unzip -p "$jar" com/elegantgeek/egm/EgmNative.class 2>/dev/null | grep -aq "$m"; then
+        ok "$label EgmNative 含 0.13.0 JNI 入口 $m"
+      else
+        bad "$label EgmNative 缺 0.13.0 JNI 入口 $m"
+      fi
+    done
     if unzip -p "$jar" com/elegantgeek/egm/EgmToolInfo.class 2>/dev/null | grep -aq "getOutputSchema"; then
       ok "$label EgmToolInfo 含 0.10.0 输出 schema 元数据 getOutputSchema"
     else
       bad "$label EgmToolInfo 缺 0.10.0 输出 schema 元数据 getOutputSchema"
+    fi
+    if unzip -p "$jar" com/elegantgeek/egm/EgmToolInfo.class 2>/dev/null | grep -aq "getEnabled"; then
+      ok "$label EgmToolInfo 含 0.13.0 enabled 字段 getEnabled"
+    else
+      bad "$label EgmToolInfo 缺 0.13.0 enabled 字段 getEnabled"
+    fi
+    if unzip -p "$jar" com/elegantgeek/egm/EgmStatus.class 2>/dev/null | grep -aq "getDisabledTools"; then
+      ok "$label EgmStatus 含 0.13.0 disabledTools 字段 getDisabledTools"
+    else
+      bad "$label EgmStatus 缺 0.13.0 disabledTools 字段 getDisabledTools"
     fi
   }
 
@@ -569,7 +593,7 @@ else
   echo "$REMOVED_HITS" | head -20
 fi
 
-# 0.12.0 宿主契约修正守卫：空地址列表合法（0 项、不自动回填）、保存空列表自动停止且不弹窗阻塞、UI 二级页面折叠指导。
+# 0.12.0 宿主契约修正守卫（0.13.0 继续保留）：空地址列表合法（0 项、不自动回填）、保存空列表自动停止且不弹窗阻塞、UI 二级页面折叠指导。
 HOST_CONTRACT_DOCS=(README.md docs/SPEC.md docs/ANDROID.md docs/NETWORK-ACCESS.md android/egm/README.md skills/egm/SKILL.md)
 host_contract_ok=1
 for f in "${HOST_CONTRACT_DOCS[@]}"; do
@@ -581,7 +605,20 @@ for f in "${HOST_CONTRACT_DOCS[@]}"; do
   done
 done
 # validateBindAddresses([]) 的确切写法在部分文档中写作“空列表返回 []”，但关键行为词必须齐全。
-[ "$host_contract_ok" -eq 1 ] && ok "0.12.0 宿主契约文档口径齐全（空列表合法 / 保存空自动停止不弹窗 / UI 二级页面折叠）"
+[ "$host_contract_ok" -eq 1 ] && ok "0.12.0 宿主契约文档口径齐全（空列表合法 / 保存空自动停止不弹窗 / UI 二级页面折叠，0.13.0 保留）"
+
+# 0.13.0 动态工具文档守卫：核心公共文档与 skill 必须写明动态 API / enabled / tool_disabled / 不持久化。
+DYNAMIC_DOCS=(README.md docs/SPEC.md docs/CORE-API.md docs/ANDROID.md android/egm/README.md skills/egm/SKILL.md)
+dynamic_doc_ok=1
+for f in "${DYNAMIC_DOCS[@]}"; do
+  for needle in 'EgmDynamicTool' 'upsertTool' 'tool_disabled' 'enabled' '不持久化' ; do
+    if ! grep -qF "$needle" "$f"; then
+      bad "0.13.0 动态工具文档 $f 缺少关键口径: $needle"
+      dynamic_doc_ok=0
+    fi
+  done
+done
+[ "$dynamic_doc_ok" -eq 1 ] && ok "0.13.0 动态工具文档口径齐全（EgmDynamicTool / upsertTool / tool_disabled / enabled / 不持久化）"
 
 if grep -q "^version = \"$VERSION\"" Cargo.toml \
   && grep -q "version = \"$VERSION\"" android/egm/build.gradle.kts \

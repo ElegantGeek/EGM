@@ -59,7 +59,7 @@ use crate::layers::{OAuthMetadataState, oauth_protected_resource};
 use crate::layers::{RateLimitState, rate_limit_layer};
 use crate::registry::{
     CompletionRegistration, PromptRegistration, ResourceRegistration, ResourceTemplateRegistration,
-    SharedRegistry, ToolRegistration,
+    SharedRegistry, ToolRegistration, ToolUpsertOutcome,
 };
 #[cfg(any(feature = "oauth", feature = "audit"))]
 use axum::routing::get;
@@ -373,9 +373,14 @@ impl EgmServer {
         self.registry.clone()
     }
 
-    /// 当前已登记工具列表（不含回调；按工具名排序，供宿主展示/校验）。
+    /// 当前已登记工具列表（不含回调；含禁用项并带 `enabled`；按工具名排序，供宿主展示/校验）。
     pub fn list_tools(&self) -> Vec<crate::registry::ToolInfo> {
         self.registry.list_tools()
+    }
+
+    /// 当前启用工具列表（协议可见视图；按工具名排序）。
+    pub fn list_enabled_tools(&self) -> Vec<crate::registry::ToolInfo> {
+        self.registry.list_enabled_tools()
     }
 
     /// 状态快照 JSON（addr/port 为实际回读值）。
@@ -430,6 +435,18 @@ impl EgmServer {
             );
         }
         self.config.validate()?;
+        let ips = self.config.resolve_listen_ips()?;
+        if ips.is_empty() {
+            // 空列表合法：不监听、保持停止，不分配端口、不启动后台任务，也不加载 TLS 证书。
+            self.handler.set_actual_addrs(Vec::new());
+            return Ok(RunningServer {
+                handler: self.handler.clone(),
+                token: self.token.clone(),
+                shutdown_tx: None,
+                tasks: Vec::new(),
+                notify_task: None,
+            });
+        }
         #[cfg(feature = "tls")]
         let tls_acceptor = if self.config.tls.enabled {
             Some(build_tls_acceptor(&self.config.tls)?)
@@ -441,20 +458,7 @@ impl EgmServer {
             let _ = &self.config.tls;
             None::<()>
         };
-        let ips = self.config.resolve_listen_ips()?;
-        if ips.is_empty() {
-            // 空列表合法：不监听、保持停止，不分配端口也不启动后台任务。
-            self.handler.set_actual_addrs(Vec::new());
-            return Ok(RunningServer {
-                handler: self.handler.clone(),
-                token: self.token.clone(),
-                shutdown_tx: None,
-                tasks: Vec::new(),
-                notify_task: None,
-            });
-        }
         let bound = bind_http_listeners(&ips, self.config.bind_port, 5).await?;
-        self.handler.set_active(true);
 
         let mut addrs: Vec<SocketAddrV4> = Vec::with_capacity(bound.listeners.len());
         for (ip, listener) in &bound.listeners {
@@ -661,6 +665,7 @@ impl EgmServer {
             tasks.push(task);
         }
 
+        self.handler.set_active(true);
         Ok(RunningServer {
             handler: self.handler.clone(),
             token: self.token.clone(),
@@ -820,6 +825,26 @@ impl RunningServer {
     /// 实际生效的 Bearer token（显式配置或自动生成；不写入 status JSON）。
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// 运行期共享注册表（动态工具管理入口）。
+    pub fn registry(&self) -> Arc<SharedRegistry> {
+        self.handler.registry()
+    }
+
+    /// 便捷入口：运行期插入或替换工具（保留旧 enabled；成功广播 Tools）。
+    pub fn upsert_tool(&self, reg: ToolRegistration) -> anyhow::Result<ToolUpsertOutcome> {
+        self.registry().upsert_tool(reg)
+    }
+
+    /// 便捷入口：卸载工具；返回是否确实移除。
+    pub fn unregister_tool(&self, name: &str) -> bool {
+        self.registry().unregister_tool(name)
+    }
+
+    /// 便捷入口：设置工具启用状态；返回工具是否存在。
+    pub fn set_tool_enabled(&self, name: &str, enabled: bool) -> bool {
+        self.registry().set_tool_enabled(name, enabled)
     }
 
     /// 状态快照 JSON。
@@ -1289,7 +1314,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn start_http_rejects_wildcard_empty_and_invalid_addresses() {
+    async fn start_http_rejects_wildcard_invalid_and_accepts_empty_addresses() {
         // 0.0.0.0 明确报错。
         let server = EgmServerBuilder::new("t", "0.9.0", "d")
             .bearer_token("t")
@@ -1615,5 +1640,58 @@ mod tests {
             running.status_json()
         );
         running.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn start_http_partial_bind_failure_releases_prior_listener() {
+        // 占用 127.0.0.2 的某端口，再让服务器同时绑定 127.0.0.1 + 127.0.0.2：
+        // 第一个监听绑定成功、第二个失败时必须回滚已绑定监听（127.0.0.1 端口不可连接）且不置 active。
+        // 占满 127.0.0.2 上连续 5 个端口（start_http 默认端口重试窗口），确保第二个地址必然失败。
+        let mut occupied = Vec::new();
+        let mut port = 0u16;
+        for _ in 0..200 {
+            let base = std::net::TcpListener::bind("127.0.0.2:0").unwrap();
+            let p = base.local_addr().unwrap().port();
+            if p > 65530 {
+                continue;
+            }
+            occupied.push(base);
+            let mut ok = true;
+            for off in 1..5u16 {
+                match std::net::TcpListener::bind(("127.0.0.2", p + off)) {
+                    Ok(l) => occupied.push(l),
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                port = p;
+                break;
+            }
+            occupied.clear();
+        }
+        assert!(port != 0, "未能找到连续 5 个可占用端口");
+        let server = EgmServerBuilder::new("t", "0.9.0", "d")
+            .bearer_token("t")
+            .bind_addresses(["127.0.0.1", "127.0.0.2"])
+            .bind_addr(format!("127.0.0.1:{port}"))
+            .build();
+        let err = server
+            .start_http()
+            .await
+            .err()
+            .expect("第二个地址被占用时应失败");
+        assert!(err.to_string().contains("127.0.0.2"), "err={err}");
+        // 127.0.0.1 上不应残留监听（已绑定监听随错误全部回滚）。
+        for off in 0..5u16 {
+            assert!(
+                std::net::TcpStream::connect(("127.0.0.1", port + off)).is_err(),
+                "回滚后 127.0.0.1:{} 不应仍有监听",
+                port + off
+            );
+        }
+        drop(occupied);
     }
 }

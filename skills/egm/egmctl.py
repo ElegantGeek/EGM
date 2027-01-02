@@ -46,15 +46,18 @@ REQUIRED_FILES = (
     ".github/workflows/ci.yml",
 ) + DOC_FILES
 
-# 0.10.1 协议兼容 / 健壮性模糊 / 多 ABI 互操作 / 端到端测试文件
+# 0.10.1 协议兼容 / 健壮性模糊 / 多 ABI 互操作 / 端到端 + 0.13.0 动态工具测试文件
 TEST_FILES = (
     "egm-core/tests/protocol_compat.rs",
     "egm-core/tests/robustness_fuzz.rs",
     "egm-core/tests/protocol_interop.rs",
     "egm-core/tests/features_e2e.rs",
+    "egm-core/tests/dynamic_tools.rs",
+    "android/egm/src/test/kotlin/com/elegantgeek/egm/EgmDynamicToolTest.kt",
+    "android/egm/src/test/kotlin/com/elegantgeek/egm/DynamicToolSmokeTest.kt",
 )
 
-# 0.12.0 能力摘要（供 info 输出；事实以源码为准）
+# 0.13.0 能力摘要（供 info 输出；事实以源码为准）
 CAPABILITIES = (
     "config-single-source",
     "validate-config-native",
@@ -84,6 +87,12 @@ CAPABILITIES = (
     "output-schema-object",
     "dead-config-rejected",
     "egm-validate-cli",
+    "dynamic-tools",
+    "tool-enabled-toggle",
+    "tool-disabled-error",
+    "runtime-list-tools",
+    "strict-config-types",
+    "empty-address-skip-tls",
 )
 
 

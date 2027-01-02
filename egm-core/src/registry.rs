@@ -126,9 +126,18 @@ pub struct ToolInfo {
     pub meta: Option<Value>,
     /// 是否注册了带上下文处理器（0.10.0 新增，进程内能力提示；不进入 MCP 线协议字段）。
     pub has_context: bool,
+    /// 是否启用（0.13.0 新增；协议 `tools/list` 仅返回启用工具，宿主视图始终包含）。
+    pub enabled: bool,
 }
 
-/// 内部工具条目（登记后不可变）。
+/// `upsert_tool` 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolUpsertOutcome {
+    Inserted,
+    Replaced,
+}
+
+/// 内部工具条目（登记后不可变，`enabled` 由注册表运行态控制）。
 #[derive(Clone)]
 pub struct ToolEntry {
     pub name: String,
@@ -138,6 +147,7 @@ pub struct ToolEntry {
     pub output_schema: Option<Value>,
     pub annotations: Option<Value>,
     pub meta: Option<Value>,
+    pub enabled: bool,
     pub(crate) handler: ToolHandler,
     pub(crate) context_handler: Option<ContextToolHandler>,
 }
@@ -153,6 +163,7 @@ impl From<&ToolEntry> for ToolInfo {
             annotations: entry.annotations.clone(),
             meta: entry.meta.clone(),
             has_context: entry.context_handler.is_some(),
+            enabled: entry.enabled,
         }
     }
 }
@@ -298,40 +309,134 @@ impl SharedRegistry {
         self.broadcast_change(change);
     }
 
-    /// 校验工具名：snake_case（`^[a-z][a-z0-9_]*$`）；重名返回 Err。
-    pub fn register_tool(&self, reg: ToolRegistration) -> anyhow::Result<()> {
-        let valid = reg.name.chars().enumerate().all(|(_i, c)| match c {
-            'a'..='z' | '0'..='9' | '_' => true,
-            _ => false,
-        }) && reg.name.starts_with(|c: char| c.is_ascii_lowercase())
-            && !reg.name.is_empty();
-        if !valid {
-            anyhow::bail!("invalid tool name (snake_case required): {}", reg.name);
+    /// 校验工具名：长度 1–64，ASCII 字母/数字/下划线/连字符/点，首字符为字母或数字。
+    fn validate_tool_name(name: &str) -> anyhow::Result<()> {
+        let len = name.len();
+        let valid_len = (1..=64).contains(&len);
+        let mut chars = name.chars();
+        let first_ok = chars
+            .next()
+            .map(|c| c.is_ascii_alphanumeric())
+            .unwrap_or(false);
+        let rest_ok = name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        if !(valid_len && first_ok && rest_ok) {
+            anyhow::bail!(
+                "invalid tool name (expected 1-64 chars [A-Za-z0-9_.-], starting with alnum): {}",
+                name
+            );
         }
-        if let Some(meta) = &reg.meta {
-            if !meta.is_object() {
+        Ok(())
+    }
+
+    fn validate_tool_registration(reg: &ToolRegistration) -> anyhow::Result<()> {
+        Self::validate_tool_name(&reg.name)?;
+        if !reg.input_schema.is_object() {
+            anyhow::bail!("tool input_schema must be a JSON object: {}", reg.name);
+        }
+        if let Some(v) = &reg.output_schema {
+            if !v.is_null() && !v.is_object() {
+                anyhow::bail!("tool output_schema must be a JSON object: {}", reg.name);
+            }
+        }
+        if let Some(v) = &reg.annotations {
+            if !v.is_object() {
+                anyhow::bail!("tool annotations must be a JSON object: {}", reg.name);
+            }
+        }
+        if let Some(v) = &reg.meta {
+            if !v.is_object() {
                 anyhow::bail!("tool meta must be a JSON object: {}", reg.name);
             }
         }
-        let mut inner = self.inner.lock().expect("registry lock poisoned");
-        if inner.tools.contains_key(&reg.name) {
-            anyhow::bail!("duplicate tool name: {}", reg.name);
-        }
-        let entry = ToolEntry {
-            name: reg.name.clone(),
+        Ok(())
+    }
+
+    fn entry_from_reg(reg: ToolRegistration, enabled: bool) -> ToolEntry {
+        ToolEntry {
+            name: reg.name,
             title: reg.title,
             description: reg.description,
             input_schema: reg.input_schema,
             output_schema: reg.output_schema,
             annotations: reg.annotations,
             meta: reg.meta,
+            enabled,
             handler: reg.handler,
             context_handler: reg.context_handler,
-        };
-        inner.tools.insert(reg.name, entry);
+        }
+    }
+
+    /// 严格登记工具（仅插入；重名报错；`enabled = true`；成功广播 Tools）。
+    pub fn register_tool(&self, reg: ToolRegistration) -> anyhow::Result<()> {
+        Self::validate_tool_registration(&reg)?;
+        let mut inner = self.inner.lock().expect("registry lock poisoned");
+        if inner.tools.contains_key(&reg.name) {
+            anyhow::bail!("duplicate tool name: {}", reg.name);
+        }
+        let name = reg.name.clone();
+        inner.tools.insert(name, Self::entry_from_reg(reg, true));
         drop(inner);
         self.broadcast_change(RegistryChange::Tools);
         Ok(())
+    }
+
+    /// 运行期插入或替换工具：不存在插入（enabled=true）；同名替换元数据与 handler 并保留旧 enabled。
+    /// 校验失败不修改现有条目、不广播；成功始终广播 Tools。
+    pub fn upsert_tool(&self, reg: ToolRegistration) -> anyhow::Result<ToolUpsertOutcome> {
+        Self::validate_tool_registration(&reg)?;
+        let mut inner = self.inner.lock().expect("registry lock poisoned");
+        let old = inner.tools.remove(&reg.name);
+        let enabled = old.as_ref().map(|e| e.enabled).unwrap_or(true);
+        let outcome = if old.is_some() {
+            ToolUpsertOutcome::Replaced
+        } else {
+            ToolUpsertOutcome::Inserted
+        };
+        let name = reg.name.clone();
+        inner.tools.insert(name, Self::entry_from_reg(reg, enabled));
+        drop(inner);
+        self.broadcast_change(RegistryChange::Tools);
+        Ok(outcome)
+    }
+
+    /// 移除工具（无论启用/禁用）；返回是否确实移除；移除成功广播 Tools。
+    pub fn unregister_tool(&self, name: &str) -> bool {
+        let mut inner = self.inner.lock().expect("registry lock poisoned");
+        let removed = inner.tools.remove(name).is_some();
+        drop(inner);
+        if removed {
+            self.broadcast_change(RegistryChange::Tools);
+        }
+        removed
+    }
+
+    /// 设置工具启用位；返回工具是否存在（幂等）。仅状态实际变化时广播 Tools。
+    pub fn set_tool_enabled(&self, name: &str, enabled: bool) -> bool {
+        let mut inner = self.inner.lock().expect("registry lock poisoned");
+        let Some(entry) = inner.tools.get_mut(name) else {
+            return false;
+        };
+        let changed = entry.enabled != enabled;
+        if changed {
+            entry.enabled = enabled;
+        }
+        drop(inner);
+        if changed {
+            self.broadcast_change(RegistryChange::Tools);
+        }
+        true
+    }
+
+    /// 查询单个工具启用状态；不存在返回 None。
+    pub fn tool_enabled(&self, name: &str) -> Option<bool> {
+        self.inner
+            .lock()
+            .expect("registry lock poisoned")
+            .tools
+            .get(name)
+            .map(|entry| entry.enabled)
     }
 
     pub fn tool_names(&self) -> Vec<String> {
@@ -357,10 +462,21 @@ impl SharedRegistry {
         entries
     }
 
-    /// 工具列表（不含回调；按工具名排序，可直接返回给宿主或序列化）。
+    /// 宿主视图：全部已注册工具（含禁用项，`enabled` 准确；按工具名排序）。
     pub fn list_tools(&self) -> Vec<ToolInfo> {
         let inner = self.inner.lock().expect("registry lock poisoned");
         let mut entries: Vec<ToolInfo> = inner.tools.values().map(ToolInfo::from).collect();
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        entries
+    }
+
+    /// 协议视图：仅启用工具（按工具名排序）；`tools/list` 使用此集合分页。
+    pub fn list_enabled_tools(&self) -> Vec<ToolInfo> {
+        let mut entries: Vec<ToolInfo> = self
+            .list_tools()
+            .into_iter()
+            .filter(|t| t.enabled)
+            .collect();
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         entries
     }
@@ -500,8 +616,160 @@ mod tests {
     #[test]
     fn invalid_name_rejected() {
         let registry = SharedRegistry::new();
-        assert!(registry.register_tool(reg("Echo-Tool")).is_err());
-        assert!(registry.register_tool(reg("")).is_err());
+        for bad in [
+            "",
+            " has space",
+            "a/b",
+            "a:b",
+            ".leading",
+            "-leading",
+            "_leading",
+            &"a".repeat(65),
+        ] {
+            assert!(
+                registry.register_tool(reg(bad)).is_err(),
+                "应拒绝工具名 {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn relaxed_tool_names_accepted() {
+        let registry = SharedRegistry::new();
+        for name in [
+            "echo",
+            "note_add",
+            "com.tencent.mobileqq.send_message",
+            "a-b.c",
+            "9start",
+            &"a".repeat(64),
+        ] {
+            registry
+                .register_tool(reg(name))
+                .unwrap_or_else(|e| panic!("应接受 {name}: {e}"));
+        }
+        assert_eq!(registry.list_tools().len(), 6);
+    }
+
+    #[test]
+    fn descriptor_validation_rejects_bad_schemas_and_leaves_original_intact() {
+        let registry = SharedRegistry::new();
+        registry.register_tool(reg("com.example.echo")).unwrap();
+        let mut bad_input = reg("com.example.echo");
+        bad_input.input_schema = json!([1, 2]);
+        assert!(registry.upsert_tool(bad_input).is_err());
+        assert_eq!(
+            registry.list_tools()[0].input_schema,
+            json!({"type": "object"})
+        );
+
+        for (field, value) in [
+            ("output_schema", json!("x")),
+            ("annotations", json!(1)),
+            ("meta", json!([true])),
+            ("annotations", Value::Null),
+            ("meta", Value::Null),
+        ] {
+            let mut bad = reg("com.example.echo");
+            match field {
+                "output_schema" => bad.output_schema = Some(value),
+                "annotations" => bad.annotations = Some(value),
+                "meta" => bad.meta = Some(value),
+                _ => unreachable!(),
+            }
+            assert!(registry.upsert_tool(bad).is_err(), "{field} 非对象应拒绝");
+            assert_eq!(registry.list_tools().len(), 1);
+        }
+        // output_schema 显式 null 等价未声明（规范允许）；annotations/meta 显式 null 拒绝。
+        let mut null_output = reg("com.example.echo");
+        null_output.output_schema = Some(Value::Null);
+        assert!(registry.upsert_tool(null_output).is_ok());
+    }
+
+    #[tokio::test]
+    async fn upsert_preserves_enabled_and_updates_handler() {
+        let registry = SharedRegistry::new();
+        let mut changes = registry.subscribe_changes();
+        let outcome = registry.upsert_tool(reg("com.example.echo")).unwrap();
+        assert_eq!(outcome, ToolUpsertOutcome::Inserted);
+        assert_eq!(changes.try_recv().unwrap(), RegistryChange::Tools);
+        registry.set_tool_enabled("com.example.echo", false);
+        assert_eq!(changes.try_recv().unwrap(), RegistryChange::Tools);
+
+        let new_handler: ToolHandler = Arc::new(|_: Value| -> ToolFuture {
+            Box::pin(async { Ok(CallToolResult::structured(json!({"v": 2}))) })
+        });
+        let mut replacement = reg("com.example.echo");
+        replacement.handler = new_handler;
+        let outcome = registry.upsert_tool(replacement).unwrap();
+        assert_eq!(outcome, ToolUpsertOutcome::Replaced);
+        assert_eq!(changes.try_recv().unwrap(), RegistryChange::Tools);
+        assert_eq!(registry.tool_enabled("com.example.echo"), Some(false));
+        assert_eq!(registry.list_tools().len(), 1);
+        assert!(registry.list_enabled_tools().is_empty());
+        let entry = registry.get_tool("com.example.echo").unwrap();
+        let r = entry.call(json!({})).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&r).unwrap()["structuredContent"]["v"],
+            json!(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn set_tool_enabled_is_idempotent_and_unregister_broadcasts() {
+        let registry = SharedRegistry::new();
+        let mut changes = registry.subscribe_changes();
+        registry.register_tool(reg("com.example.echo")).unwrap();
+        assert_eq!(changes.try_recv().unwrap(), RegistryChange::Tools);
+        assert!(registry.set_tool_enabled("com.example.echo", true));
+        assert!(changes.try_recv().is_err(), "同值设置不应广播");
+        assert!(registry.set_tool_enabled("com.example.echo", false));
+        assert_eq!(changes.try_recv().unwrap(), RegistryChange::Tools);
+        assert_eq!(registry.tool_enabled("com.example.echo"), Some(false));
+        assert!(registry.list_enabled_tools().is_empty());
+        assert_eq!(registry.list_tools()[0].enabled, false);
+        assert!(!registry.set_tool_enabled("missing", false));
+        assert!(registry.unregister_tool("com.example.echo"));
+        assert_eq!(changes.try_recv().unwrap(), RegistryChange::Tools);
+        assert!(!registry.unregister_tool("com.example.echo"));
+        assert!(changes.try_recv().is_err(), "删除不存在不应广播");
+        registry.register_tool(reg("com.example.echo")).unwrap();
+        assert_eq!(registry.tool_enabled("com.example.echo"), Some(true));
+    }
+
+    #[test]
+    fn concurrent_dynamic_mutations_do_not_panic_or_duplicate() {
+        let registry = SharedRegistry::new();
+        let reg = registry.clone();
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let r = reg.clone();
+            handles.push(std::thread::spawn(move || {
+                for n in 0..200 {
+                    let name = format!("com.example.t{}", n % 7);
+                    let _ = r.upsert_tool(reg_with_name(&name));
+                    if n % 3 == 0 {
+                        let _ = r.set_tool_enabled(&name, i % 2 == 0);
+                    }
+                    if n % 11 == 0 {
+                        let _ = r.unregister_tool(&name);
+                    }
+                    let _ = r.list_enabled_tools();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let mut names: Vec<String> = registry.list_tools().into_iter().map(|t| t.name).collect();
+        let len = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), len);
+    }
+
+    fn reg_with_name(name: &str) -> ToolRegistration {
+        reg(name)
     }
 
     #[test]
@@ -527,6 +795,11 @@ mod tests {
         assert_eq!(list[1].meta, Some(json!({"egm/taskSupport": "optional"})));
         assert_eq!(list[1].input_schema, json!({ "type": "object" }));
         assert!(!list[1].has_context);
+        assert!(list[1].enabled);
+        assert_eq!(
+            serde_json::to_value(&list[1]).unwrap()["enabled"],
+            json!(true)
+        );
         assert!(
             serde_json::to_value(&list[1])
                 .unwrap()

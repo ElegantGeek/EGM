@@ -2,8 +2,9 @@
 //!
 //! 契约：
 //! - 跨边界仅 UTF-8 JSON 字符串 + 不透明 jlong 句柄；无 Kotlin/Java 对象跨边界泄漏。
-//! - 导出符号：`Java_com_elegantgeek_egm_EgmNative_{create,registerTool,registerResource,
-//!   registerPrompt,notifyResourceUpdated,validateConfig,start,stop,status,destroy}`。
+//! - 导出符号（14）：`Java_com_elegantgeek_egm_EgmNative_{create,registerTool,registerResource,
+//!   registerPrompt,notifyResourceUpdated,validateConfig,start,stop,status,destroy,
+//!   upsertTool,unregisterTool,setToolEnabled,listTools}`。
 //! - 回调在 tokio 工作线程触发；native 线程附着 JVM，Kotlin 异常被捕获为 `Err(String)`，
 //!   由 egm-core 映射为原生 MCP `isError = true` 文本结果，不允许 panic/异常跨 FFI 逃逸。
 //! - 所有 FFI 入口 `catch_unwind`；句柄表防 double-destroy。
@@ -17,8 +18,8 @@ use egm_core::{
     CallToolResult, ContentBlock, EgmServerBuilder, PromptRegistration, ResourceRegistration,
     RunningServer, SharedRegistry, ToolHandler, ToolRegistration,
 };
-use jni::objects::{JClass, JObject, JString, JValue};
-use jni::sys::{jlong, jstring};
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+use jni::sys::{jboolean, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 use serde_json::{Value, json};
 
@@ -36,8 +37,8 @@ struct InstanceInner {
     builder: Option<EgmServerBuilder>,
     runtime: Option<Arc<tokio::runtime::Runtime>>,
     running: Option<RunningServer>,
-    /// 启动时从装配后的 [`EgmServer`](egm_core::EgmServer) 克隆的注册表句柄；
-    /// 用于运行期资源更新通知（`RunningServer` 本身不暴露注册表访问器）。
+    /// 仅运行中才存在：启动后从 [`EgmServer`](egm_core::EgmServer) 克隆的注册表句柄，
+    /// 用于运行期资源更新通知与动态工具管理（0.13.0）。
     registry: Option<Arc<SharedRegistry>>,
     join: Option<tokio::task::JoinHandle<()>>,
     registered: Vec<String>,
@@ -184,6 +185,140 @@ fn call_kotlin(inst: &Arc<Instance>, name: &str, args: &Value) -> Result<Value, 
         )
         .map_err(|e| e.to_string())?;
     inner
+}
+
+/// 动态工具的 Kotlin `EgmToolHandler.call(argumentsJson)` 回调（独立 GlobalRef，不按名字查表）。
+fn call_dynamic_handler(
+    inst: &Arc<Instance>,
+    handler: &GlobalRef,
+    args: &Value,
+) -> Result<Value, String> {
+    let vm_ptr = {
+        let g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        g.vm.get_java_vm_pointer()
+    };
+    let java_vm = unsafe { JavaVM::from_raw(vm_ptr) }.map_err(|e| format!("jni vm: {e}"))?;
+    let mut env = java_vm
+        .attach_current_thread_as_daemon()
+        .map_err(|e| format!("jni attach: {e}"))?;
+    let args_str = serde_json::to_string(args).map_err(|e| e.to_string())?;
+    let inner: Result<Value, String> = env
+        .with_local_frame(
+            8,
+            |env: &mut JNIEnv| -> Result<Result<Value, String>, jni::errors::Error> {
+                let args_j = env.new_string(args_str.as_str())?;
+                let call = env.call_method(
+                    handler.as_obj(),
+                    "call",
+                    "(Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(&JObject::from(args_j))],
+                );
+                let ret = match call {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let pend = take_pending_exception(env);
+                        return Ok(Err(format!("jni call_method 失败: {e}; pending={pend:?}")));
+                    }
+                };
+                if let Some(msg) = take_pending_exception(env) {
+                    return Ok(Err(msg));
+                }
+                let ret_obj = ret.l()?;
+                if ret_obj.is_null() {
+                    return Ok(Ok(Value::Null));
+                }
+                let ret_str: String = String::from(env.get_string(&JString::from(ret_obj))?);
+                Ok(parse_payload(&ret_str))
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    inner
+}
+
+/// 取运行中注册表（未启动/空地址停止态/已销毁均报错；调用方必须在释放 Instance 锁后使用）。
+fn running_registry(inst: &Arc<Instance>) -> Result<Arc<SharedRegistry>, String> {
+    let g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+    if g.destroyed {
+        return Err("instance destroyed".to_string());
+    }
+    if g.running.is_none() {
+        return Err(
+            "instance not running; dynamic tool operations require a started server".to_string(),
+        );
+    }
+    g.registry
+        .clone()
+        .ok_or_else(|| "instance not running; registry unavailable".to_string())
+}
+
+/// 运行期插入或替换工具：解析 descriptor JSON 并构造独立 GlobalRef 动态 handler。
+fn upsert_tool_impl(
+    env: &mut JNIEnv,
+    handle: jlong,
+    descriptor: JString,
+    handler_obj: JObject,
+) -> Result<(), String> {
+    let inst = inst_from_handle(handle)?;
+    let desc_str: String = String::from(env.get_string(&descriptor).map_err(|e| e.to_string())?);
+    let desc: Value =
+        serde_json::from_str(&desc_str).map_err(|e| format!("descriptor json: {e}"))?;
+    let ToolDescriptor {
+        name,
+        title,
+        description,
+        input_schema,
+        output_schema,
+        annotations,
+        meta,
+    } = parse_tool_descriptor(&desc)?;
+    // 先确认运行态，避免未启动时创建不必要的 GlobalRef。
+    let registry = running_registry(&inst)?;
+    let handler_ref = env
+        .new_global_ref(&handler_obj)
+        .map_err(|e| e.to_string())?;
+    let weak = Arc::downgrade(&inst);
+    let handler: ToolHandler = Arc::new(move |args: Value| {
+        let weak = weak.clone();
+        let h = handler_ref.clone();
+        Box::pin(async move {
+            let Some(i) = weak.upgrade() else {
+                return Err("instance destroyed".to_string());
+            };
+            call_dynamic_handler(&i, &h, &args).map(to_call_tool_result)
+        })
+    });
+    let reg = ToolRegistration {
+        name,
+        title,
+        description,
+        input_schema,
+        output_schema,
+        annotations,
+        meta,
+        handler,
+        context_handler: None,
+    };
+    registry.upsert_tool(reg).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn unregister_tool_impl(inst: &Arc<Instance>, name: String) -> Result<bool, String> {
+    let registry = running_registry(inst)?;
+    Ok(registry.unregister_tool(&name))
+}
+
+fn set_tool_enabled_impl(
+    inst: &Arc<Instance>,
+    name: String,
+    enabled: bool,
+) -> Result<bool, String> {
+    let registry = running_registry(inst)?;
+    Ok(registry.set_tool_enabled(&name, enabled))
+}
+
+fn list_tools_impl(inst: &Arc<Instance>) -> Result<String, String> {
+    let registry = running_registry(inst)?;
+    serde_json::to_string(&registry.list_tools()).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -536,9 +671,38 @@ fn start_impl(inst: &Arc<Instance>) -> Result<(), String> {
                 .lock()
                 .map_err(|_| "lock poisoned".to_string())?
                 .take();
-            if let Some(running) = running {
-                g.running = Some(running);
-                g.registry = Some(registry.clone());
+            if let Some(mut running) = running {
+                let active = running
+                    .status_json()
+                    .get("running")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if active {
+                    g.running = Some(running);
+                    g.registry = Some(registry.clone());
+                    return Ok(());
+                }
+                // 空 bindAddresses：不监听、保持停止；不保留 running/registry（JNI stopped 态一致）。
+                drop(g);
+                let (rt_opt, join_opt) = {
+                    let mut g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+                    let rt = g.runtime.take();
+                    let j = g.join.take();
+                    if !g.destroyed && g.builder.is_none() {
+                        g.builder = Some(builder_backup);
+                    }
+                    (rt, j)
+                };
+                if let Some(j) = join_opt {
+                    if let Some(rt) = &rt_opt {
+                        let _ = rt.block_on(j);
+                    }
+                }
+                if let Some(rt) = &rt_opt {
+                    let _ = rt.block_on(async { running.shutdown().await });
+                }
+                drop(rt_opt);
+                drop(runtime);
                 return Ok(());
             }
             failure = Some("server did not become ready in time".to_string());
@@ -596,7 +760,7 @@ fn status_impl(inst: &Arc<Instance>) -> Result<String, String> {
     let g = inst.inner.lock().map_err(|_| "lock poisoned".to_string())?;
     let v = match &g.running {
         Some(r) => r.status_json(),
-        None => json!({ "running": false, "registered": g.registered }),
+        None => json!({ "status": "stopped", "running": false, "registered": g.registered }),
     };
     serde_json::to_string(&v).map_err(|e| e.to_string())
 }
@@ -609,8 +773,7 @@ fn destroy_impl(inst: &Arc<Instance>) -> Result<(), String> {
         }
         g.destroyed = true;
     }
-    let _ = stop_impl(inst);
-    Ok(())
+    stop_impl(inst)
 }
 
 fn throw_new(env: &mut JNIEnv, msg: &str) {
@@ -773,6 +936,115 @@ pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_validateConfig(
         }
         Err(_) => {
             throw_new(&mut env, "validateConfig panicked");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// 运行期插入或替换动态工具；未启动/句柄非法抛 Java 异常。
+///
+/// # Safety
+/// `env` 必须有效；`handle` 必须是存活句柄且服务器处于运行态；`descriptor` 与 `handler`
+/// 为当前帧内有效局部引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_upsertTool(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    descriptor: JString,
+    handler: JObject,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Err(e) = upsert_tool_impl(&mut env, handle, descriptor, handler) {
+            throw_new(&mut env, &e);
+        }
+    }));
+}
+
+/// 运行期卸载工具；true=已移除，false=不存在；未启动/句柄非法抛 Java 异常。
+///
+/// # Safety
+/// `env` 必须有效；`handle` 必须是存活句柄且服务器处于运行态；`name` 为当前帧内有效局部引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_unregisterTool(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    name: JString,
+) -> jboolean {
+    let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<bool, String> {
+        let inst = inst_from_handle(handle)?;
+        let name_str: String = String::from(env.get_string(&name).map_err(|e| e.to_string())?);
+        unregister_tool_impl(&inst, name_str)
+    }));
+    match outcome {
+        Ok(Ok(v)) => jboolean::from(v),
+        Ok(Err(e)) => {
+            throw_new(&mut env, &e);
+            jboolean::from(false)
+        }
+        Err(_) => {
+            throw_new(&mut env, "unregisterTool panicked");
+            jboolean::from(false)
+        }
+    }
+}
+
+/// 运行期设置工具启用状态；true=工具存在且已设置，false=不存在；未启动抛 Java 异常。
+///
+/// # Safety
+/// `env` 必须有效；`handle` 必须是存活句柄且服务器处于运行态；`name` 为当前帧内有效局部引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_setToolEnabled(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    name: JString,
+    enabled: jboolean,
+) -> jboolean {
+    let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<bool, String> {
+        let inst = inst_from_handle(handle)?;
+        let name_str: String = String::from(env.get_string(&name).map_err(|e| e.to_string())?);
+        set_tool_enabled_impl(&inst, name_str, enabled != 0)
+    }));
+    match outcome {
+        Ok(Ok(v)) => jboolean::from(v),
+        Ok(Err(e)) => {
+            throw_new(&mut env, &e);
+            jboolean::from(false)
+        }
+        Err(_) => {
+            throw_new(&mut env, "setToolEnabled panicked");
+            jboolean::from(false)
+        }
+    }
+}
+
+/// 返回运行中注册表全部工具（含禁用项，`ToolInfo` JSON 数组，snake_case，按 name 排序）。
+///
+/// # Safety
+/// `env` 必须有效；`handle` 必须是存活句柄且服务器处于运行态。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_elegantgeek_egm_EgmNative_listTools(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String, String> {
+        let inst = inst_from_handle(handle)?;
+        list_tools_impl(&inst)
+    }));
+    match outcome {
+        Ok(Ok(json)) => env
+            .new_string(json)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        Ok(Err(e)) => {
+            throw_new(&mut env, &e);
+            std::ptr::null_mut()
+        }
+        Err(_) => {
+            throw_new(&mut env, "listTools panicked");
             std::ptr::null_mut()
         }
     }

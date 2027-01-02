@@ -5,6 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Socket
 
 /**
  * 校验单一真源回归：Builder.build()/EgmServer.start() 均调用 JNI `validateConfig`（Rust schema+validate），
@@ -79,6 +82,46 @@ class EgmServerValidationTest {
         server.start()
         assertFalse("advancedConfigJson 覆盖为空地址列表也必须保持停止", server.isRunning)
         assertEquals(null, server.status())
+        server.destroy()
+    }
+
+    @Test
+    fun savingEmptyBindAddressesWhileRunningAutoStopsAndReleasesPort() {
+        val builder = EgmServer.Builder().apply { token = "test-token" }
+        val server = builder.build()
+        server.start()
+        assertTrue("初始配置应启动", server.isRunning)
+        val oldPort = server.port ?: error("expected running port")
+        val oldAddr = server.addr
+        assertTrue(server.listTools().isEmpty())
+
+        // 运行中保存空 bindAddresses 再 start：自动停服、清理旧监听与 native 句柄，不抛异常、不自动回填。
+        builder.bindAddresses = mutableListOf()
+        server.start()
+        assertFalse("空列表保存后必须停止", server.isRunning)
+        assertEquals(null, server.status())
+        assertEquals(null, server.port)
+        assertEquals(null, server.addr)
+        assertEquals(null, server.addrs)
+        assertEquals(emptyList<String>(), server.bindAddresses)
+        try {
+            server.setToolEnabled("anything", false)
+            fail("停服后动态 API 应抛 EgmException")
+        } catch (e: EgmException) {
+            assertTrue(e.message.orEmpty().contains("未运行"))
+        }
+        val socket = Socket()
+        try {
+            socket.connect(InetSocketAddress(oldAddr ?: "127.0.0.1", oldPort), 1000)
+            fail("自动停服后旧端口 $oldPort 仍被占用")
+        } catch (_: IOException) {
+            // 预期：旧监听已释放
+        } finally {
+            socket.close()
+        }
+        // 仍为空地址时再次 start 保持停止且不报错。
+        server.start()
+        assertFalse(server.isRunning)
         server.destroy()
     }
 

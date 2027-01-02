@@ -7,7 +7,7 @@ SDK 只提供标准 MCP 服务端能力与基础宿主件，**不内置任何业
 - 协议底座：官方 Rust SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) 3.16（server 侧），
   不自研 JSON-RPC / Schema / 传输，不 fork rmcp。
 - 形态：Rust workspace（`egm-core` / `egm-host` / `egm-jni`）+ Kotlin AAR（`com.elegantgeek.egm:egm`）。
-- 许可证：Apache-2.0；当前版本 `0.12.0`（Rust crate / Android AAR 同版本；`egm` skill `V5.1.0`，配套 `skills/egm/egmctl.py` CLI）。
+- 许可证：Apache-2.0；当前版本 `0.13.0`（Rust crate / Android AAR 同版本；`egm` skill `V5.2.0`，配套 `skills/egm/egmctl.py` CLI）。
 - 网络口径：纯 IPv4；只绑定一组具体 IPv4 地址（`EgmServer.Builder.bindAddresses`，默认 `["127.0.0.1"]`，多选 / 全选 / 清空；去重保序；**空列表合法 = 真正 0 项，不自动回填**；拒绝 `0.0.0.0`、IPv6、主机名、链路本地/组播/广播）；强制 Bearer 鉴权。SDK 只提供 `EgmNetworks.list()` 与 `validateBindAddresses([])` 返回 `[]`，保存与启停交互由宿主实现；空列表启动不监听、保持停止且不报错。
 
 ## 仓库结构
@@ -30,7 +30,7 @@ EGM/
 
 ```toml
 [dependencies]
-egm-core = { path = "egm-core", version = "0.12.0" }
+egm-core = { path = "egm-core", version = "0.13.0" }
 ```
 
 ### Android（本地 maven / Maven 坐标）
@@ -38,12 +38,12 @@ egm-core = { path = "egm-core", version = "0.12.0" }
 ```kotlin
 // 模块依赖（发布坐标）
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.12.0")
+    implementation("com.elegantgeek.egm:egm:0.13.0")
 }
 
 // 或直接引用本地 AAR
 dependencies {
-    implementation(files("libs/egm-0.12.0.aar"))
+    implementation(files("libs/egm-0.13.0.aar"))
 }
 ```
 
@@ -82,7 +82,7 @@ async fn main() -> anyhow::Result<()> {
     .with_output_schema(serde_json::json!({ "type": "object" }))
     .with_meta(serde_json::json!({ "egm/taskSupport": "optional" }));
 
-    let mut builder = EgmServerBuilder::new("egm-embed", "0.12.0", "embedded MCP server")
+    let mut builder = EgmServerBuilder::new("egm-embed", "0.13.0", "embedded MCP server")
         .bind_addr("127.0.0.1:0") // 兼容推导为 ["127.0.0.1"]
         .bearer_token("egm_local_token");
     builder.register_tool(reg)?;
@@ -133,15 +133,35 @@ println("${server.addrs}  token=${server.bearerToken}")
 // 一键生成极简接入提示词：固定头 + 端点 + 单独一行 端口：<port> + Authorization；端点只含实际绑定的具体 IPv4
 val prompt = EgmClientPrompt.build(server)
 
-// 读取已登记工具列表（无需启动服务）：name / title / description / inputSchema / annotations / outputSchema / meta
+// 读取已登记工具列表：
+// - 运行中读取 native 注册表（静态 + 动态，含禁用项，enabled 准确，按 name 升序）；
+// - 未运行扫描 Builder 静态持有类（enabled 恒为 true）。
+// 字段：name / title / description / inputSchema / annotations / outputSchema / meta / enabled
 val tools = server.listTools() // 或 builder.listTools()
+
+// 运行期动态工具（0.13.0）：同名替换保留既有 enabled 状态；stop/destroy 后不持久化，需重新注册
+server.upsertTool(
+    EgmDynamicTool(
+        name = "com.example.echo",
+        title = "Echo",
+        description = "echo arguments",
+        inputSchemaJson = """{"type":"object","properties":{"text":{"type":"string"}}}""",
+        handler = EgmToolHandler { argsJson ->
+            org.json.JSONObject().put("echo", org.json.JSONObject(argsJson).optString("text")).toString()
+        },
+    ),
+)
+server.setToolEnabled("com.example.echo", false) // tools/list 隐藏；tools/call 返回 isError=true 文本 tool_disabled: <name>
+println(server.status()?.disabledTools)          // ["com.example.echo"]；tools 仅启用工具
+server.unregisterTool("com.example.echo")         // true=已移除；false=不存在
 
 // 退出前：server.destroy()
 ```
 
 JNI 结果映射：Kotlin 工具返回 `Map` → `CallToolResult::structured`（content JSON +
 structuredContent）；`String` → 文本成功结果；其他标量 / 列表 → 文本成功结果；`Unit` / `null`
-→ 空 content；Kotlin 异常 → `isError = true` 文本结果。
+→ 空 content；Kotlin 异常 → `isError = true` 文本结果。动态工具走独立 `EgmToolHandler` 回调
+（JNI 持有独立 `GlobalRef`，不按名二次查表），在途调用始终使用进入时的 handler 快照。
 
 ## 构建、打包与验收
 
@@ -168,22 +188,22 @@ bash scripts/verify.sh --skip-android   # 仅 Rust 侧
 
 ## 版本与发布
 
-- 当前版本：SDK `0.12.0`（Rust workspace `egm-core` / `egm-host` / `egm-jni`、Android AAR `com.elegantgeek.egm:egm:0.12.0`）；`egm` skill `V5.1.0`（`skills/egm/SKILL.md`，配套 `skills/egm/egmctl.py` CLI；安装副本 `~/.local/bin/egmctl` 软链）。
+- 当前版本：SDK `0.13.0`（Rust workspace `egm-core` / `egm-host` / `egm-jni`、Android AAR `com.elegantgeek.egm:egm:0.13.0`）；`egm` skill `V5.2.0`（`skills/egm/SKILL.md`，配套 `skills/egm/egmctl.py` CLI；安装副本 `~/.local/bin/egmctl` 软链）。
 - 仓库：<https://github.com/ElegantGeek/EGM>（main）
-- 已发布最新：[v0.12.0 · EGM 0.12.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.12.0)（纯 MCP Server SDK；去冗余收口：协议复用 rmcp、配置校验单一真源、企业模块可选 feature、API 收敛；资产 `EGM-0.12.0.aar`、`EGM-0.12.0-maven.zip`、`EGM-0.12.0-src.tar.gz`、`EGM-CHANGELOG-v0.12.0.md`、`EGM-SHA256SUMS-v0.12.0.txt`）。
+- 已发布最新：[v0.13.0 · EGM 0.13.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.13.0)（纯 MCP Server SDK；去冗余收口：协议复用 rmcp、配置校验单一真源、企业模块可选 feature、API 收敛；资产 `EGM-0.13.0.aar`、`EGM-0.13.0-maven.zip`、`EGM-0.13.0-src.tar.gz`、`EGM-CHANGELOG-v0.13.0.md`、`EGM-SHA256SUMS-v0.13.0.txt`）。
 - 历史发布：[v0.10.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.10.0)、[v0.9.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.9.0)、[v0.8.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.8.0)、[v0.7.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.7.0)、[v0.6.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.6.0)、[v0.5.3](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.3)、[v0.5.2](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.2)、[v0.5.1](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.1)、[v0.5.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.5.0)、[v0.4.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.4.0)、[v0.3.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.3.0)、[v0.2.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.2.0)、[v0.1.0](https://github.com/ElegantGeek/EGM/releases/tag/v0.1.0)。
 
-## 发布资产（0.12.0）
+## 发布资产（0.13.0）
 
 发布集为纯 SDK，不含应用安装包、示例工程或 UI；完成构建后执行 `bash scripts/package-release.sh`，在 `dist/` 生成：
 
 | 资产 | 说明 |
 | --- | --- |
-| `EGM-0.12.0.aar` | Android SDK AAR |
-| `EGM-0.12.0-maven.zip` | 本地 maven 0.12.0 仓库产物（AAR + POM + 校验和 + metadata） |
-| `EGM-0.12.0-src.tar.gz` | 源码包（单一根 `EGM/`） |
-| `EGM-CHANGELOG-v0.12.0.md` | 本版发布说明 |
-| `EGM-SHA256SUMS-v0.12.0.txt` | 校验单（覆盖上列除自身外 4 件） |
+| `EGM-0.13.0.aar` | Android SDK AAR |
+| `EGM-0.13.0-maven.zip` | 本地 maven 0.13.0 仓库产物（AAR + POM + 校验和 + metadata） |
+| `EGM-0.13.0-src.tar.gz` | 源码包（单一根 `EGM/`） |
+| `EGM-CHANGELOG-v0.13.0.md` | 本版发布说明 |
+| `EGM-SHA256SUMS-v0.13.0.txt` | 校验单（覆盖上列除自身外 4 件） |
 
 ## 文档索引
 
@@ -208,7 +228,13 @@ bash scripts/verify.sh --skip-android   # 仅 Rust 侧
   带上下文的工具执行（`ToolContext`：进度通知 / 取消 / 日志 / elicitation / sampling / roots / MRTR 回填）；
   列表变更与资源更新通知；任务扩展（`tasks/get|update|cancel`，客户端声明 tasks 能力时 `tools/call` 物化为任务）；
   宿主侧工具列表 API（Kotlin `EgmServer.listTools()` / `Builder.listTools()` 返回 `EgmToolInfo`；
-  Rust `EgmServer::list_tools()` / `EgmServerBuilder::list_tools()` / `SharedRegistry::list_tools()` 返回 `ToolInfo`）；
+  Rust `EgmServer::list_tools()` / `EgmServerBuilder::list_tools()` / `SharedRegistry::list_tools()` 返回 `ToolInfo`；
+  `ToolInfo.enabled` 恒输出；运行中 `EgmServer.listTools()` 读 native 完整注册表含禁用项，未运行扫描 Builder）；
+  动态工具（0.13.0）：运行期 `upsertTool` / `unregisterTool` / `setToolEnabled`（Kotlin `EgmDynamicTool` / `EgmToolHandler`，
+  Rust `SharedRegistry::{upsert_tool,unregister_tool,set_tool_enabled,tool_enabled,list_enabled_tools}` 与
+  `RunningServer` 同名便捷入口）；工具名规则 `[A-Za-z0-9_.-]`（1–64，首字符字母/数字）；禁用工具不出现在 `tools/list`，
+  调用返回 `tool_disabled: <name>`；有效变更广播 `notifications/tools/list_changed`；动态工具不持久化；
+  `status_json()` 新增 `disabledTools` / `registeredToolCount`，`tools`/`toolCount` 为启用口径；
   核心 Bearer 鉴权、具体 IPv4 地址列表绑定与访问策略、并发上限、基础状态、优雅关闭；可选企业模块
   （Cargo feature，默认 `enterprise`）：RBAC 静态主体与 scope 判定、JWT Bearer 校验（HS256 / RS256 / ES256）、
   OAuth 受保护资源元数据、TLS / mTLS、令牌桶限流、访问审计、运行指标快照、Tasks；

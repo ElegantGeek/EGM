@@ -9,12 +9,12 @@ EGM 是面向 Android 的通用 MCP SDK。本模块是 Kotlin 宿主门面 AAR�
 ```kotlin
 // 发布坐标
 dependencies {
-    implementation("com.elegantgeek.egm:egm:0.12.0")
+    implementation("com.elegantgeek.egm:egm:0.13.0")
 }
 
 // 或直接引用 AAR
 dependencies {
-    implementation(files("libs/egm-0.12.0.aar"))
+    implementation(files("libs/egm-0.13.0.aar"))
 }
 ```
 
@@ -57,6 +57,23 @@ val server = EgmServer.Builder().apply {
 
 server.start()                   // 阻塞至监听就绪，勿在主线程调用
 val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端点 + 单独一次端口行 + Authorization
+
+// 0.13.0 动态工具（运行中可用；未运行调用抛 EgmException）：
+server.upsertTool(
+    EgmDynamicTool(
+        name = "com.example.echo",
+        description = "echo arguments",
+        title = "Echo",
+        inputSchemaJson = """{"type":"object","properties":{"text":{"type":"string"}}}""",
+        metaJson = """{"egm/taskSupport":"optional"}""",
+        handler = EgmToolHandler { argsJson ->
+            org.json.JSONObject().put("echo", org.json.JSONObject(argsJson).optString("text")).toString()
+        },
+    ),
+)
+server.setToolEnabled("com.example.echo", false) // tools/list 隐藏；tools/call -> isError=true tool_disabled
+val all = server.listTools()                     // 含 enabled=false 的条目
+server.unregisterTool("com.example.echo")        // true=已移除 / false=不存在
 // 退出前：server.destroy()
 ```
 
@@ -64,21 +81,22 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 
 | 类型 | 说明 |
 | --- | --- |
-| `EgmServer` | 门面：`start()` / `stop()` / `validate()` / `status()` / `listTools()` / `notifyResourceUpdated(uri)` / `destroy()`；只读属性 `isRunning` / `bearerToken` / `port` / `addr` / `addrs` / `path` / `bindAddresses`。 |
-| `EgmServer.Builder` | 核心字段：`name` / `version`（默认 `0.12.0`）/ `instructions` / `token` / `bindAddresses`（默认 `mutableListOf("127.0.0.1")`，仅初始配置；清空 = 0 项合法）/ `port` / `path` / `maxConcurrent` / `pageSize` / `elicitationEnabled` / `loggingEnabled` / `allowedOrigins` / `whitelistPaths` / `advancedConfigJson`（企业配置透传）；`addTool(vararg)` / `addTools(List)` / `listTools()` / `validate()` / `build()`。 |
+| `EgmServer` | 门面：`start()` / `stop()` / `validate()` / `status()` / `listTools()` / `upsertTool(EgmDynamicTool)` / `unregisterTool(name)` / `setToolEnabled(name, enabled)` / `notifyResourceUpdated(uri)` / `destroy()`；只读属性 `isRunning` / `bearerToken` / `port` / `addr` / `addrs` / `path` / `bindAddresses`。运行中动态 API 与 `listTools()` 读 native 注册表，`status()` 实时刷新；未运行调动态 API 抛 `EgmException`。 |
+| `EgmServer.Builder` | 核心字段：`name` / `version`（默认 `0.13.0`）/ `instructions` / `token` / `bindAddresses`（默认 `mutableListOf("127.0.0.1")`，仅初始配置；清空 = 0 项合法）/ `port` / `path` / `maxConcurrent` / `pageSize` / `elicitationEnabled` / `loggingEnabled` / `allowedOrigins` / `whitelistPaths` / `advancedConfigJson`（企业配置透传）；`addTool(vararg)` / `addTools(List)` / `listTools()` / `validate()` / `build()`。 |
 | `EgmNetworkAddress` / `EgmNetworkInterface` | 可选 IPv4 地址与网卡描述；`endpoint(port, path)` 拼接端点。`127.0.0.1` 是普通可选项。 |
 | `EgmNetworks` | 统一入口 `list()`（按网卡分组，全部可选 IPv4，含 `127.0.0.1` 且全局去重；枚举异常回退仅含 `127.0.0.1`）/ `validateIpLiteral(raw)` / `validateBindAddresses(raw: List<String>): List<String>`（保存前校验，去重保序；空列表返回 `[]`，非法项抛 `EgmException`）；宿主自行展平 `list()` 为单一多选列表并实现多选 / 全选 / 清空。 |
-| `EgmToolInfo` | 工具列表条目：`name` / `title` / `description` / `inputSchema` / `readOnly` / `destructive` / `idempotent` / `openWorld` / `outputSchema` / `meta`；由 `EgmServer.listTools()` / `Builder.listTools()` 返回，按工具名升序稳定排序。 |
+| `EgmToolInfo` | 工具列表条目：`name` / `title` / `description` / `inputSchema` / `readOnly` / `destructive` / `idempotent` / `openWorld` / `outputSchema` / `meta` / `enabled`（默认 true，末尾新增）；由 `EgmServer.listTools()` / `Builder.listTools()` 返回，按工具名升序稳定排序；运行中含禁用项，未运行扫描 Builder。 |
+| `EgmDynamicTool` / `EgmToolHandler` | 运行期动态工具定义与 `fun interface` 回调（`call(argumentsJson): String`）；`name` / `description` / `inputSchemaJson` / `handler` + 可选 `title` / `outputSchemaJson` / `annotationsJson` / `metaJson`。Kotlin 只组装 descriptor JSON 并检查可选字段为 JSON 对象，名称/结构语义由 native 校验；同名替换保留既有 enabled 状态；新注册恒启用；不持久化（stop/start 后需重新注册）。 |
 | `EgmClientPrompt` | 极简 AI 接入提示词：`build(server)` 与纯函数 `build(addrs: List<String>, port: Int, path: String, token: String, scheme: String = "http")`；仅输出固定头 + 端点 + 单独一行 `端口：<port>` + Authorization，`0.0.0.0` 条目防御性过滤。 |
 | `EgmToken` | `generate()` 生成 `egm_` + base64url(32B)；`mask(token)` 展示脱敏。 |
-| `EgmStatus` | `addr` / `port` / `addrs` / `path` / `running` / `tools` / `scheme` / `tls` / `raw`；`addrs` 为实际绑定的具体 IPv4 `ip:port`，`addr` 为首地址；企业扩展字段保留在 `raw`；`EgmStatus.fromJson(String)`。 |
+| `EgmStatus` | `addr` / `port` / `addrs` / `path` / `running` / `tools`（启用工具名）/ `scheme` / `tls` / `raw` / `disabledTools`（默认 emptyList）；`addrs` 为实际绑定的具体 IPv4 `ip:port`，`addr` 为首地址；企业扩展字段保留在 `raw`；`EgmStatus.fromJson(String)`。 |
 | `EgmException` | `message` / `cause`；native 创建 / 启动失败、句柄无效、配置非法、工具重名等运行时错误。 |
 | `@EgmTool` / `@EgmToolParam` | 工具与参数注解。 |
 | `@EgmResource` | 静态资源注解（`uri` 必填，`name` / `title` / `description` / `mimeType`）；装配期静态求值一次，无运行期回调。 |
 | `@EgmPrompt` | 静态提示注解（`name` / `title` / `description`）；参数全为 `String`，无参静态求值为一条 `user` 消息。 |
 
 > 内部类型（`EgmNative` / `EgmToolCallback` / `RegistryCallback` / `ToolRegistry` /
-> `Base64Url`）不对外暴露。
+> `Base64Url`）不对外暴露。JNI 导出 14 个符号（新增 `upsertTool` / `unregisterTool` / `setToolEnabled` / `listTools`）。
 
 ## 注解与 Schema 推导
 
@@ -99,6 +117,8 @@ val prompt = EgmClientPrompt.build(server) // 极简提示词：固定头 + 端�
 - `bindAddresses` 只绑定列出的具体 IPv4（生效时去重、保序；`EgmServer.bindAddresses` 只读属性返回原始配置输入）；
   多选 / 全选 / 清空，**空列表合法 = 0 项**（不监听、`start()` 保持停止且不抛异常、不自动回填）；
   `0.0.0.0` / IPv6 / 主机名 / 链路本地 / 组播 / 广播等非法项在 `build()` 或 `start()` 抛 `EgmException`。
+  运行中保存生效配置为空（含 `advancedConfigJson` 合并后 `network.addresses=[]`）时，`start()` 自动停服并释放旧监听与
+  native 句柄（清理失败抛 `EgmException` 不静默）；非空配置下 native 返回停止则视为异常并抛错。
 - `EgmNetworks.list()` 是地址枚举入口（检测到的全部 IPv4，含 `127.0.0.1` 普通项，去重）；
   `EgmNetworks.validateIpLiteral()` 保留严格 IPv4 校验；
   `EgmNetworks.validateBindAddresses(raw: List<String>): List<String>` 供宿主保存配置前校验：

@@ -319,7 +319,18 @@ impl EgmHandler {
                 .map(|a| host::format_socket(*a.ip(), a.port()))
                 .collect()
         };
-        let tools = self.registry.tool_names();
+        let all_tools = self.registry.list_tools();
+        let tools: Vec<String> = all_tools
+            .iter()
+            .filter(|t| t.enabled)
+            .map(|t| t.name.clone())
+            .collect();
+        let disabled_tools: Vec<String> = all_tools
+            .iter()
+            .filter(|t| !t.enabled)
+            .map(|t| t.name.clone())
+            .collect();
+        let registered_tool_count = all_tools.len();
         let tls_on = self.tls_enabled.load(Ordering::Relaxed) && self.config.tls.enabled;
         let mut status = json!({
             "status": if active { "running" } else { "stopped" },
@@ -334,6 +345,8 @@ impl EgmHandler {
             "path": self.config.bind_path,
             "tools": tools,
             "toolCount": tools.len(),
+            "disabledTools": disabled_tools,
+            "registeredToolCount": registered_tool_count,
             "concurrentRequests": self.gate.in_flight(),
             "maxConcurrent": self.gate.max(),
             "uptimeMs": if active { self.started_at.elapsed().as_millis() as u64 } else { 0 },
@@ -407,6 +420,11 @@ impl EgmHandler {
     #[cfg(feature = "audit")]
     pub fn audit_tail(&self, limit: usize) -> Vec<AuditEntry> {
         self.audit.tail(limit)
+    }
+
+    /// 共享注册表句柄（运行期动态管理工具 / 查询启用状态）。
+    pub fn registry(&self) -> Arc<SharedRegistry> {
+        self.registry.clone()
     }
 
     /// 手动广播资源更新事件（触发订阅者的 `notifications/resources/updated`）。
@@ -646,6 +664,7 @@ impl ServerHandler for EgmHandler {
             .registry
             .tools_snapshot()
             .iter()
+            .filter(|entry| entry.enabled)
             .map(Self::tool_to_rmcp)
             .collect();
         let (tools, next_cursor) =
@@ -671,6 +690,11 @@ impl ServerHandler for EgmHandler {
                 ContentBlock::text(format!("tool_not_found: {}", params.name)),
             ])));
         };
+        if !entry.enabled {
+            return Ok(CallToolResponse::Complete(CallToolResult::error(vec![
+                ContentBlock::text(format!("tool_disabled: {}", params.name)),
+            ])));
+        }
 
         let mut args: Value = Value::Object(params.arguments.clone().unwrap_or_default());
         if args.is_null() {

@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | 0.12.0（2026-12-31） |
+| 版本 | 0.13.0（2027-01-02） |
 | 定位 | 纯粹、通用的 Android / JVM / Rust **MCP Server SDK**（Streamable HTTP + stdio），无任何 UI |
 | 协议基线 | MCP 规范 2026-07-28，兼容 2025-11-25；JSON-RPC 2.0 |
 | 内核底座 | 官方 Rust SDK `rmcp` 3.16（server 侧），不自研协议 / Schema / 传输栈 |
@@ -14,7 +14,9 @@
 ## 1. 提供的能力
 
 - **登记**：工具（tools）、静态资源（resources）、资源模板（resource templates）、
-  提示（prompts）、补全（completions）；工具重名拒绝。
+  提示（prompts）、补全（completions）；工具重名拒绝。工具名规则（0.13.0）：长度 1–64，字符仅
+  `[A-Za-z0-9_.-]`，首字符为 ASCII 字母或数字（允许 `com.example.echo` / `a-b.c`）。
+  工具支持运行期动态 upsert / unregister / set_tool_enabled 与 enabled 状态；静态 `register_tool` 仍严格重名拒绝。
 - **协议**：初始化与协议能力协商、`server/discover`、`tools/list` 等工具 / 资源 / 提示 / 补全的
   列表与调用、任务协议通用方法（`tasks/get|update|cancel`）、MRTR（多轮回填）参数合并、日志等级。
 - **列表分页**：`pagination.pageSize`（默认 `50`，`0` 不分页）；`tools/list`、`resources/list`、
@@ -30,7 +32,8 @@
   Kotlin `EgmServer.listTools()` / `EgmServer.Builder.listTools()` → `List<EgmToolInfo>`；
   Rust `EgmServer::list_tools()` / `EgmServerBuilder::list_tools()` / `SharedRegistry::list_tools()`
   → `Vec<ToolInfo>`（字段：name / title / description / input_schema / output_schema / annotations /
-  meta / has_context，不含回调）。
+  meta / has_context / enabled，不含回调；`listTools()` 运行中为 native 宿主视图含禁用项，未运行扫描 Builder
+  静态工具且 enabled 恒 true）。
 - **传输**：Streamable HTTP 单端点（主路径）、stdio（桌面 / 测试）。
 - **宿主基础件**：核心 = 强制 Bearer 鉴权、具体 IPv4 地址列表绑定（纯 IPv4，多选、去重保序）、
   Host / 路径 / Origin 访问策略、并发在途上限、基础状态、工具列表、优雅关闭、空闲端口探测与回读；
@@ -40,6 +43,27 @@
   Kotlin `EgmClientPrompt` 极简 AI 接入提示词（纯文本，无 UI）：固定头 + 端点 + 单独一行
   `端口：<port>` + Authorization，端口行全局恰好一次（端点 URL 内端口保留），端点严格按实际
   绑定的具体 IPv4 地址输出，无额外说明文字。
+- **0.13.0 动态工具重构（工具级开关 + 运行期热更新）**：
+  - Rust `SharedRegistry` 新增工具 enabled 状态与 `upsert_tool` / `unregister_tool` / `set_tool_enabled` /
+    `tool_enabled` / `list_enabled_tools`；`upsert_tool` 同名替换保留既有 enabled 状态并返回
+    `ToolUpsertOutcome::{Inserted,Replaced}`；工具名规则放宽为 `[A-Za-z0-9_.-]`（1–64，首字符字母/数字）；
+    描述符校验 `input_schema` 必须为对象，可选 `output_schema`/`annotations`/`meta` 非 null 时必须为对象；
+    校验失败不修改原条目、不广播。
+  - 协议语义：`tools/list` 过滤禁用工具后按启用集合分页；禁用工具调用返回原生错误结果
+    `tool_disabled: <name>`（在任务物化与同步执行之前拦截，不创建任务）；启用 / 禁用 / 替换 / 卸载在有效变更后广播
+    `notifications/tools/list_changed`，同值 toggle / 无效卸载不广播；已准入在途调用始终使用进入时 handler 快照。
+  - `status_json()`：`tools` / `toolCount` 为启用口径，新增 `disabledTools` / `registeredToolCount`；
+    `ToolInfo.enabled` 恒序列化；`list_tools()` 返回宿主视图（含禁用项），`list_enabled_tools()` 返回启用集合。
+  - JNI 新增 `upsertTool` / `unregisterTool` / `setToolEnabled` / `listTools` 4 个导出（总 14）；
+    动态 handler 独立 `GlobalRef`、不持 `Instance` 锁回调；未运行/空地址停止态统一报未运行；
+    `destroy` 传播清理失败。Kotlin 新增 `EgmToolHandler` / `EgmDynamicTool`、`EgmToolInfo.enabled`、
+    `EgmStatus.disabledTools`、`EgmServer.upsertTool/unregisterTool/setToolEnabled`，运行中 `listTools()`
+    读 native、`status()` 实时刷新；动态工具不持久化，stop/start 后需宿主重新注册。
+  - 0.12.0 review 遗留修复：运行中保存生效配置为空（含 advancedConfigJson 覆盖）自动停服并释放旧监听与句柄；
+    Rust 严格配置类型校验补全（`auth.token` / `network` / `server` 等非预期类型拒绝）；空地址 `start_http`
+    跳过 TLS 证书加载；Kotlin `start()` 区分预期停止与 native 异常状态（检查 status `error` / 非空地址停止）；
+    JNI 空列表 stopped 态不保留运行注册表；`stop`/`destroy`/启动清理失败不静默；`start_http` 置 active 延后到
+    全部 listener 创建成功（失败回滚）；部分绑定失败释放已绑监听。
 - **0.12.0 宿主契约修正**：`bindAddresses` 支持多选 / 全选 / 清空（空列表合法 = 0 项）；`validateBindAddresses([])` 返回 `[]`；`Builder` / `validate` / `build` / JSON `network.addresses=[]` 均合法；空列表 `start()` 不监听、保持停止、不报错；保存空列表由宿主自动停止 EGM（释放监听与运行态、不弹窗、不阻止保存）；补充宿主 UI 指导（网络地址选择 / 工具栏 / MCP 工具列表均折叠在二级页面）。
 - **0.11.0 去冗余收口（架构审计见 [`AUDIT-ARCHITECTURE.md`](AUDIT-ARCHITECTURE.md)）**：
   - 协议层继续直接复用 rmcp 模型/实现（`ServerHandler`、`List*Result`、`CallToolResponse`、`TaskManager`、
@@ -93,6 +117,7 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 - `Ok(result)`：原样返回给客户端，SDK 不做额外包装或附加字段。
 - `Err(msg)`：自动转为 `CallToolResult::error(vec![ContentBlock::text(msg)])`，`isError = true`。
 - 未知工具：返回 `CallToolResult::error`，文本为 `tool_not_found: <name>`。
+- 已注册但被禁用工具：返回 `CallToolResult::error`，文本为 `tool_disabled: <name>`（不创建任务、不执行 handler）。
 - 宿主在需要结构化结果时，直接构造带 `structuredContent` 的 `CallToolResult`；SDK 不做额外 Schema 校验。
 
 ## 4. 网络与鉴权概览
@@ -168,14 +193,15 @@ Pin<Box<dyn Future<Output = Result<CallToolResult, String>> + Send>>
 - Tasks 无 `tasks/list` 入口；任务状态存进程内存，退出清空。
 - `logging/setLevel` 会记录等级；日志通知受 `logging.enabled` 与当前级别过滤。
 - HTTP 请求不接受批量 JSON-RPC 数组；stdio 响应可能并发乱序，客户端 MUST 按 JSON-RPC `id` 关联。
-- 工具方法描述变更需重启服务生效；列表变更 / 资源更新通知由服务端在登记 / 更新事件时主动广播。
+- 静态 `@EgmTool` 描述变更需重启服务生效；运行期动态工具通过 `upsertTool` / `unregisterTool` /
+  `setToolEnabled` 热更新（不持久化，stop/destroy 后需重新注册）；列表变更 / 资源更新通知由服务端在有效变更事件时主动广播。
 - ABI 仅出 `arm64-v8a`；其他架构需在构建脚本追加交叉编译（`ABIS` 环境变量）。
 - SDK 不提供 UI；地址选择、启停开关等界面由宿主自行实现。
 
 ## 8. 验收与状态
 
 - 验收以 `bash scripts/verify.sh` 实测为准（FAIL=0 为通过）；测试计数、产物大小与校验和以脚本输出为准。
-- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.12.0.aar`、
-  `EGM-0.12.0-maven.zip`、`EGM-0.12.0-src.tar.gz`、`EGM-CHANGELOG-v0.12.0.md`、
-  `EGM-SHA256SUMS-v0.12.0.txt`。
+- 发布集由 `bash scripts/package-release.sh` 生成到 `dist/`：`EGM-0.13.0.aar`、
+  `EGM-0.13.0-maven.zip`、`EGM-0.13.0-src.tar.gz`、`EGM-CHANGELOG-v0.13.0.md`、
+  `EGM-SHA256SUMS-v0.13.0.txt`。
 - 真机连通与强制 token 真机链路以实测为准。

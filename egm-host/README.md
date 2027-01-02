@@ -24,7 +24,8 @@ Bearer 令牌保险库、并发在途闸门，以及可选企业模块（令牌�
 
 ## 公共 API 摘要
 
-- 绑定：`bind_http_listeners(ips: &[Ipv4Addr], …)` 统一端口、失败整组回滚；空列表或含 `0.0.0.0` 返回 `InvalidInput`。
+- 绑定：`bind_http_listeners(ips: &[Ipv4Addr], …)` 底层 helper 统一端口、失败整组回滚；空列表或含 `0.0.0.0`
+  返回 `InvalidInput`（上层 `egm-core` 的 `EgmServer::start_http` 已将空 `network.addresses` 处理为合法停止态，不会把空列表传入本 helper）。
   `bind_http_listener(host, …)` / `pick_free_port(host)` 的 host 仅接受 IPv4 字面量；
   `format_socket(ip: Ipv4Addr, port)` 输出 `ip:port`（无方括号）；`BoundHttpListeners`；
   `BindError`；`now_ms()`。
@@ -43,7 +44,7 @@ Bearer 令牌保险库、并发在途闸门，以及可选企业模块（令牌�
 
 ```toml
 [dependencies]
-egm-host = { path = "../egm-host", version = "0.12.0" }
+egm-host = { path = "../egm-host", version = "0.13.0" }
 tokio = { version = "1", features = ["net", "sync"] }
 ```
 
@@ -70,5 +71,5 @@ assert!(vault.verify("egm_local_token"));
 
 ## 版本与许可证
 
-版本 `0.12.0`；许可证 Apache-2.0。测试以 `cargo test -p egm-host` 与 `bash scripts/verify.sh`
+版本 `0.13.0`；许可证 Apache-2.0。测试以 `cargo test -p egm-host` 与 `bash scripts/verify.sh`
 实测为准。

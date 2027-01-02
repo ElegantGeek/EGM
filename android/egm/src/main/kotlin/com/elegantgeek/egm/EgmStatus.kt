@@ -11,8 +11,9 @@ import org.json.JSONObject
  *   缺省时由 [addr] + [port] 回退单元素。
  * @property path MCP 端点路径；未上报为 null。
  * @property running 是否在运行。
- * @property tools 已注册工具名列表（以 native 返回为准）。
- * @property scheme 协议方案（` http` / `https`）；缺失为 null。
+ * @property tools 启用工具名列表（协议 `tools/list` 可见口径；以 native 返回为准；未运行状态为空列表）。
+ * @property disabledTools 已注册但被禁用的工具名列表（0.13.0 新增，按 native 返回为准；未运行时为空列表）。
+ * @property scheme 协议方案（`http` / `https`）；缺失为 null。
  * @property tls 是否启用 TLS；缺失为 false。
  * @property raw 原始状态 JSON 字符串，企业字段（capabilities/metrics/audit/security 等）从 raw 解析。
  */
@@ -26,6 +27,7 @@ data class EgmStatus(
     val scheme: String? = null,
     val tls: Boolean = false,
     val raw: String,
+    val disabledTools: List<String> = emptyList(),
 ) {
     companion object {
         /** 从 native 返回的状态 JSON 串解析为 [EgmStatus]。 */
@@ -33,6 +35,9 @@ data class EgmStatus(
             val obj = JSONObject(json)
             val tools = obj.optJSONArray("tools")?.let { arr ->
                 List(arr.length()) { arr.optString(it) }
+            } ?: emptyList()
+            val disabledTools = obj.optJSONArray("disabledTools")?.let { arr ->
+                List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
             } ?: emptyList()
             val running = when {
                 obj.has("status") -> obj.optString("status") == "running"
@@ -57,6 +62,7 @@ data class EgmStatus(
                 scheme = scheme,
                 tls = tls,
                 raw = json,
+                disabledTools = disabledTools,
             )
         }
     }
